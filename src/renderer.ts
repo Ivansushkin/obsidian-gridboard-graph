@@ -49,6 +49,7 @@ interface GraphActions {
 	setSearchScope?: (value: SearchScope) => Promise<void> | void;
 	setFileSortOrder?: (value: FileSortOrder) => Promise<void> | void;
 	setImagePreviews?: (value: boolean) => Promise<void> | void;
+	setSplitOnOpen?: (value: boolean) => Promise<void> | void;
 	setFoldersCollapsed?: (
 		paths: readonly string[],
 		collapsed: boolean,
@@ -136,6 +137,11 @@ export class GraphRenderer {
 				imagePreviews: (enabled) => {
 					void this.changeImagePreviews(enabled);
 				},
+				splitOnOpen: actions.setSplitOnOpen
+					? (enabled) => {
+							void this.changeSplitOnOpen(enabled);
+						}
+					: undefined,
 				fileSortOrder: (value) => {
 					void this.changeFileSortOrder(value);
 				},
@@ -452,6 +458,21 @@ export class GraphRenderer {
 			return;
 		}
 		await this.applyStandaloneLayout({ imagePreviews: enabled });
+	}
+
+	/** Synchronize the opening preference without updating the layout session. */
+	setSplitOnOpen(enabled: boolean): void {
+		if (!this.disposed) {
+			this.controls.setSplitOnOpen(enabled);
+		}
+	}
+
+	private async changeSplitOnOpen(enabled: boolean): Promise<void> {
+		try {
+			await this.actions.setSplitOnOpen?.(enabled);
+		} catch {
+			// The host reports storage failures and confirms the saved preference.
+		}
 	}
 
 	/** Apply one folder or a bulk command through the host, or in memory in the demo. */

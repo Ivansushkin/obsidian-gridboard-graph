@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import { buildSync } from "esbuild";
 import test from "node:test";
-import { runInNewContext } from "node:vm";
+import { Script } from "node:vm";
 
 // Bundle production adapters together and substitute only the host APIs and graph surface.
-const source = buildSync({
+const { text } = buildSync({
 	stdin: {
 		contents:
 			'export { GridBoardView } from "./obsidian/graph-view"; export { VaultGraphSource } from "./obsidian/vault-graph-source"; export { SettingsController } from "./settings/controller";',
@@ -14,7 +14,8 @@ const source = buildSync({
 	write: false,
 	format: "cjs",
 	external: ["obsidian", "../renderer"],
-}).outputFiles[0].text;
+}).outputFiles[0];
+const adapterScript = new Script(text);
 
 class TFile {
 	constructor(path, parent) {
@@ -41,6 +42,13 @@ function load(
 	class ItemView {
 		app = app;
 		contentEl = { classList: { add() {}, remove() {} } };
+		constructor(leaf) {
+			this.leaf = leaf;
+		}
+		getState() {
+			return {};
+		}
+		async setState() {}
 		registerEvent() {}
 	}
 	class Scope {
@@ -52,7 +60,7 @@ function load(
 		}
 	}
 	const module = { exports: {} };
-	runInNewContext(source, {
+	adapterScript.runInNewContext({
 		module,
 		URL,
 		require(id) {
@@ -62,6 +70,11 @@ function load(
 			assert.equal(id, "obsidian");
 			return {
 				ItemView,
+				Notice: class Notice {
+					constructor(message) {
+						app.notices?.push(message);
+					}
+				},
 				Scope,
 				TFile,
 				TFolder,
@@ -72,12 +85,310 @@ function load(
 	return module.exports;
 }
 
+function splitFixture() {
+	const boardGroup = { id: "board" };
+	const otherGroup = { id: "other" };
+	const container = {};
+	const paths = ["A/Plan.md", "B/Plan.md", "A/Map.pdf", "A/View.png"];
+	const files = new Map(paths.map((path) => [path, new TFile(path)]));
+	const leaves = new Set();
+	const splits = [];
+	const existingOpens = [];
+	const notices = [];
+	const options = {};
+	const settings = { splitOnOpen: true, layoutStateFor: () => ({}) };
+	let actions;
+	let active;
+	let revealed;
+	let nextLeafId = 0;
+	class GraphRenderer {
+		constructor(_container, graphActions) {
+			actions = graphActions;
+		}
+		setColorOverrides() {}
+		setSearchScope() {}
+		setSplitOnOpen() {}
+		setSettingsState() {}
+		applyLayoutState() {}
+		dispose() {}
+	}
+	function makeLeaf(parent, viewState = { type: "empty" }) {
+		const leaf = {
+			id: `leaf-${nextLeafId++}`,
+			parent,
+			view: {
+				get navigation() {
+					return viewState.type === "file";
+				},
+			},
+			getContainer: () => container,
+			getViewState: () => viewState,
+			async openFile(file, { active: activate }) {
+				await options.beforeOpen?.(file);
+				viewState = { type: "file", state: { file: file.path } };
+				if (activate) {
+					active = leaf;
+				}
+			},
+			detach: () => leaves.delete(leaf),
+		};
+		leaves.add(leaf);
+		return leaf;
+	}
+	const board = makeLeaf(boardGroup, { type: "gridboard" });
+	const other = makeLeaf(otherGroup, {
+		type: "file",
+		state: { file: "A/Plan.md" },
+	});
+	active = other;
+	const app = {
+		notices,
+		vault: { getFileByPath: (path) => files.get(path) ?? null },
+		workspace: {
+			iterateAllLeaves: (callback) => leaves.forEach(callback),
+			getLayout() {
+				return {
+					main: {
+						type: "split",
+						children: [boardGroup, otherGroup, ...splits].map(
+							(group) => ({
+								type: "tabs",
+								id: group.id,
+								children: [...leaves]
+									.filter((leaf) => leaf.parent === group)
+									.map(({ id }) => ({ type: "leaf", id })),
+							}),
+						),
+					},
+				};
+			},
+			getLeafById: (id) =>
+				[...leaves].find((leaf) => leaf.id === id) ?? null,
+			requestSaveLayout() {},
+			createLeafBySplit(leaf, direction, before) {
+				assert.equal(leaf.getViewState().type, "gridboard");
+				assert.equal(direction, "vertical");
+				assert.equal(before, false);
+				const group = { id: `split-${splits.length}` };
+				splits.push(group);
+				return makeLeaf(group);
+			},
+			getLeaf(kind) {
+				assert.equal(kind, "tab");
+				return options.returnLeaf ?? makeLeaf(active.parent);
+			},
+			setActiveLeaf: (leaf) => {
+				active = leaf;
+			},
+			revealLeaf: async (leaf) => {
+				revealed = leaf;
+			},
+			openLinkText: async (path, source, newLeaf) => {
+				existingOpens.push([path, source, newLeaf]);
+			},
+		},
+	};
+	const { GridBoardView } = load(app, GraphRenderer);
+	const createView = (leaf = board) =>
+		new GridBoardView(
+			leaf,
+			(key) => key,
+			settings,
+			{ subscribe: () => () => {} },
+			"Grid Board",
+		);
+	return {
+		view: createView(),
+		async duplicateView(view) {
+			const duplicate = createView(
+				makeLeaf(boardGroup, { type: "gridboard" }),
+			);
+			await duplicate.setState(view.getState(), { history: false });
+			await duplicate.onOpen();
+			return duplicate;
+		},
+		async restoreView(view) {
+			const state = JSON.parse(JSON.stringify(view.getState()));
+			await view.onClose();
+			for (const [index, group] of splits.entries()) {
+				const restored = { ...group };
+				splits[index] = restored;
+				for (const leaf of leaves) {
+					if (leaf.parent === group) {
+						leaf.parent = restored;
+					}
+				}
+			}
+			const restoredView = createView();
+			await restoredView.setState(state, { history: false });
+			await restoredView.onOpen();
+			return restoredView;
+		},
+		settings,
+		paths,
+		other,
+		splits,
+		existingOpens,
+		notices,
+		options,
+		groupTabs: () =>
+			[...leaves].filter((leaf) => leaf.parent === splits.at(-1)),
+		addOutline: (path) =>
+			makeLeaf(splits.at(-1), { type: "outline", state: { file: path } }),
+		active: () => active,
+		revealed: () => revealed,
+		open: (path, mod = false) => {
+			actions.open(path, mod);
+			return new Promise((resolve) => setImmediate(resolve));
+		},
+	};
+}
+
+test("split opening adds distinct files to one right group and reselects existing tabs", async () => {
+	const fixture = splitFixture();
+	const {
+		paths,
+		view,
+		open,
+		groupTabs,
+		addOutline,
+		active,
+		revealed,
+		other,
+		splits,
+	} = fixture;
+	await view.onOpen();
+	const [first, second, pdf, image] = paths;
+	await Promise.all([
+		open(first),
+		open(first),
+		open(second),
+		open(pdf),
+		open(image),
+	]);
+	assert.equal(splits.length, 1);
+	assert.deepEqual(
+		groupTabs().map((leaf) => leaf.getViewState().state?.file),
+		paths,
+	);
+	await open(first);
+	assert.equal(revealed(), groupTabs()[0]);
+	assert.equal(active(), groupTabs()[0]);
+	assert.notEqual(active(), other);
+	groupTabs()[0].detach();
+	const outline = addOutline(first);
+	await open(first);
+	assert.notEqual(active(), outline);
+	assert.deepEqual(active().getViewState(), {
+		type: "file",
+		state: { file: first },
+	});
+	for (const leaf of groupTabs()) {
+		leaf.detach();
+	}
+	await open(pdf);
+	assert.equal(splits.length, 2);
+	assert.equal(active(), groupTabs()[0]);
+	await view.onClose();
+});
+
+test("split opening restores its own group by workspace state after the original tab closes", async () => {
+	const {
+		view,
+		paths,
+		open,
+		groupTabs,
+		splits,
+		revealed,
+		active,
+		restoreView,
+	} = splitFixture();
+	const [first, second, pdf] = paths;
+	await view.onOpen();
+	await open(second);
+	await open(first);
+	const [original, existing] = groupTabs();
+	original.detach();
+	const restoredView = await restoreView(view);
+	await open(first);
+	assert.equal(splits.length, 1);
+	assert.equal(revealed(), existing);
+	assert.equal(active(), existing);
+	await open(pdf);
+	assert.deepEqual(
+		groupTabs().map((leaf) => leaf.getViewState().state.file),
+		[first, pdf],
+	);
+	for (const leaf of groupTabs()) {
+		leaf.detach();
+	}
+	const staleView = await restoreView(restoredView);
+	await open(first);
+	assert.equal(splits.length, 2);
+	assert.equal(active(), groupTabs()[0]);
+	await staleView.onClose();
+});
+
+test("a duplicated graph opens files in its own group even when the source graph has a saved group", async () => {
+	const { view, paths, open, active, splits, duplicateView } = splitFixture();
+	await view.onOpen();
+	await open(paths[0]);
+	const originalTab = active();
+	const duplicate = await duplicateView(view);
+	await open(paths[0]);
+	assert.equal(splits.length, 2);
+	assert.notEqual(active(), originalTab);
+	assert.equal(active().getViewState().state.file, paths[0]);
+	await duplicate.onClose();
+	await view.onClose();
+});
+
+test("split opening preserves normal and modified opens and recovers from a failed blank tab", async () => {
+	const {
+		view,
+		settings,
+		paths,
+		open,
+		splits,
+		existingOpens,
+		notices,
+		options,
+		groupTabs,
+		other,
+	} = splitFixture();
+	await view.onOpen();
+	settings.splitOnOpen = false;
+	await open(paths[0]);
+	settings.splitOnOpen = true;
+	await open(paths[1], true);
+	assert.deepEqual(existingOpens, [
+		[paths[0], "", false],
+		[paths[1], "", true],
+	]);
+	assert.equal(splits.length, 0);
+	options.beforeOpen = () => {
+		throw new Error("Cannot open file");
+	};
+	await open(paths[0]);
+	assert.deepEqual(notices, ["splitOpenFailed"]);
+	assert.equal(groupTabs().length, 0);
+	delete options.beforeOpen;
+	await open(paths[0]);
+	options.returnLeaf = other;
+	await open(paths[1]);
+	assert.equal(other.getViewState().state.file, paths[0]);
+	assert.equal(groupTabs().length, 1);
+	assert.deepEqual(notices, ["splitOpenFailed", "splitOpenFailed"]);
+	await view.onClose();
+});
+
 test("the view handles Mod+F through its local scope only when it can focus search", async () => {
 	let available = true;
 	let calls = 0;
 	class GraphRenderer {
 		setColorOverrides() {}
 		setSearchScope() {}
+		setSplitOnOpen() {}
 		setSettingsState() {}
 		applyLayoutState() {}
 		dispose() {}
@@ -213,6 +524,7 @@ test("the view collects all vault files, preserving attachment names and resolve
 		setSettingsState() {}
 		dispose() {}
 		setColorOverrides() {}
+		setSplitOnOpen() {}
 		setSearchScope(value) {
 			searchScope = value;
 		}
@@ -363,6 +675,7 @@ async function openImageViews(t, files, folders = []) {
 		}
 		setColorOverrides() {}
 		setSearchScope() {}
+		setSplitOnOpen() {}
 		setSettingsState() {}
 		applyLayoutState() {}
 		dispose() {}
@@ -547,6 +860,7 @@ test("releasing a graph slider publishes one desired layout while the profile wr
 		setSettingsState() {}
 		setColorOverrides() {}
 		setSearchScope() {}
+		setSplitOnOpen() {}
 		applyLayoutState(committed, desired, phase) {
 			states.push([
 				phase,
@@ -563,6 +877,7 @@ test("releasing a graph slider publishes one desired layout while the profile wr
 		searchScope: "all",
 		collapsedFolders: [],
 		imagePreviews: false,
+		splitOnOpen: false,
 		shared: true,
 		scopeRevision: 0,
 		layoutBalance: 0,

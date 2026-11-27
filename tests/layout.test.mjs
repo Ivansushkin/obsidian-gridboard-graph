@@ -174,6 +174,56 @@ test("the six file orders apply within each column and preserve folder geometry"
 	}
 });
 
+test("extension orders reverse the groups and sort each group by name", () => {
+	const files = [
+		"z 2.MD",
+		"z 10.md",
+		"b.canvas",
+		"b 2.jpg",
+		"b 10.JPG",
+		"a.preview.png",
+		"a.txt",
+		".hidden",
+		"README",
+	];
+	const root = files.slice(2).concat(files.slice(0, 2));
+	const source = data(
+		[...root, ...root.map((file) => `A/Nested.md/${file}`)],
+		[["z 2.MD", "A/Nested.md/a.preview.png"]],
+	);
+	const options = { imagePreviews: true };
+	const initial = layoutGraph(source, options);
+	const modes = {
+		"extension-asc": files,
+		"extension-desc": [
+			".hidden",
+			"README",
+			"a.txt",
+			"a.preview.png",
+			"b 2.jpg",
+			"b 10.JPG",
+			"b.canvas",
+			"z 2.MD",
+			"z 10.md",
+		],
+	};
+	for (const [fileSortOrder, expected] of Object.entries(modes)) {
+		const grouped = layoutGraph(source, { ...options, fileSortOrder });
+		for (const folder of ["", "A/Nested.md"]) {
+			assert.deepEqual(
+				Array.from(grouped.notes)
+					.filter((note) => note.folder === folder)
+					.map((note) => note.id),
+				expected.map((file) => (folder ? `${folder}/${file}` : file)),
+				fileSortOrder,
+			);
+		}
+		assert.deepEqual(grouped.folders, initial.folders);
+		assert.deepEqual(grouped.blocks, initial.blocks);
+		assert.deepEqual(grouped.links, initial.links);
+	}
+});
+
 test("editing an input link leaves the previous layout endpoints unchanged", () => {
 	const input = data(["A.md", "B.md", "C.md"], [["A.md", "B.md"]]);
 	const previous = layoutGraph(input);
@@ -225,10 +275,7 @@ test("links across and within folders do not determine note levels or duplicate 
 test("missing intermediate folder notes leave empty columns without crashing", () => {
 	const graph = layoutGraph(data(["Projects/Details/leaf"], []));
 	assert.equal(graph.notes[0].level, 2);
-	assert.equal(
-		graph.notes[0].x,
-		graph.blocks[0].x + FOLDER.padding + GRID.column,
-	);
+	assert.equal(graph.notes[0].x, graph.blocks[0].x + FOLDER.padding + 280);
 	assert.deepEqual(Array.from(graph.columns), [0, 0, 1]);
 });
 
@@ -314,10 +361,8 @@ test("folder grouping keeps a deterministic grid independent of input and link o
 	assert.deepEqual(graph.notes, reversed.notes);
 	for (const note of graph.notes) {
 		const block = graph.blocks.find((block) => block.id === note.blockId);
-		assert.equal(
-			(note.x - (block ? block.x + FOLDER.padding : 0)) % GRID.column,
-			0,
-		);
+		const x = block ? block.x + FOLDER.padding + (note.level - 1) * 280 : 0;
+		assert.equal(note.x, x);
 	}
 	const byId = new Map(graph.notes.map((note) => [note.id, note]));
 	assert.ok(
@@ -393,7 +438,7 @@ test("folder frames contain their direct notes and nested frames, never sibling 
 						folder.height -
 						ownNotes.at(-1).y -
 						GRID.height -
-						25.6,
+						17.6,
 				) < 1e-8,
 				`oversized bottom padding in ${folder.id}`,
 			);
@@ -480,16 +525,26 @@ test("equivalent folder sets keep geometry despite duplicates, omitted ancestors
 	assert.equal(original.folders.length, 5);
 });
 
-test("every folder leaves eight pixels between its header and the first card", () => {
+test("first cards sit 36 pixels below the top of each folder frame", () => {
 	const graph = layoutGraph(
-		data(["A/one.md", "A/B/two.md", "A/B/C/three.md", "Other/one.md"], []),
+		data(
+			[
+				"root.md",
+				"A/one.md",
+				"A/B/two.md",
+				"A/B/C/three.md",
+				"Other/one.md",
+			],
+			[],
+		),
 	);
 	const firstCards = new Map();
 	for (const folder of graph.folders) {
 		const firstNote = graph.notes.find((note) => note.folder === folder.id);
-		assert.equal(firstNote.y - folder.y, 28, folder.id);
+		assert.equal(firstNote.y - folder.y, 36, folder.id);
 		firstCards.set(folder.id, firstNote.y);
 	}
+	assert.equal(graph.notes.find(({ id }) => id === "root.md").y, GRID.top);
 	assert.equal(firstCards.get("A/B") - firstCards.get("A"), 8);
 	assert.equal(firstCards.get("A/B/C") - firstCards.get("A/B"), 8);
 });
@@ -506,7 +561,7 @@ test("collapsing a folder compacts its direct files independently of descendants
 	const notes = new Map(compact.notes.map((n) => [n.id, n]));
 	assert.equal(notes.get("A/b").y - notes.get("A/a").y, 26);
 	assert.equal(notes.get("A/a").height, 24);
-	assert.equal(notes.get("A/a").y - folders.get("A").y, 28);
+	assert.equal(notes.get("A/a").y - folders.get("A").y, 36);
 	for (const id of ["root.md", "A/B/n", "Other/A/a"]) {
 		assert.equal(notes.get(id).height, 48, id);
 	}
@@ -553,7 +608,7 @@ test("image previews reserve two rows in the root and expanded folders", () => {
 	const lastImage = notes.get("A/B/tail.svg");
 	assert.ok(
 		Math.abs(
-			frame.y + frame.height - lastImage.y - lastImage.height - 25.6,
+			frame.y + frame.height - lastImage.y - lastImage.height - 17.6,
 		) < 1e-8,
 	);
 	assert.ok(preview.height >= notes.get("z.md").y + GRID.height);
@@ -570,6 +625,7 @@ test("nested folder bands retain small insets on every edge and between siblings
 			[
 				...Array.from({ length: 12 }, (_, i) => `A/${i}.md`),
 				"A/B/one.md",
+				"A/C/one.md",
 				"A/C/Deep/one.md",
 				"A/C/Deep/two.md",
 			],
@@ -594,7 +650,13 @@ test("nested folder bands retain small insets on every edge and between siblings
 			last.y + last.height + 8 <= parent.y + parent.height + 1e-8,
 			`bottom gap inside ${parent.id}`,
 		);
+		const note = graph.notes.find(({ folder }) => folder === parent.id);
 		for (const [index, child] of children.entries()) {
+			assert.equal(
+				child.x - (note.x + GRID.width),
+				60,
+				`horizontal gap inside ${parent.id}`,
+			);
 			assert.ok(
 				child.x + child.width + 8 <= parent.x + parent.width,
 				`right gap inside ${parent.id}`,
@@ -812,7 +874,7 @@ test("narrow nested folders do not stretch to match a deeper sibling", () => {
 	const narrow = folders.get("A/B");
 	const wide = folders.get("A/C");
 	assert.equal(narrow.width, 236);
-	assert.equal(wide.width, 560);
+	assert.equal(wide.width, 524);
 	assert.equal(narrow.x, wide.x);
 	assert.ok(narrow.x + narrow.width < parent.x + parent.width - 8);
 	assert.equal(wide.x + wide.width + 8, parent.x + parent.width);

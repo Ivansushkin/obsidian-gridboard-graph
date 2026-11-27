@@ -48,11 +48,12 @@ export async function runSearchFocus({ check, checkGraph }) {
 	await checkGraph(
 		"search Enter centers the topmost then leftmost result",
 		async ({ host, graph, opened }) => {
+			await graph.setLayoutBalance(100);
 			await graph.setData({
-				folders: ["Box", "Empty target"],
+				folders: ["A", "Box", "Empty target"],
 				notes: [
-					note("A tie.md"),
-					note("Z target.md"),
+					note("A/A tie.md"),
+					note("A/Z target.md"),
 					note("Box/target tie.md"),
 				],
 				links: [],
@@ -62,13 +63,13 @@ export async function runSearchFocus({ check, checkGraph }) {
 			const search = host.querySelector(".gg-search");
 			const searchPanel = host.querySelector(".gg-search-panel");
 			const left = host.querySelector(
-				'[data-note="A tie.md"] .gg-note-card',
+				'[data-note="A/A tie.md"] .gg-note-card',
 			);
 			const upper = host.querySelector(
 				'[data-note="Box/target tie.md"] .gg-note-card',
 			);
 			const lower = host.querySelector(
-				'[data-note="Z target.md"] .gg-note-card',
+				'[data-note="A/Z target.md"] .gg-note-card',
 			);
 			const folder = host.querySelector(
 				'[data-folder="Empty target"] .gg-folder-header',

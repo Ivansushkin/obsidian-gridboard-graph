@@ -20,6 +20,8 @@ import type { SettingsController } from "../settings/controller";
 import type { PaletteSlot } from "../settings/palette";
 import { PaletteControls } from "../rendering/palette-controls";
 
+let nextToggleDescriptionId = 0;
+
 /** Present committed graph preferences through Obsidian's public settings controls. */
 export class GridBoardSettingsTab extends PluginSettingTab {
 	private refreshOnOpen = true;
@@ -158,38 +160,20 @@ export class GridBoardSettingsTab extends PluginSettingTab {
 				type: "group",
 				heading: this.t("settingsDisplay"),
 				items: [
-					{
-						name: this.t("imagePreviews"),
-						desc: this.t("imagePreviewsDescription"),
-						render: (setting) => {
-							const revision = this.renderRevision;
-							setting.addToggle((toggle) => {
-								this.trackControl(
-									setting,
-									"imagePreviews",
-									"imagePreviewsDescription",
-									() => {
-										toggle
-											.setValue(this.state.imagePreviews)
-											.setDisabled(
-												!this.state.settingsReady ||
-													this.state.settingsBusy,
-											);
-									},
-								);
-								toggle.onChange(async (value) => {
-									if (
-										revision === this.renderRevision &&
-										value !== this.state.imagePreviews
-									) {
-										await this.state.setImagePreviews(
-											value,
-										);
-									}
-								});
-							});
-						},
-					},
+					this.toggleSetting(
+						"imagePreviews",
+						(value) => this.state.setImagePreviews(value),
+						"imagePreviewsDescription",
+					),
+				],
+			},
+			{
+				type: "group",
+				heading: this.t("settingsBehavior"),
+				items: [
+					this.toggleSetting("splitOnOpen", (value) =>
+						this.state.setSplitOnOpen(value),
+					),
 				],
 			},
 			{
@@ -217,6 +201,47 @@ export class GridBoardSettingsTab extends PluginSettingTab {
 				],
 			},
 		];
+	}
+
+	/** Bind a switch to committed state and discard events from old renders. */
+	private toggleSetting(
+		key: "imagePreviews" | "splitOnOpen",
+		save: (value: boolean) => Promise<void>,
+		description?: keyof Messages,
+	): SettingDefinitionRender {
+		return {
+			name: this.t(key),
+			desc: description ? this.t(description) : undefined,
+			render: (setting) => {
+				const revision = this.renderRevision;
+				setting.addToggle((toggle) => {
+					this.trackControl(setting, key, description, () => {
+						toggle.toggleEl.setAttribute("aria-label", this.t(key));
+						toggle
+							.setValue(this.state[key])
+							.setDisabled(
+								!this.state.settingsReady ||
+									this.state.settingsBusy,
+							);
+					});
+					if (description) {
+						setting.descEl.id ||= `gg-setting-description-${nextToggleDescriptionId++}`;
+						toggle.toggleEl.setAttribute(
+							"aria-describedby",
+							setting.descEl.id,
+						);
+					}
+					toggle.onChange(async (value) => {
+						if (
+							revision === this.renderRevision &&
+							value !== this.state[key]
+						) {
+							await save(value);
+						}
+					});
+				});
+			},
+		};
 	}
 
 	/** Share the inherited palette and stale-picker guard with the graph toolbar. */

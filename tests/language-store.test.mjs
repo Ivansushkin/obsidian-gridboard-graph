@@ -181,7 +181,7 @@ test("search and sorting preferences default, follow settings scope and survive 
 		1,
 	);
 	await second.write(
-		{ searchScope: "files", fileSortOrder: "created-asc" },
+		{ searchScope: "files", fileSortOrder: "extension-desc" },
 		1,
 	);
 	await first.setShared(true, 1);
@@ -193,7 +193,7 @@ test("search and sorting preferences default, follow settings scope and survive 
 	second.dispose();
 	const reopened = create(() => {}, "/synthetic/second");
 	assert.equal((await reopened.read()).searchScope, "files");
-	assert.equal((await reopened.read()).fileSortOrder, "created-asc");
+	assert.equal((await reopened.read()).fileSortOrder, "extension-desc");
 	assert.equal((await reopened.read()).language, "ru");
 	for (const searchScope of ["invalid", "", null, 12]) {
 		await assert.rejects(
@@ -229,6 +229,36 @@ test("image previews default off and follow shared and local settings", async (t
 		reopened.write({ imagePreviews: "true" }, 3),
 		/imagePreviews/u,
 	);
+});
+
+test("split screen defaults on and preserves explicitly disabled vault settings", async (t) => {
+	const { create, factory } = fixture(t);
+	await seedProfile(factory, [["preferences", { language: "ru" }]]);
+	const first = create();
+	const secondVault = "/synthetic/second";
+	const second = create(() => {}, secondVault);
+	assert.equal((await first.read()).splitOnOpen, true);
+	assert.equal((await second.read()).splitOnOpen, true);
+	await first.setShared(false, 0);
+	await first.write({ splitOnOpen: false }, 1);
+	assert.equal((await second.read()).splitOnOpen, true);
+	await first.setShared(true, 1);
+	assert.equal((await second.read()).splitOnOpen, false);
+	await assert.rejects(
+		second.write({ splitOnOpen: true }, 1),
+		/scope changed/u,
+	);
+	await second.setShared(false, 2);
+	first.dispose();
+	assert.equal((await create().read()).splitOnOpen, false);
+	second.dispose();
+	const reopened = create(() => {}, secondVault);
+	assert.equal((await reopened.read()).splitOnOpen, true);
+	await assert.rejects(
+		reopened.write({ splitOnOpen: "false" }, 3),
+		/Invalid splitOnOpen/u,
+	);
+	assert.equal((await reopened.read()).splitOnOpen, true);
 });
 
 test("aborted search scope writes preserve the committed scope and permit retry", async (t) => {
@@ -525,6 +555,7 @@ test("scope toggles preserve each full vault path and atomically promote all pre
 		searchScope: "all",
 		fileSortOrder: "name-asc",
 		imagePreviews: false,
+		splitOnOpen: true,
 		collapsedFolders: [],
 		blockSpacing: 112,
 	});
@@ -593,6 +624,7 @@ test("the first read uses defaults and persists a complete preferences record", 
 		searchScope: "all",
 		fileSortOrder: "name-asc",
 		imagePreviews: false,
+		splitOnOpen: true,
 		collapsedFolders: [],
 		blockSpacing: 112,
 	});
@@ -635,6 +667,7 @@ test("an aborted first read leaves shared and local records absent and can be re
 		searchScope: "all",
 		fileSortOrder: "name-asc",
 		imagePreviews: false,
+		splitOnOpen: true,
 		collapsedFolders: [],
 		blockSpacing: 112,
 	});
@@ -658,6 +691,7 @@ test("concurrent field writes preserve both changes", async (t) => {
 		searchScope: "all",
 		fileSortOrder: "name-asc",
 		imagePreviews: false,
+		splitOnOpen: true,
 		collapsedFolders: [],
 		blockSpacing: 112,
 	});
@@ -761,6 +795,7 @@ test("missing balance defaults to square in shared and local snapshots", async (
 		searchScope: "all",
 		fileSortOrder: "name-asc",
 		imagePreviews: false,
+		splitOnOpen: true,
 		collapsedFolders: [],
 		blockSpacing: 112,
 	});
@@ -771,6 +806,7 @@ test("missing balance defaults to square in shared and local snapshots", async (
 		searchScope: "all",
 		fileSortOrder: "name-asc",
 		imagePreviews: false,
+		splitOnOpen: true,
 		collapsedFolders: [],
 		blockSpacing: 112,
 	});

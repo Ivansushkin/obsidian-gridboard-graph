@@ -17,6 +17,7 @@ import {
 	DEFAULT_BLOCK_SPACING,
 	isBlockSpacing,
 	DEFAULT_SEARCH_SCOPE,
+	DEFAULT_SPLIT_ON_OPEN,
 	isLayoutBalance,
 	sameFolderPaths,
 	type SettingsSnapshot,
@@ -42,6 +43,7 @@ export class SettingsController {
 	fileSortOrder = DEFAULT_FILE_SORT_ORDER;
 	collapsedFolders: string[] = [];
 	imagePreviews = false;
+	splitOnOpen = DEFAULT_SPLIT_ON_OPEN;
 	shared = true;
 	private scopeRevision = 0;
 	settingsReady = false;
@@ -265,6 +267,10 @@ export class SettingsController {
 		await this.saveSettings({ imagePreviews });
 	}
 
+	async setSplitOnOpen(splitOnOpen: boolean): Promise<void> {
+		await this.saveSettings({ splitOnOpen });
+	}
+
 	/** Save the explicit state of the folders targeted in the current view. */
 	async setFoldersCollapsed(
 		paths: readonly string[],
@@ -349,6 +355,7 @@ export class SettingsController {
 		this.searchScope = snapshot.searchScope;
 		this.fileSortOrder = snapshot.fileSortOrder;
 		this.imagePreviews = snapshot.imagePreviews;
+		this.splitOnOpen = snapshot.splitOnOpen;
 		if (
 			!sameFolderPaths(this.collapsedFolders, snapshot.collapsedFolders)
 		) {

@@ -130,6 +130,21 @@ test("the preview labels its automatic language source as the browser", () => {
 	);
 });
 
+test("every supported language has split-screen settings and failure text", () => {
+	for (const key of ["settingsBehavior", "splitOnOpen", "splitOpenFailed"]) {
+		const translations = languages.map((language) => {
+			const value = getMessages(language, "en")[key];
+			assert.ok(value?.trim(), `${language}.${key} is missing`);
+			return value;
+		});
+		assert.equal(new Set(translations).size, languages.length, key);
+	}
+	assert.equal(
+		getTranslator("en", "en")("splitOnOpen"),
+		"Split screen when opening notes and files",
+	);
+});
+
 test("translation inserts values and literal paths without replacement-string expansion", () => {
 	const t = getTranslator("en", "ru");
 	assert.equal(t("balanceTaller", { value: 0 }), "Taller: 0%");

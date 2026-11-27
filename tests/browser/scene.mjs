@@ -114,8 +114,8 @@ export async function runScene({ checkGraph }) {
 				.querySelector('[data-note="A/B/two.md"] .gg-note-card')
 				.getBoundingClientRect();
 			assert(
-				Math.abs(child.bottom - card.bottom - (gap / 8) * 25.6) < 0.01,
-				"folder bottom padding differs from the compact card gap",
+				Math.abs(child.bottom - card.bottom - (gap / 8) * 17.6) < 0.01,
+				"wrong inset below the last card",
 			);
 		},
 	);
@@ -395,6 +395,13 @@ export async function runScene({ checkGraph }) {
 			);
 			const rootStyle = getComputedStyle(rootHeading);
 			const nestedStyle = getComputedStyle(nestedHeading);
+			const noteStyle = getComputedStyle(
+				host.querySelector(".gg-note-label"),
+			);
+			assert(
+				parseFloat(rootStyle.fontSize) > parseFloat(noteStyle.fontSize),
+				"folder headings are not larger than file labels",
+			);
 			for (const property of [
 				"color",
 				"fontSize",
@@ -463,7 +470,7 @@ export async function runScene({ checkGraph }) {
 					card.getBoundingClientRect().top -
 					heading.getBoundingClientRect().bottom;
 				assert(
-					Math.abs(gap / scale - 8) < 0.01,
+					Math.abs(gap / scale - 16) < 0.01,
 					`wrong heading gap in ${folder}`,
 				);
 			}

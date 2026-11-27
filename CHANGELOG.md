@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.1.0
+
+- Open notes and supported attachments in tabs to the right of the graph by
+  default. Reopening a file switches to its existing tab, including after a
+  workspace restore. Turn this off under **Behavior** in settings.
+- Sort files by extension in either direction. Markdown comes first in
+  ascending order and last in descending order.
+- Improve folder readability with larger headings, more space above cards,
+  and tighter spacing below cards and between nested folders.
+- Keep search and filters on the toolbar at graph widths of 600 px and above.
+- Expose the image preview switch’s label and description to assistive technology.
+
 ## 1.0.0
 
 - Explore vault notes, attachments, and folders on a fixed grid grouped by

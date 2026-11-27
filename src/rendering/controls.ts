@@ -20,7 +20,8 @@ interface ControlActions {
 	query(value: string, restoreSearchCamera?: boolean): void;
 	submitSearch(): boolean;
 	scope(value: SearchScope): void;
-	imagePreviews(enabled: boolean): void;
+	imagePreviews: (enabled: boolean) => void;
+	splitOnOpen?: (enabled: boolean) => void;
 	fileSortOrder(value: FileSortOrder): void;
 	setPaletteColor(
 		theme: PaletteTheme,
@@ -57,6 +58,7 @@ export class GraphControls {
 	private readonly settingsPanel: HTMLElement;
 	private readonly buttons: HTMLElement;
 	private readonly imagePreviewsToggle: HTMLButtonElement;
+	private readonly splitOnOpenToggle?: HTMLButtonElement;
 	private readonly fileSortMenu: FileSortMenu;
 	private readonly searchScopeButtons = new Map<
 		SearchScope,
@@ -202,30 +204,27 @@ export class GraphControls {
 		this.addSlider(layoutSettings, "layoutBalance");
 		this.addSlider(layoutSettings, "blockSpacing");
 		const displaySettings = this.addSettingsSection("settingsDisplay");
-		this.imagePreviewsToggle = this.button(
+		this.imagePreviewsToggle = this.addSwitch(
 			displaySettings,
-			"",
-			undefined,
-			() => {
-				if (this.editable) {
-					this.actions.imagePreviews(
-						this.imagePreviewsToggle.getAttribute(
-							"aria-checked",
-						) !== "true",
-					);
-				}
-			},
+			"imagePreviews",
+			"gg-image-previews-toggle",
+			actions.imagePreviews,
 		);
-		this.imagePreviewsToggle.classList.add("gg-image-previews-toggle");
-		this.imagePreviewsToggle.setAttribute("role", "switch");
-		this.label(this.imagePreviewsToggle, "imagePreviews");
-		this.label(this.imagePreviewsToggle, "imagePreviews", "aria-label");
 		this.label(
 			this.imagePreviewsToggle,
 			"imagePreviewsDescription",
 			"title",
 		);
-		this.setImagePreviews(false);
+		if (actions.splitOnOpen) {
+			const behaviorSettings =
+				this.addSettingsSection("settingsBehavior");
+			this.splitOnOpenToggle = this.addSwitch(
+				behaviorSettings,
+				"splitOnOpen",
+				"gg-split-on-open-toggle",
+				actions.splitOnOpen,
+			);
+		}
 		const colorSettings = this.dom.html(
 			"details",
 			"gg-settings-section gg-color-settings",
@@ -385,7 +384,7 @@ export class GraphControls {
 
 	/** Mount a named section for controls that are available without expansion. */
 	private addSettingsSection(
-		key: "settingsLayout" | "settingsDisplay",
+		key: "settingsLayout" | "settingsDisplay" | "settingsBehavior",
 	): HTMLElement {
 		const section = this.dom.html(
 			"section",
@@ -397,6 +396,26 @@ export class GraphControls {
 		this.label(heading, key);
 		section.setAttribute("aria-labelledby", heading.id);
 		return section;
+	}
+
+	/** Keep a switch focusable while saving and flip only its confirmed value. */
+	private addSwitch(
+		parent: HTMLElement,
+		key: "imagePreviews" | "splitOnOpen",
+		className: string,
+		change: (enabled: boolean) => void,
+	): HTMLButtonElement {
+		const button = this.button(parent, "", undefined, () => {
+			if (this.editable) {
+				change(button.getAttribute("aria-checked") !== "true");
+			}
+		});
+		button.classList.add("gg-settings-switch", className);
+		button.setAttribute("role", "switch");
+		button.setAttribute("aria-checked", "false");
+		this.label(button, key);
+		this.label(button, key, "aria-label");
+		return button;
 	}
 
 	private addSlider(parent: HTMLElement, key: LayoutSliderKey): void {
@@ -544,6 +563,10 @@ export class GraphControls {
 		this.imagePreviewsToggle.setAttribute("aria-checked", String(enabled));
 	}
 
+	setSplitOnOpen(enabled: boolean): void {
+		this.splitOnOpenToggle?.setAttribute("aria-checked", String(enabled));
+	}
+
 	setFileSortOrder(order: FileSortOrder): void {
 		this.fileSortMenu.select(order);
 	}
@@ -553,6 +576,10 @@ export class GraphControls {
 		this.fileSortMenu.setEditable(editable);
 		this.updateDensityToggle();
 		this.imagePreviewsToggle.setAttribute(
+			"aria-disabled",
+			String(!editable),
+		);
+		this.splitOnOpenToggle?.setAttribute(
 			"aria-disabled",
 			String(!editable),
 		);

@@ -1,6 +1,6 @@
 import { build } from "esbuild";
 import { Worker as NodeWorker } from "node:worker_threads";
-import { runInNewContext } from "node:vm";
+import { Script } from "node:vm";
 import { layoutWorkerPlugin } from "../../scripts/layout-worker-build.mjs";
 
 const { outputFiles } = await build({
@@ -10,6 +10,7 @@ const { outputFiles } = await build({
 	format: "cjs",
 	plugins: [layoutWorkerPlugin()],
 });
+const clientScript = new Script(outputFiles[0].text);
 
 /** Exercise the bundled browser worker using real Node worker threads. */
 export function clientFixture() {
@@ -53,7 +54,7 @@ export function clientFixture() {
 		}
 	}
 	const module = { exports: {} };
-	runInNewContext(outputFiles[0].text, {
+	clientScript.runInNewContext({
 		module,
 		Blob,
 		Worker: BrowserWorker,

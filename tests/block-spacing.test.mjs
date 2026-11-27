@@ -46,9 +46,9 @@ test("default block spacing keeps compact blocks without level header reservatio
 			})),
 		),
 		[
-			{ id: "A", x: 988, y: 0, width: 316, height: 161.6 },
-			{ id: "B", x: 316, y: 0, width: 640, height: 177.6 },
-			{ id: "Empty", x: 1336, y: 0, width: 316, height: 104 },
+			{ id: "A", x: 952, y: 0, width: 316, height: 161.6 },
+			{ id: "B", x: 316, y: 0, width: 604, height: 177.6 },
+			{ id: "Empty", x: 1300, y: 0, width: 316, height: 104 },
 		],
 	);
 	assert.deepEqual(

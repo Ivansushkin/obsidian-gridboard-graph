@@ -133,7 +133,10 @@ export function sameGraphData(
 	if (a === b) {
 		return true;
 	}
-	const compareName = order === undefined || order.startsWith("name");
+	const compareName =
+		order === undefined ||
+		order.startsWith("name") ||
+		order.startsWith("extension");
 	const compareModified = order === undefined || order.startsWith("modified");
 	const compareCreated = order === undefined || order.startsWith("created");
 	return (

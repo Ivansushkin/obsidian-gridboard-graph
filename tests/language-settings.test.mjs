@@ -37,6 +37,7 @@ function fixture(
 		searchScope: "all",
 		collapsedFolders: [],
 		imagePreviews: false,
+		splitOnOpen: false,
 		shared: true,
 		scopeRevision: 0,
 	};
@@ -580,6 +581,7 @@ test("plugin settings group the localized controls by their purpose", async (t) 
 			["group", undefined],
 			["group", "Раскладка"],
 			["group", "Отображение"],
+			["group", "Поведение"],
 			["group", "Цвета"],
 		],
 	);
@@ -591,6 +593,7 @@ test("plugin settings group the localized controls by their purpose", async (t) 
 			["Общие настройки для хранилищ", "Язык интерфейса"],
 			["Баланс раскладки", "Расстояние между блоками"],
 			["Отображать превью картинок"],
+			["Делить экран при открытии заметок и файлов"],
 			[
 				"Тёмная тема",
 				"Цвет папок",
@@ -605,6 +608,73 @@ test("plugin settings group the localized controls by their purpose", async (t) 
 	);
 });
 
+test("the native split-screen switch uses committed state and ignores replaced controls", async (t) => {
+	const { plugin, setWrite, notices } = fixture(t, "ru");
+	assert.equal(plugin.settings.splitOnOpen, true);
+	await plugin.onload();
+	const render = () => {
+		const group = plugin.tab
+			.getSettingDefinitions()
+			.find(({ heading }) => heading === "Поведение");
+		assert.ok(group);
+		assert.equal(group.items[0].desc, undefined);
+		const toggle = {
+			toggleEl: {
+				attributes: new Map(),
+				setAttribute(name, value) {
+					this.attributes.set(name, value);
+				},
+			},
+			setValue(value) {
+				this.value = value;
+				return this;
+			},
+			setDisabled(value) {
+				this.disabled = value;
+				return this;
+			},
+			onChange(change) {
+				this.change = change;
+				return this;
+			},
+		};
+		const setting = {
+			descEl: { id: "" },
+			setName() {},
+			setDesc(desc) {
+				this.descEl.textContent = desc;
+			},
+			addToggle: (render) => render(toggle),
+		};
+		group.items[0].render(setting);
+		assert.equal(setting.descEl.textContent, undefined);
+		assert.equal(toggle.toggleEl.attributes.has("aria-describedby"), false);
+		assert.equal(
+			toggle.toggleEl.attributes.get("aria-label"),
+			"Делить экран при открытии заметок и файлов",
+		);
+		return toggle;
+	};
+	const initial = render();
+	assert.equal(initial.value, false);
+	assert.equal(initial.disabled, false);
+	const pending = deferred();
+	setWrite(() => pending.promise);
+	const saving = initial.change(true);
+	const busy = render();
+	assert.equal(busy.value, false);
+	assert.equal(busy.disabled, true);
+	pending.reject(new Error("Synthetic write failure"));
+	await saving;
+	assert.equal(render().value, false);
+	assert.equal(notices.length, 1);
+	setWrite(async () => undefined);
+	await initial.change(true);
+	assert.equal(plugin.settings.splitOnOpen, false);
+	await render().change(true);
+	assert.equal(render().value, true);
+});
+
 test("the localized image preview switch saves its boolean value", async (t) => {
 	const { plugin } = fixture(t, "system", { profile: new IDBFactory() });
 	await plugin.onload();
@@ -614,6 +684,7 @@ test("the localized image preview switch saves its boolean value", async (t) => 
 	);
 	assert.ok(definition);
 	const toggle = {
+		toggleEl: { setAttribute() {} },
 		setValue(value) {
 			this.value = value;
 			return this;
@@ -628,6 +699,7 @@ test("the localized image preview switch saves its boolean value", async (t) => 
 		},
 	};
 	definition.render({
+		descEl: { id: "" },
 		setName() {},
 		setDesc() {},
 		addToggle: (render) => render(toggle),

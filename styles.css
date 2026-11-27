@@ -239,7 +239,7 @@
 	display: none;
 }
 
-@container gg-viewport (min-width: 800px) {
+@container gg-viewport (min-width: 600px) {
 	.gg-view-buttons {
 		grid-template:
 			"quick-actions search-panel settings" auto
@@ -268,7 +268,7 @@
 	}
 }
 
-@container gg-viewport (width < 800px) and (max-height: 260px) {
+@container gg-viewport (width < 600px) and (max-height: 260px) {
 	.gg-view-buttons {
 		grid-template:
 			"quick-actions settings" auto
@@ -454,7 +454,7 @@
 	flex: 1;
 	min-width: 0;
 	color: var(--gg-text);
-	font-size: 12px;
+	font-size: 13px;
 	font-weight: 600;
 	cursor: grab;
 }
@@ -821,7 +821,7 @@
 	opacity: 0.5;
 }
 
-.gg-root .gg-image-previews-toggle {
+.gg-root .gg-settings-switch {
 	display: flex;
 	align-items: center;
 	justify-content: space-between;
@@ -837,7 +837,7 @@
 	white-space: normal;
 }
 
-.gg-image-previews-toggle::after {
+.gg-settings-switch::after {
 	content: "";
 	flex: 0 0 34px;
 	height: 20px;
@@ -851,7 +851,7 @@
 		var(--gg-bg);
 }
 
-.gg-image-previews-toggle[aria-checked="true"]::after {
+.gg-settings-switch[aria-checked="true"]::after {
 	border-color: var(--gg-accent);
 	background: radial-gradient(
 			circle at calc(100% - 9px) center,
@@ -861,7 +861,7 @@
 		var(--gg-accent);
 }
 
-.gg-image-previews-toggle[aria-disabled="true"] {
+.gg-settings-switch[aria-disabled="true"] {
 	opacity: 0.5;
 	cursor: default;
 }

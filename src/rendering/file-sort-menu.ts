@@ -9,6 +9,8 @@ import type { GraphDom } from "./dom";
 const labels: Record<FileSortOrder, keyof Messages> = {
 	"name-asc": "fileSortNameAsc",
 	"name-desc": "fileSortNameDesc",
+	"extension-asc": "fileSortExtensionAsc",
+	"extension-desc": "fileSortExtensionDesc",
 	"modified-desc": "fileSortModifiedDesc",
 	"modified-asc": "fileSortModifiedAsc",
 	"created-desc": "fileSortCreatedDesc",

@@ -214,7 +214,7 @@ export async function runViewport({ check, checkGraph }) {
 			);
 			assert(
 				Number(folder("C/Nested").getAttribute("width")) === 236 &&
-					Number(folder("C/Other").getAttribute("width")) === 560,
+					Number(folder("C/Other").getAttribute("width")) === 524,
 				"nested frames stretched to the parent width",
 			);
 			const elements = [...host.querySelectorAll(".gg-note, .gg-folder")];

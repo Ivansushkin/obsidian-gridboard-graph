@@ -13,7 +13,7 @@ runInNewContext(
 	}).outputFiles[0].text,
 	{ module },
 );
-const { LayoutEngine, layoutGraph } = module.exports;
+const { LayoutEngine, layoutGraph, normalizeGraphData } = module.exports;
 const fixture = (count = 10) => ({
 	folders: [],
 	notes: Array.from({ length: count }, (_, index) => {
@@ -67,10 +67,11 @@ test("a cached candidate bank gives monotone and reversible balance across all s
 	const engine = new LayoutEngine();
 	const source = fixture(12);
 	source.notes.push({ id: "Short/Note.md", label: "Note", folder: "Short" });
+	const snapshot = normalizeGraphData(source);
 	let previous = 0;
 	const scenes = new Map();
 	for (let balance = -100; balance <= 100; balance++) {
-		const graph = engine.layout(source, balance);
+		const graph = engine.layoutSnapshot(snapshot, balance);
 		const current = ratio(graph);
 		assert.ok(current + 1e-12 >= previous, `ratio decreased at ${balance}`);
 		previous = current;
@@ -78,7 +79,7 @@ test("a cached candidate bank gives monotone and reversible balance across all s
 	}
 	for (let balance = 100; balance >= -100; balance--) {
 		assert.deepEqual(
-			engine.layout(source, balance).blocks,
+			engine.layoutSnapshot(snapshot, balance).blocks,
 			scenes.get(balance),
 		);
 	}

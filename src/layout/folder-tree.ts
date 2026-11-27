@@ -15,6 +15,10 @@ import {
 import { getFileType } from "../file-types";
 import { compareFiles, type FileSortOrder } from "./file-sort";
 
+const NESTED_COLUMN_STEP = 280;
+// Move some of the folder's vertical padding from below the cards to above them.
+const FOLDER_FIRST_CARD_OFFSET = FOLDER.header + 8;
+
 interface FolderBranch {
 	folder: GridFolder;
 	children: FolderBranch[];
@@ -39,7 +43,7 @@ function measureFolder(
 	for (const child of branch.children) {
 		folder.width = Math.max(
 			folder.width,
-			GRID.column + child.folder.width + FOLDER.gap,
+			NESTED_COLUMN_STEP + child.folder.width + FOLDER.gap,
 		);
 		childrenHeight += child.folder.height + FOLDER.gap;
 	}
@@ -103,7 +107,7 @@ export function buildLayout(
 			level,
 			hasDirectFiles: false,
 			collapsed: false,
-			x: level * GRID.column - FOLDER.padding,
+			x: (level - 1) * NESTED_COLUMN_STEP,
 			y: 0,
 			width: 0,
 			height: 0,
@@ -137,7 +141,7 @@ export function buildLayout(
 			level,
 			blockId: branch ? note.folder.split("/")[0]! : null,
 			row: 0,
-			x: level * GRID.column,
+			x: branch ? branch.folder.x + FOLDER.padding : 0,
 			y: GRID.top,
 			height: GRID.height,
 		});
@@ -161,7 +165,7 @@ export function buildLayout(
 		const branch = pending[index]!;
 		positionNotes(
 			branch.notes,
-			branch.folder.y + FOLDER.header,
+			branch.folder.y + FOLDER_FIRST_CARD_OFFSET,
 			branch.folder.collapsed,
 		);
 		let childY = branch.folder.y + FOLDER.gap;
@@ -183,7 +187,7 @@ export function buildLayout(
 	const blockById = new Map(blocks.map((block) => [block.id, block]));
 	for (const folder of folders) {
 		const block = blockById.get(folder.id.split("/")[0]!)!;
-		folder.x += block.x - (GRID.column - FOLDER.padding);
+		folder.x += block.x;
 		folder.y += block.y;
 	}
 	const rootHeight = measureNotes(rootNotes, false, imagePreviews, compare);
@@ -200,7 +204,7 @@ export function buildLayout(
 	for (const note of positioned) {
 		if (note.blockId !== null) {
 			const block = blockById.get(note.blockId)!;
-			note.x += block.x - (GRID.column - FOLDER.padding);
+			note.x += block.x;
 			note.y += block.y;
 		}
 		columns[note.level]!++;

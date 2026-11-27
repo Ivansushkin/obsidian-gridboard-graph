@@ -6,7 +6,9 @@ import {
 	TFile,
 	parseLinktext,
 	type TAbstractFile,
+	type ViewStateResult,
 	type WorkspaceLeaf,
+	type WorkspaceParent,
 } from "obsidian";
 import { GraphRenderer } from "../renderer";
 import type { Translate } from "../i18n";
@@ -18,11 +20,43 @@ import type { VaultGraphSource } from "./vault-graph-source";
 
 export const VIEW_TYPE = "gridboard";
 
+interface LayoutNode {
+	type?: unknown;
+	id?: unknown;
+	children?: unknown;
+}
+
+interface SplitGroupState {
+	splitGroupId: string;
+	splitOwnerId: string;
+}
+
+/** Read tab groups from the structural nodes of Obsidian's saved layout. */
+function* tabGroups(
+	items: readonly unknown[],
+): Generator<{ id: string; children: readonly unknown[] }> {
+	for (const item of items) {
+		const node = item as LayoutNode | undefined;
+		if (!Array.isArray(node?.children)) {
+			continue;
+		}
+		const { type, id, children } = node;
+		if (type === "tabs" && typeof id === "string") {
+			yield { id, children };
+		} else {
+			yield* tabGroups(children);
+		}
+	}
+}
+
 /** Connect the graph renderer to vault data and Obsidian interactions. */
 export class GridBoardView extends ItemView {
 	private graph: GraphRenderer | undefined;
 	private contextMenu?: Menu;
 	private unsubscribe?: () => void;
+	private splitGroup?: WorkspaceParent;
+	private splitGroupState?: SplitGroupState;
+	private splitOpenQueue: Promise<void> = Promise.resolve();
 	private readonly sliderEdits = new Map<
 		LayoutSliderKey,
 		number | undefined
@@ -54,6 +88,7 @@ export class GridBoardView extends ItemView {
 			this.settings.settingsScopeRevision,
 		);
 		this.graph?.setSearchScope(this.settings.searchScope);
+		this.graph?.setSplitOnOpen(this.settings.splitOnOpen);
 		this.graph?.setSettingsState(
 			this.settings.settingsReady,
 			this.settings.settingsBusy,
@@ -86,6 +121,28 @@ export class GridBoardView extends ItemView {
 
 	getIcon(): string {
 		return GRIDBOARD_ICON_ID;
+	}
+
+	/** Persist the group with this graph tab in Obsidian's workspace layout. */
+	getState(): Record<string, unknown> {
+		return { ...super.getState(), ...this.splitGroupState };
+	}
+
+	/** Defer resolving the saved group until the workspace has restored its tabs. */
+	setState(state: unknown, result: ViewStateResult): Promise<void> {
+		const { splitGroupId, splitOwnerId } = (state ?? {}) as Record<
+			string,
+			unknown
+		>;
+		this.splitGroupState =
+			typeof splitGroupId === "string" &&
+			splitGroupId &&
+			typeof splitOwnerId === "string" &&
+			splitOwnerId
+				? { splitGroupId, splitOwnerId }
+				: undefined;
+		this.splitGroup = undefined;
+		return super.setState(state, result);
 	}
 
 	onOpen(): Promise<void> {
@@ -121,13 +178,12 @@ export class GridBoardView extends ItemView {
 					this.settings.setFileSortOrder(value),
 				setImagePreviews: (value) =>
 					this.settings.setImagePreviews(value),
+				setSplitOnOpen: (value) => this.settings.setSplitOnOpen(value),
 				setFoldersCollapsed: (paths, collapsed) =>
 					this.settings.setFoldersCollapsed(paths, collapsed),
 				refreshSettings: () => this.settings.refreshSettings(),
 				imageResource: (path) => this.source.getImageResource(path),
-				open: (path, newLeaf) => {
-					void this.app.workspace.openLinkText(path, "", newLeaf);
-				},
+				open: (path, newLeaf) => this.openFile(path, newLeaf),
 				contextMenu: (kind, path, anchor) => {
 					const { vault } = this.app;
 					const target =
@@ -157,6 +213,166 @@ export class GridBoardView extends ItemView {
 			(path) => this.graph?.refreshImagePreview(path),
 		);
 		return Promise.resolve();
+	}
+
+	/** Serialize split opens so rapid clicks share the same group and file tabs. */
+	private openFile(path: string, newLeaf: boolean): void {
+		if (newLeaf || !this.settings.splitOnOpen) {
+			void this.app.workspace.openLinkText(path, "", newLeaf);
+			return;
+		}
+		const graph = this.graph;
+		this.splitOpenQueue = this.splitOpenQueue
+			.then(async () => {
+				if (graph && this.graph === graph) {
+					await this.openBeside(path);
+				}
+			})
+			.catch(() => {
+				if (this.graph === graph) {
+					new Notice(this.t("splitOpenFailed"));
+				}
+			});
+	}
+
+	/** Match serialized tab identities to live leaves in the graph's window. */
+	private *workspaceTabs(
+		groupId?: string,
+	): Generator<{ id: string; groupId: string; leaf: WorkspaceLeaf }> {
+		const { workspace } = this.app;
+		const { main, floating } = workspace.getLayout();
+		const container = this.leaf.getContainer();
+		for (const { id, children } of tabGroups([main, floating])) {
+			if (groupId !== undefined && id !== groupId) {
+				continue;
+			}
+			for (const child of children) {
+				const leafId = (child as LayoutNode | undefined)?.id;
+				if (typeof leafId !== "string") {
+					continue;
+				}
+				const leaf = workspace.getLeafById(leafId);
+				if (leaf?.getContainer() === container) {
+					yield { id: leafId, groupId: id, leaf };
+				}
+			}
+		}
+	}
+
+	/** A duplicated graph inherits serialized state, so verify the owner before reusing it. */
+	private restoreSplitGroup(): void {
+		const saved = this.splitGroupState;
+		if (
+			!saved ||
+			this.app.workspace.getLeafById(saved.splitOwnerId) !== this.leaf
+		) {
+			return;
+		}
+		for (const { leaf } of this.workspaceTabs(saved.splitGroupId)) {
+			if (leaf.parent !== this.leaf.parent) {
+				this.splitGroup = leaf.parent;
+				return;
+			}
+		}
+	}
+
+	/** Save the group identity and the graph tab that created it. */
+	private rememberSplitGroup(target: WorkspaceLeaf): void {
+		let splitOwnerId: string | undefined;
+		let splitGroupId: string | undefined;
+		for (const { id, groupId, leaf } of this.workspaceTabs()) {
+			if (leaf === this.leaf) {
+				splitOwnerId = id;
+			} else if (leaf === target) {
+				splitGroupId = groupId;
+			}
+			if (splitGroupId && splitOwnerId) {
+				this.splitGroupState = { splitGroupId, splitOwnerId };
+				this.app.workspace.requestSaveLayout();
+				return;
+			}
+		}
+	}
+
+	/** Open a full vault path in the right group created for this graph. */
+	private async openBeside(path: string): Promise<void> {
+		const { vault, workspace } = this.app;
+		const file = vault.getFileByPath(path);
+		if (!file) {
+			return;
+		}
+		if (!this.splitGroup) {
+			this.restoreSplitGroup();
+		}
+		const container = this.leaf.getContainer();
+		const isRightGroupTab = (leaf: WorkspaceLeaf) =>
+			leaf.parent === this.splitGroup &&
+			leaf.parent !== this.leaf.parent &&
+			leaf.getContainer() === container;
+		const leaves = new Set<WorkspaceLeaf>();
+		const tabs: WorkspaceLeaf[] = [];
+		workspace.iterateAllLeaves((leaf) => {
+			leaves.add(leaf);
+			if (isRightGroupTab(leaf)) {
+				tabs.push(leaf);
+			}
+		});
+		const graph = this.graph;
+		for (const tab of tabs) {
+			if (tab.getViewState().state?.file !== file.path) {
+				continue;
+			}
+			if (tab.isDeferred) {
+				await tab.loadIfDeferred();
+			}
+			if (this.graph !== graph) {
+				return;
+			}
+			// Linked views can retain the same file path without showing the file.
+			if (
+				!isRightGroupTab(tab) ||
+				!tab.view.navigation ||
+				tab.getViewState().state?.file !== file.path
+			) {
+				continue;
+			}
+			await workspace.revealLeaf(tab);
+			if (this.graph === graph && isRightGroupTab(tab)) {
+				workspace.setActiveLeaf(tab, { focus: true });
+			}
+			return;
+		}
+		const anchor = tabs.find(isRightGroupTab);
+		let target: WorkspaceLeaf;
+		if (anchor) {
+			workspace.setActiveLeaf(anchor, { focus: false });
+			target = workspace.getLeaf("tab");
+		} else {
+			target = workspace.createLeafBySplit(this.leaf, "vertical", false);
+			this.splitGroup = target.parent;
+			this.splitGroupState = undefined;
+		}
+		try {
+			if (
+				!isRightGroupTab(target) ||
+				target.getViewState().type !== "empty"
+			) {
+				throw new Error("Could not allocate a tab beside Grid Board");
+			}
+			await target.openFile(file, { active: true });
+			if (
+				!this.splitGroupState &&
+				this.graph === graph &&
+				isRightGroupTab(target) &&
+				target.getViewState().type !== "empty"
+			) {
+				this.rememberSplitGroup(target);
+			}
+		} finally {
+			if (!leaves.has(target) && target.getViewState().type === "empty") {
+				target.detach();
+			}
+		}
 	}
 
 	/** Populate Obsidian's link or file menu and delegate confirmed deletion to FileManager. */
@@ -247,6 +463,7 @@ export class GridBoardView extends ItemView {
 		this.unsubscribe?.();
 		this.unsubscribe = undefined;
 		this.sliderEdits.clear();
+		this.splitGroup = undefined;
 		this.graph?.dispose();
 		this.graph = undefined;
 		this.contentEl.classList.remove("gg-view");

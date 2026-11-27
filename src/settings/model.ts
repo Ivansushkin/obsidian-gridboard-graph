@@ -26,6 +26,7 @@ export interface GraphPreferences {
 	fileSortOrder: FileSortOrder;
 	collapsedFolders: string[];
 	imagePreviews: boolean;
+	splitOnOpen: boolean;
 }
 
 export type LayoutPreferences = Pick<
@@ -51,6 +52,7 @@ export const BLOCK_SPACING_MIN = 0;
 export const BLOCK_SPACING_MAX = 500;
 export const BLOCK_SPACING_STEP = 4;
 export const DEFAULT_SEARCH_SCOPE: SearchScope = "all";
+export const DEFAULT_SPLIT_ON_OPEN = true;
 export const LAYOUT_BALANCE_MIN = -100;
 export const LAYOUT_BALANCE_MAX = 100;
 
@@ -164,6 +166,10 @@ const preferenceDefinitions: {
 	},
 	imagePreviews: {
 		defaultValue: false,
+		isValid: (value): value is boolean => typeof value === "boolean",
+	},
+	splitOnOpen: {
+		defaultValue: DEFAULT_SPLIT_ON_OPEN,
 		isValid: (value): value is boolean => typeof value === "boolean",
 	},
 	collapsedFolders: {

@@ -1,6 +1,6 @@
 {
 	"name": "obsidian-gridboard-graph",
-	"version": "1.0.0",
+	"version": "1.1.0",
 	"private": true,
 	"type": "module",
 	"license": "MIT",
@@ -13,6 +13,7 @@
 		"install:dev": "npm run typecheck && node esbuild.config.mjs",
 		"typecheck": "tsc --noEmit",
 		"test": "npm run build -- --no-install && node --test",
+		"test:unit": "node --test \"tests/*.test.mjs\"",
 		"lint": "eslint . --max-warnings 0",
 		"lint:fix": "eslint . --fix --max-warnings 0",
 		"format": "prettier --write .",

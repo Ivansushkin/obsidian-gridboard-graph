@@ -49,6 +49,14 @@ several cards and use **Clear all pins** in the quick actions toolbar to reset
 them. Pins last until you close the graph tab. Right-click a file or folder to
 open its Obsidian context menu.
 
+## Open files beside the graph
+
+By default, each file Obsidian can display opens in its own tab to the right
+while the graph stays visible. Open the same file again to switch to its tab.
+If you close the group, Grid Board recreates it the next time you open a file.
+To turn this off, go to **Behavior** in the graph settings or in
+**Settings → Grid Board** and switch off **Split screen when opening notes and files**.
+
 ## Keyboard navigation
 
 | Keys                                           | Action                                                                                                                       |
@@ -64,8 +72,10 @@ open its Obsidian context menu.
 
 - Choose **Sort files** in the upper-left corner of the graph to order notes and
   attachments in each folder and at the vault root. Sort by file name,
-  modification time, or creation time in either direction. Folder positions
-  stay in place, and the initial order is by name from A to Z.
+  extension, modification time, or creation time in either direction. Markdown
+  comes first in ascending extension order and last in descending order. Files
+  within each extension group are ordered by name. Folder positions stay in
+  place, and the initial order is by name from A to Z.
 - Switch between cards and compact lists for one folder or all folders.
 - Use **Layout balance** to arrange folder blocks in one column, one row, or
   somewhere in between. Adjust **Block spacing** to change the gaps between them.

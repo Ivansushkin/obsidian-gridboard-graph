@@ -112,11 +112,14 @@ const typesByExtension = new Map<string, FileType>(
 	),
 );
 
-/** Resolve only the final filename extension, with a generic fallback. */
-export function getFileType(path: string): FileType {
+/** Return the final lowercase extension, or an empty string for extensionless files. */
+export function getFileExtension(path: string): string {
 	const filename = path.slice(path.lastIndexOf("/") + 1);
 	const separator = filename.lastIndexOf(".");
-	const extension =
-		separator > 0 ? filename.slice(separator + 1).toLowerCase() : "";
-	return typesByExtension.get(extension) ?? OTHER_FILE_TYPE;
+	return separator > 0 ? filename.slice(separator + 1).toLowerCase() : "";
+}
+
+/** Resolve the card type using the final filename extension. */
+export function getFileType(path: string): FileType {
+	return typesByExtension.get(getFileExtension(path)) ?? OTHER_FILE_TYPE;
 }

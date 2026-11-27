@@ -18,6 +18,12 @@ export async function runControls({ check, checkGraph }) {
 						"Раскладка,Отображение,Цвета",
 					"expected layout, display and color blocks",
 				);
+				assert(
+					!panel.querySelector(
+						'[aria-labelledby$="-settingsBehavior"]',
+					),
+					"standalone graph exposed a host-only behavior setting",
+				);
 				const summary = panel.querySelector("summary");
 				const picker = panel.querySelector(".gg-folder-color");
 				picker.focus();
@@ -50,6 +56,71 @@ export async function runControls({ check, checkGraph }) {
 				}
 			}
 		},
+	);
+
+	let saveSplitOnOpen;
+	await checkGraph(
+		"split screen switch uses its label and follows committed host state without changing the scene",
+		async ({ host, graph }) => {
+			host.querySelector(".gg-settings-toggle").click();
+			const headings = [
+				...host.querySelectorAll(
+					".gg-settings-panel h3, .gg-settings-panel summary",
+				),
+			];
+			assert(
+				headings.map(({ textContent }) => textContent).join(",") ===
+					"Раскладка,Отображение,Поведение,Цвета",
+				"Behavior is missing or out of order",
+			);
+			const behavior = headings[2].parentElement;
+			const toggle = behavior.querySelector('button[role="switch"]');
+			assert(toggle, "split screen switch is missing");
+			assert(
+				!toggle.hasAttribute("aria-describedby") &&
+					behavior.textContent ===
+						headings[2].textContent + toggle.textContent,
+				"split screen switch has extra explanatory text",
+			);
+			assert(
+				toggle.getAttribute("aria-checked") === "false" &&
+					toggle.getAttribute("aria-label") ===
+						"Делить экран при открытии заметок и файлов",
+				"split screen switch default or accessible name is wrong",
+			);
+			const stage = host.querySelector(".gg-stage");
+			const camera = stage.getAttribute("transform");
+			const changes = [];
+			saveSplitOnOpen = (value) => {
+				changes.push(value);
+				graph.setSettingsState(true, true);
+			};
+			graph.setSettingsState(false, false);
+			toggle.focus();
+			toggle.click();
+			assert(changes.length === 0, "unavailable settings allowed a save");
+			graph.setSettingsState(true, false);
+			toggle.click();
+			toggle.click();
+			assert(
+				changes.join(",") === "true" &&
+					toggle.getAttribute("aria-checked") === "false" &&
+					toggle.getAttribute("aria-disabled") === "true" &&
+					document.activeElement === toggle,
+				"the switch lost focus or changed before its host confirmed the save",
+			);
+			graph.setSplitOnOpen(true);
+			graph.setSettingsState(true, false);
+			assert(
+				toggle.getAttribute("aria-checked") === "true" &&
+					toggle.getAttribute("aria-disabled") === "false" &&
+					stage === host.querySelector(".gg-stage") &&
+					stage.getAttribute("transform") === camera,
+				"syncing split screen changed the scene or failed to update the switch",
+			);
+		},
+		undefined,
+		{ setSplitOnOpen: (value) => saveSplitOnOpen(value) },
 	);
 
 	await checkGraph(
@@ -91,7 +162,15 @@ export async function runControls({ check, checkGraph }) {
 				"sort menu is not aligned with the left edge of its button",
 			);
 			const items = [...menu.querySelectorAll('[role="menuitemradio"]')];
-			assert(items.length === 6, "expected six sort orders");
+			assert(items.length === 8, "expected eight sort orders");
+			const [, , extensionAsc, extensionDesc, modifiedDesc] = items;
+			assert(
+				extensionAsc.textContent ===
+					"По расширению файла (от А до Я)" &&
+					extensionDesc.textContent ===
+						"По расширению файла (от Я до А)",
+				"the two extension orders must follow the name orders",
+			);
 			assert(
 				document.activeElement === items[0],
 				"current order not focused",
@@ -154,7 +233,7 @@ export async function runControls({ check, checkGraph }) {
 				items[1].getAttribute("aria-checked") === "true",
 				"selection was not confirmed",
 			);
-			items[2].click();
+			modifiedDesc.click();
 			await settle(host);
 			assert(
 				readOrder() === "A/item 2.png,A/Item 10.md",
@@ -183,6 +262,50 @@ export async function runControls({ check, checkGraph }) {
 				settingsToggle.getAttribute("aria-expanded") === "true" &&
 					document.activeElement === menuButton,
 				"holding Escape closed both the menu and settings",
+			);
+
+			settingsToggle.click();
+			await graph.setData(changedDate(40));
+			menuButton.click();
+			pressKey(document.activeElement, "ArrowUp");
+			pressKey(document.activeElement, "ArrowUp");
+			assert(
+				document.activeElement === extensionAsc,
+				"ArrowUp did not focus the ascending extension order",
+			);
+			extensionAsc.click();
+			link.focus();
+			await settle(host);
+			assert(
+				readOrder() === "A/Item 10.md,A/item 2.png",
+				"extension sorting did not put Markdown first",
+			);
+			assert(
+				stage.getAttribute("transform") === camera,
+				`extension sorting changed the camera from ${camera} to ${stage.getAttribute("transform")}`,
+			);
+			assert(
+				document.activeElement === link,
+				"extension sorting lost card focus",
+			);
+			menuButton.click();
+			assert(
+				document.activeElement === extensionAsc &&
+					extensionAsc.getAttribute("aria-checked") === "true",
+				"the ascending extension order was not confirmed",
+			);
+			pressKey(extensionAsc, "ArrowDown");
+			assert(
+				document.activeElement === extensionDesc,
+				"ArrowDown did not focus the descending extension order",
+			);
+			extensionDesc.click();
+			await settle(host);
+			assert(
+				readOrder() === "A/item 2.png,A/Item 10.md" &&
+					extensionDesc.getAttribute("aria-checked") === "true" &&
+					stage.getAttribute("transform") === camera,
+				"descending extension order did not put Markdown last with camera preserved",
 			);
 		},
 		{
@@ -420,7 +543,7 @@ export async function runControls({ check, checkGraph }) {
 			};
 			const wide = searchAtWidth(2200);
 			const medium = searchAtWidth(1000);
-			const compact = searchAtWidth(800);
+			const compact = searchAtWidth(600);
 			assert(
 				wide.inputWidth === 424 &&
 					medium.inputWidth === 424 &&
@@ -430,7 +553,7 @@ export async function runControls({ check, checkGraph }) {
 					compact.inputWidth < medium.inputWidth,
 				"search must shrink only after both gaps reach their minimum",
 			);
-			host.style.width = "799px";
+			host.style.width = "599px";
 			assert(
 				search.getBoundingClientRect().top >=
 					toggle.getBoundingClientRect().bottom,
@@ -1217,11 +1340,13 @@ export async function runControls({ check, checkGraph }) {
 	await check(
 		"settings stay inside short and narrow panes with reachable controls",
 		() => {
-			for (const [width, height] of [
-				[1000, 160],
-				[300, 200],
-				[300, 160],
-				[220, 200],
+			for (const [width, height, searchVisibility] of [
+				[1000, 160, "visible"],
+				[600, 200, "visible"],
+				[599, 200, "hidden"],
+				[300, 200, "hidden"],
+				[300, 160, "hidden"],
+				[220, 200, "hidden"],
 			]) {
 				const container = document.createElement("div");
 				container.style.cssText = `width:${width}px;height:${height}px;overflow:hidden`;
@@ -1239,7 +1364,7 @@ export async function runControls({ check, checkGraph }) {
 					toggle.click();
 					assert(
 						getComputedStyle(search).visibility ===
-							(width < 920 ? "hidden" : "visible"),
+							searchVisibility,
 						`${width}x${height}: search visibility with settings open`,
 					);
 					const panel = container.querySelector(".gg-settings-panel");

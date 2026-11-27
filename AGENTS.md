@@ -71,10 +71,11 @@
   [development guide](docs/development.md). For graph work, also consult the
   [graph architecture](docs/graph.md). Verify the details the task depends on
   against the current source and tests.
-- Before handoff, update affected sections of `docs/` in the same change and
-  correct discrepancies found within the task's scope. Keep `docs/` focused on
-  current implementation, constraints and verification. Keep `README.md`
-  focused on product behavior and setup.
+- Update `docs/` only when adding or correcting important information that will
+  help future agents develop or verify the plugin. Document durable decisions,
+  non-obvious constraints, and verification workflows. Keep documentation diffs
+  focused and skip routine implementation details, duplicated release notes,
+  and incidental rewording. Keep `README.md` focused on product behavior and setup.
 - Before adding a test, identify the concrete failure it catches and check
   for coverage at the same boundary. Prefer real observable behavior and small
   fixtures; avoid large UI mocks and tests of trivial wrappers.
