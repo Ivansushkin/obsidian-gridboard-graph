@@ -1,0 +1,915 @@
+.view-content.gg-view {
+	padding: 0;
+	overflow: hidden;
+}
+
+/* Inherit Obsidian tokens; the fallback swatches also power the standalone preview. */
+.gg-palette {
+	--gg-fallback-bg: #1c1c1c;
+	--gg-fallback-panel: #282828;
+	--gg-fallback-text: #dadada;
+	--gg-fallback-muted: #b3b3b3;
+	--gg-fallback-faint: #999;
+	--gg-fallback-border: #333;
+	--gg-fallback-accent: #8a5cf5;
+	--gg-bg: var(--background-primary, var(--gg-fallback-bg));
+	--gg-panel: var(--background-secondary, var(--gg-fallback-panel));
+	--gg-text: var(--text-normal, var(--gg-fallback-text));
+	--gg-muted: var(--text-muted, var(--gg-fallback-muted));
+	--gg-faint: var(--text-faint, var(--gg-fallback-faint));
+	--gg-border: var(--background-modifier-border, var(--gg-fallback-border));
+	--gg-accent: var(--interactive-accent, var(--gg-fallback-accent));
+	--gg-default-color-weight: 78%;
+	--gg-card-tint: 12%;
+	--gg-folder-source: var(--gg-accent);
+	--gg-markdown-source: var(--color-blue, #027aff);
+	--gg-json-source: var(--color-orange, #e9973f);
+	--gg-image-source: var(--color-green, #44cf6e);
+	--gg-pdf-source: var(--color-red, #fb464c);
+	--gg-script-source: var(--color-purple, #a882ff);
+	--gg-other-source: var(--gg-muted);
+	--gg-override-folder: var(--gg-dark-folder);
+	--gg-override-markdown: var(--gg-dark-markdown);
+	--gg-override-json: var(--gg-dark-json);
+	--gg-override-image: var(--gg-dark-image);
+	--gg-override-pdf: var(--gg-dark-pdf);
+	--gg-override-script: var(--gg-dark-script);
+	--gg-override-other: var(--gg-dark-other);
+	--gg-search-match: color-mix(
+		in srgb,
+		var(--gg-image-source) var(--gg-default-color-weight),
+		var(--gg-text)
+	);
+}
+
+@scope (.theme-light) to (.theme-dark:not(.theme-light)) {
+	.gg-palette {
+		--gg-fallback-bg: #fff;
+		--gg-fallback-panel: #f6f6f6;
+		--gg-fallback-text: #222;
+		--gg-fallback-muted: #5c5c5c;
+		--gg-fallback-faint: #707070;
+		--gg-fallback-border: #e4e4e4;
+		--gg-fallback-accent: #9873f7;
+		--gg-default-color-weight: 65%;
+		--gg-card-tint: 8%;
+		--gg-markdown-source: var(--color-blue, #086ddd);
+		--gg-json-source: var(--color-orange, #ec7500);
+		--gg-image-source: var(--color-green, #08b94e);
+		--gg-pdf-source: var(--color-red, #e93147);
+		--gg-script-source: var(--color-purple, #7852ee);
+		--gg-override-folder: var(--gg-light-folder);
+		--gg-override-markdown: var(--gg-light-markdown);
+		--gg-override-json: var(--gg-light-json);
+		--gg-override-image: var(--gg-light-image);
+		--gg-override-pdf: var(--gg-light-pdf);
+		--gg-override-script: var(--gg-light-script);
+		--gg-override-other: var(--gg-light-other);
+	}
+}
+
+.gg-root {
+	display: flex;
+	flex-direction: column;
+	width: 100%;
+	height: 100%;
+	min-height: 0;
+	background: var(--gg-bg);
+	color: var(--gg-text);
+	font-family: var(
+		--font-interface,
+		-apple-system,
+		BlinkMacSystemFont,
+		"Segoe UI",
+		sans-serif
+	);
+	font-size: 13px;
+}
+
+.gg-root *,
+.gg-root *::before,
+.gg-root *::after {
+	box-sizing: border-box;
+}
+
+.gg-root .gg-search {
+	flex: 1 1 10rem;
+	min-width: 0;
+	max-width: 424px;
+	height: 32px;
+	padding: 0 10px;
+	border: 1px solid var(--gg-border);
+	border-radius: 6px;
+	background: var(--gg-panel);
+	color: var(--gg-text);
+	font: inherit;
+	font-size: 12px;
+	box-shadow: none;
+	pointer-events: auto;
+}
+
+.gg-search::placeholder {
+	color: var(--gg-faint);
+}
+
+.gg-root .gg-button {
+	min-width: 30px;
+	height: 30px;
+	padding: 0 9px;
+	border: 1px solid var(--gg-border);
+	border-radius: 6px;
+	background: var(--gg-panel);
+	color: var(--gg-text);
+	font: inherit;
+	font-size: 12px;
+	box-shadow: none;
+	cursor: pointer;
+}
+
+.gg-root .gg-button:hover {
+	border-color: var(--gg-accent);
+	color: var(--gg-accent);
+}
+
+.gg-zoom-label {
+	color: var(--gg-muted);
+	font-size: 11px;
+	text-align: center;
+	font-variant-numeric: tabular-nums;
+}
+
+.gg-viewport {
+	position: relative;
+	flex: 1;
+	min-height: 0;
+	overflow: hidden;
+	container: gg-viewport / size;
+}
+
+.gg-controls {
+	position: absolute;
+	inset: 12px;
+	z-index: 1;
+	pointer-events: none;
+}
+
+.gg-quick-actions-panel,
+.gg-zoom-controls {
+	display: flex;
+	gap: 6px;
+}
+
+.gg-view-buttons {
+	--gg-toolbar-button-size: 32px;
+	--gg-toolbar-column-gap: 12px;
+	display: grid;
+	grid-template:
+		"quick-actions settings" auto
+		"search-panel zoom" auto
+		"panel zoom" minmax(0, 1fr) / minmax(0, 1fr) var(
+			--gg-toolbar-button-size
+		);
+	align-items: start;
+	gap: 8px var(--gg-toolbar-column-gap);
+	height: 100%;
+}
+
+.gg-quick-actions-panel {
+	grid-area: quick-actions;
+	min-width: 0;
+	flex-wrap: wrap;
+}
+
+.gg-settings-toggle {
+	grid-area: settings;
+	justify-self: end;
+}
+
+.gg-zoom-controls {
+	grid-area: zoom;
+	justify-self: end;
+	width: var(--gg-toolbar-button-size);
+	flex-direction: column;
+	align-items: center;
+}
+
+.gg-root :is(.gg-quick-actions-panel, .gg-zoom-controls) .gg-button,
+.gg-root .gg-view-buttons > .gg-settings-toggle {
+	display: flex;
+	flex: none;
+	align-items: center;
+	justify-content: center;
+	width: var(--gg-toolbar-button-size);
+	height: var(--gg-toolbar-button-size);
+	padding: 0;
+	pointer-events: auto;
+}
+
+@container gg-viewport (max-height: 184px) {
+	.gg-zoom-controls {
+		gap: 2px;
+	}
+
+	.gg-root .gg-view-buttons .gg-zoom-controls .gg-button {
+		height: 24px;
+	}
+}
+
+.gg-settings-panel {
+	grid-area: panel;
+	justify-self: end;
+	display: flex;
+	flex-direction: column;
+	gap: 12px;
+	width: 320px;
+	max-width: 100%;
+	max-height: 100%;
+	min-height: 0;
+	padding: 16px;
+	overflow: auto;
+	overscroll-behavior: contain;
+	border: 1px solid var(--gg-border);
+	border-radius: 8px;
+	background: var(--gg-panel);
+	box-shadow: 0 4px 16px rgb(0 0 0 / 15%);
+	pointer-events: auto;
+}
+
+.gg-settings-panel[hidden] {
+	display: none;
+}
+
+@container gg-viewport (min-width: 800px) {
+	.gg-view-buttons {
+		grid-template:
+			"quick-actions search-panel settings" auto
+			"panel panel panel" minmax(0, 1fr)
+			/ max-content minmax(0, 1fr) max-content;
+	}
+
+	.gg-view-buttons :is(.gg-search-panel, .gg-search-filters) {
+		flex-wrap: nowrap;
+	}
+
+	.gg-view-buttons .gg-search-filters {
+		flex-shrink: 0;
+	}
+
+	.gg-zoom-controls {
+		grid-area: panel;
+	}
+
+	.gg-settings-panel {
+		--gg-zoom-offset: calc(
+			var(--gg-toolbar-button-size) + var(--gg-toolbar-column-gap)
+		);
+		margin-inline-end: var(--gg-zoom-offset);
+		max-width: calc(100% - var(--gg-zoom-offset));
+	}
+}
+
+@container gg-viewport (width < 800px) and (max-height: 260px) {
+	.gg-view-buttons {
+		grid-template:
+			"quick-actions settings" auto
+			"search-panel zoom" minmax(0, 1fr) / minmax(0, 1fr) var(
+				--gg-toolbar-button-size
+			);
+	}
+
+	.gg-settings-panel {
+		grid-area: search-panel;
+	}
+
+	.gg-view-buttons.is-settings-open .gg-search-panel {
+		visibility: hidden;
+	}
+}
+
+.gg-root .gg-settings-heading {
+	margin: 0;
+	color: var(--gg-text);
+	font-size: 14px;
+	font-weight: 600;
+}
+
+.gg-settings-panel > * {
+	flex-shrink: 0;
+}
+
+.gg-settings-section {
+	min-width: 0;
+	border-top: 1px solid var(--gg-border);
+	padding-top: 12px;
+}
+
+.gg-settings-section:not(.gg-color-settings) {
+	display: grid;
+	gap: 10px;
+}
+
+.gg-color-settings-summary {
+	cursor: pointer;
+}
+
+.gg-color-settings-summary:focus-visible {
+	outline: 2px solid var(--gg-accent);
+	outline-offset: 3px;
+}
+
+.gg-file-sort-menu {
+	position: fixed;
+	inset: auto;
+	box-sizing: border-box;
+	margin: 0;
+	padding: 4px;
+	overflow: auto;
+	overscroll-behavior: contain;
+	border: 1px solid var(--gg-border);
+	border-radius: 8px;
+	background: var(--gg-panel);
+	color: var(--gg-text);
+	box-shadow: 0 4px 16px rgb(0 0 0 / 15%);
+	pointer-events: auto;
+}
+
+.gg-file-sort-menu:popover-open {
+	display: grid;
+}
+
+.gg-root .gg-file-sort-item {
+	display: grid;
+	grid-template-columns: 1em 1fr;
+	align-items: center;
+	gap: 8px;
+	height: auto;
+	min-height: 32px;
+	padding: 4px 8px;
+	background: transparent;
+	color: inherit;
+	box-shadow: none;
+	text-align: start;
+	white-space: normal;
+}
+
+.gg-file-sort-item::before {
+	content: "";
+	justify-self: center;
+	width: 0.4em;
+	height: 0.7em;
+	border: solid currentColor;
+	border-width: 0 2px 2px 0;
+	transform: rotate(45deg);
+	visibility: hidden;
+}
+
+.gg-file-sort-item[aria-checked="true"]::before {
+	visibility: visible;
+}
+
+.gg-file-sort-item + .gg-file-sort-item:nth-child(odd) {
+	border-block-start: 1px solid var(--gg-border);
+}
+
+.gg-root .gg-file-sort-item:hover,
+.gg-root .gg-file-sort-item:focus-visible {
+	background: var(--background-modifier-hover, rgb(128 128 128 / 15%));
+}
+
+.gg-root .gg-button:focus-visible,
+.gg-search:focus-visible,
+.gg-settings-panel input:focus-visible {
+	outline: 2px solid var(--gg-accent);
+	outline-offset: 2px;
+}
+
+.gg-accessible-text {
+	position: absolute;
+	width: 1px;
+	height: 1px;
+	padding: 0;
+	overflow: hidden;
+	opacity: 0;
+	pointer-events: none;
+	white-space: nowrap;
+}
+
+.gg-note-link:focus-visible,
+.gg-note-pin:focus-visible + .gg-note-pin-icon {
+	outline: 2px solid var(--gg-text);
+	outline-offset: 2px;
+}
+
+.gg-folder-label:focus-visible {
+	outline: 2px solid var(--gg-text);
+	outline-offset: -2px;
+}
+
+.gg-settings-panel .gg-balance-control {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr);
+	gap: 8px;
+}
+
+.gg-settings-panel .gg-layout-balance {
+	width: 100%;
+}
+
+.gg-settings-panel .gg-balance-value {
+	text-align: left;
+	white-space: normal;
+}
+
+.gg-canvas {
+	display: block;
+	width: 100%;
+	height: 100%;
+	background-image: radial-gradient(
+		circle,
+		color-mix(in srgb, var(--gg-muted) 15%, transparent) 0.7px,
+		transparent 0.8px
+	);
+	background-position: var(--gg-grid-x) var(--gg-grid-y);
+	background-size: var(--gg-grid-step) var(--gg-grid-step);
+	cursor: grab;
+	touch-action: none;
+	user-select: none;
+}
+
+.gg-canvas.is-dragging {
+	cursor: grabbing;
+}
+
+.gg-folder-frame {
+	fill: color-mix(in srgb, var(--gg-color-folder) 10%, transparent);
+	stroke: none;
+	pointer-events: none;
+}
+
+.gg-canvas.has-context-menu .gg-folder-frame {
+	pointer-events: visiblePainted;
+}
+
+.gg-folder-label {
+	flex: 1;
+	min-width: 0;
+	color: var(--gg-text);
+	font-size: 12px;
+	font-weight: 600;
+	cursor: grab;
+}
+
+.gg-folder-header {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	height: 100%;
+}
+
+.gg-folder-header .gg-folder-label {
+	height: 16px;
+}
+
+.gg-root .gg-folder-toggle {
+	--gg-toggle-accent: var(--gg-color-folder);
+	--gg-toggle-surface: color-mix(
+		in srgb,
+		var(--gg-toggle-accent) var(--gg-folder-tint),
+		rgb(from var(--gg-bg) r g b / 1)
+	);
+	display: inline-flex;
+	flex: 0 0 28px;
+	align-items: center;
+	justify-content: center;
+	height: 24px;
+	padding: 0;
+	border: none;
+	border-radius: 5px;
+	background: var(--gg-toggle-surface);
+	color: var(--gg-muted);
+	box-shadow: none;
+	cursor: pointer;
+}
+
+.gg-root .gg-folder-toggle:not([aria-disabled="true"]):hover,
+.gg-root .gg-folder-toggle:focus-visible {
+	background: color-mix(
+		in srgb,
+		var(--gg-text) 12%,
+		var(--gg-toggle-surface)
+	);
+	color: var(--gg-text);
+}
+
+.gg-root .gg-folder-toggle:focus-visible {
+	outline: 2px solid currentColor;
+	outline-offset: -2px;
+}
+
+.gg-root .gg-folder-toggle[aria-disabled="true"] {
+	opacity: 1;
+	cursor: default;
+}
+
+.gg-root :is(.gg-density-toggle, .gg-clear-pins)[aria-disabled="true"] {
+	opacity: 0.55;
+	cursor: default;
+}
+
+.gg-root .gg-clear-pins[aria-disabled="true"]:hover {
+	border-color: var(--gg-border);
+	color: var(--gg-text);
+}
+
+.gg-folder-frame.is-match {
+	fill: color-mix(in srgb, var(--gg-search-match) 16%, transparent);
+	stroke: var(--gg-search-match);
+	stroke-width: 3;
+	vector-effect: non-scaling-stroke;
+}
+
+.gg-folder-frame.is-dim,
+.gg-folder.is-dim .gg-folder-label:not(:focus-visible) {
+	opacity: 0.3;
+}
+
+.gg-edge {
+	fill: none;
+	stroke: color-mix(in srgb, var(--gg-muted) 40%, transparent);
+	stroke-width: 1.25;
+	pointer-events: none;
+}
+
+.gg-edge.is-active {
+	stroke: var(--gg-accent);
+	stroke-width: 1.8;
+}
+
+.gg-edges.has-search-query .gg-edge,
+.gg-stage.has-active-card .gg-edge:not(.is-active) {
+	opacity: 0.12;
+}
+
+.gg-note {
+	cursor: pointer;
+}
+
+.gg-note-link:not(:focus-visible) {
+	outline: none;
+}
+
+.gg-note-pin-box {
+	overflow: visible;
+	opacity: 0;
+	pointer-events: none;
+}
+
+.gg-note:hover .gg-note-pin-box,
+.gg-note.is-pinned .gg-note-pin-box,
+.gg-note-pin-box.has-visible-focus,
+.gg-note-link:focus-visible + .gg-note-pin-box {
+	opacity: 1;
+	pointer-events: auto;
+}
+
+.gg-note-pin-slot,
+.gg-note-pin-target {
+	width: 100%;
+	height: 100%;
+}
+
+.gg-note-pin-target {
+	position: relative;
+	display: grid;
+	place-items: center;
+	cursor: pointer;
+}
+
+.gg-root .gg-note-pin {
+	position: absolute;
+	inset: 0;
+	width: 100%;
+	height: 100%;
+	margin: 0;
+	opacity: 0;
+	cursor: inherit;
+}
+
+.gg-note-pin-icon {
+	box-sizing: border-box;
+	width: 18px;
+	height: 18px;
+	padding: 2px;
+	border: 1px solid var(--gg-card-accent);
+	border-radius: 50%;
+	background: var(--gg-panel);
+	color: var(--gg-card-accent);
+	pointer-events: none;
+	transform: rotate(24deg);
+}
+
+.gg-note-pin:checked + .gg-note-pin-icon {
+	background: var(--gg-card-accent);
+	color: var(--text-on-accent, #fff);
+	transform: none;
+}
+
+@supports (color: contrast-color(black)) {
+	.gg-note-pin:checked + .gg-note-pin-icon {
+		color: contrast-color(var(--gg-card-accent));
+	}
+}
+
+.gg-note-pin:checked + .gg-note-pin-icon .gg-note-pin-head {
+	fill: currentColor;
+}
+
+.gg-note-card {
+	fill: color-mix(
+		in srgb,
+		var(--gg-card-accent) var(--gg-card-tint),
+		var(--gg-panel)
+	);
+	stroke: var(--gg-card-accent);
+	stroke-width: 1;
+}
+
+.gg-note-icon {
+	color: var(--gg-card-accent);
+	fill: none;
+	stroke: currentColor;
+	stroke-width: 1.75;
+	stroke-linecap: round;
+	stroke-linejoin: round;
+	pointer-events: none;
+}
+
+.gg-truncated-label {
+	width: 100%;
+	height: 100%;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	line-height: 16px;
+}
+
+.gg-note-label {
+	display: flex;
+	align-items: center;
+	color: var(--gg-text);
+	font-size: 12px;
+	font-weight: 500;
+	white-space: normal;
+}
+
+.gg-note-label-text {
+	display: -webkit-box;
+	-webkit-box-orient: vertical;
+	-webkit-line-clamp: 2;
+	width: 100%;
+	overflow: hidden;
+	overflow-wrap: anywhere;
+}
+
+.gg-note:is(.is-compact, .has-image-preview) .gg-note-label-text {
+	display: block;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.gg-root .gg-image-preview {
+	display: block;
+	width: auto;
+	height: auto;
+	max-width: 100%;
+	max-height: 100%;
+	border-radius: 4px;
+}
+
+.gg-image-preview-content {
+	display: grid;
+	grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+	place-items: center;
+	width: 100%;
+	height: 100%;
+}
+
+.gg-note.is-related .gg-note-card {
+	stroke-width: 1.5;
+}
+
+.gg-note.is-active .gg-note-card,
+.gg-note-link:focus-visible .gg-note-card,
+.gg-note.is-match .gg-note-card {
+	stroke-width: 2;
+}
+
+.gg-note.is-active .gg-note-card {
+	filter: drop-shadow(
+		0 0 6px color-mix(in srgb, var(--gg-card-accent) 16%, transparent)
+	);
+}
+
+.gg-note.is-dim:not(.has-visible-focus),
+.gg-stage.has-active-card .gg-note:not(.is-related, .has-visible-focus) {
+	opacity: 0.2;
+}
+
+.gg-search-panel {
+	grid-area: search-panel;
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	justify-content: center;
+	gap: 6px;
+}
+
+.gg-search-filters {
+	display: flex;
+	flex-wrap: wrap;
+	justify-content: center;
+	gap: 6px;
+}
+
+.gg-root .gg-search-filters .gg-button {
+	height: 32px;
+	pointer-events: auto;
+}
+
+.gg-search-filters .gg-button[aria-pressed="true"] {
+	border-color: var(--gg-accent);
+	background: color-mix(in srgb, var(--gg-accent) 15%, var(--gg-panel));
+	color: var(--gg-accent);
+}
+
+.gg-search-filters .gg-button[aria-disabled="true"] {
+	opacity: 0.5;
+	cursor: default;
+}
+
+.gg-layout-status:not(:empty) {
+	position: absolute;
+	inset: auto 12px 12px;
+	width: fit-content;
+	max-width: calc(100% - 24px);
+	margin-inline: auto;
+	padding: 4px 8px;
+	border: 1px solid var(--gg-border);
+	border-radius: 6px;
+	background: var(--gg-panel);
+	color: var(--gg-text);
+	font-size: 11px;
+	overflow-wrap: anywhere;
+	pointer-events: none;
+}
+
+.gg-empty {
+	position: absolute;
+	top: 45%;
+	left: 10%;
+	width: 80%;
+	color: var(--gg-muted);
+	text-align: center;
+}
+
+.gg-empty[hidden] {
+	display: none;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+	.gg-edge {
+		transition:
+			stroke 180ms ease,
+			opacity 180ms ease;
+	}
+
+	.gg-note {
+		transition: opacity 180ms ease;
+	}
+
+	.gg-note-card {
+		transition:
+			fill 180ms ease,
+			stroke 180ms ease,
+			filter 180ms ease;
+	}
+}
+
+.gg-balance-control {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	color: var(--gg-muted);
+	font-size: 11px;
+}
+
+.gg-root .gg-layout-balance,
+.gg-root .gg-block-spacing {
+	width: 100%;
+	margin: 0;
+}
+
+.gg-balance-value {
+	min-width: 2ch;
+	text-align: right;
+	font-variant-numeric: tabular-nums;
+}
+
+.gg-layout-balance:disabled,
+.gg-block-spacing:disabled {
+	opacity: 0.5;
+}
+
+.gg-root .gg-image-previews-toggle {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 12px;
+	height: auto;
+	min-height: 26px;
+	padding: 0;
+	border: 0;
+	background: transparent;
+	box-shadow: none;
+	color: var(--gg-text);
+	text-align: start;
+	white-space: normal;
+}
+
+.gg-image-previews-toggle::after {
+	content: "";
+	flex: 0 0 34px;
+	height: 20px;
+	border: 1px solid var(--gg-muted);
+	border-radius: 999px;
+	background: radial-gradient(
+			circle at 9px center,
+			var(--gg-muted) 5px,
+			transparent 6px
+		)
+		var(--gg-bg);
+}
+
+.gg-image-previews-toggle[aria-checked="true"]::after {
+	border-color: var(--gg-accent);
+	background: radial-gradient(
+			circle at calc(100% - 9px) center,
+			var(--text-on-accent, #fff) 5px,
+			transparent 6px
+		)
+		var(--gg-accent);
+}
+
+.gg-image-previews-toggle[aria-disabled="true"] {
+	opacity: 0.5;
+	cursor: default;
+}
+
+.gg-file-color-settings {
+	display: grid;
+	gap: 8px;
+	margin-top: 10px;
+}
+
+.gg-root .gg-palette-theme {
+	margin: 0;
+	color: var(--gg-muted);
+}
+
+.gg-color-control {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 12px;
+}
+
+.gg-root .gg-color-picker {
+	flex: none;
+	width: 40px;
+	height: 30px;
+	padding: 2px;
+	border: 1px solid var(--gg-border);
+	border-radius: 6px;
+	background: var(--gg-bg);
+	cursor: pointer;
+}
+
+.gg-color-picker:disabled {
+	opacity: 0.5;
+	cursor: default;
+}
+
+.gg-root .gg-reset-palette {
+	height: auto;
+	min-height: 32px;
+	text-align: center;
+	white-space: normal;
+}
+
+.gg-palette .gg-reset-palette[aria-disabled="true"] {
+	border-color: var(--gg-border);
+	color: var(--gg-text);
+	opacity: 0.5;
+	cursor: default;
+}

@@ -1,0 +1,900 @@
+import { assert, fixture, note, sceneChanges, settle } from "./fixture.mjs";
+
+export async function runScene({ checkGraph }) {
+	await checkGraph(
+		"folder-only graphs show every folder, fit their frames and hide the empty hint",
+		async ({ host, graph }) => {
+			await graph.setData({
+				folders: ["A/B", "Empty"],
+				notes: [],
+				links: [],
+			});
+			assert(
+				host.querySelectorAll(".gg-folder").length === 3,
+				"missing folder frames",
+			);
+			assert(
+				host.querySelector(".gg-empty").hidden,
+				"empty hint covers folder-only graph",
+			);
+			const svg = host
+				.querySelector(".gg-canvas")
+				.getBoundingClientRect();
+			for (const frame of host.querySelectorAll(".gg-folder-frame")) {
+				const box = frame.getBoundingClientRect();
+				assert(
+					box.left >= svg.left && box.right <= svg.right + 0.01,
+					"frame not fitted horizontally",
+				);
+				assert(
+					box.top >= svg.top && box.bottom <= svg.bottom + 0.01,
+					"frame not fitted vertically",
+				);
+			}
+		},
+	);
+
+	await checkGraph(
+		"folder buttons paint above links while nonblocking backdrops stay behind them",
+		async ({ host }) => {
+			const layers = [...host.querySelector(".gg-stage").children].map(
+				(element) => element.classList.value,
+			);
+			assert(
+				layers.join() ===
+					"gg-folder-frames,gg-edges,gg-folders,gg-notes",
+				"wrong layer order",
+			);
+			const folder = host.querySelector('[data-folder="A/B"]');
+			assert(
+				host.querySelector(
+					'.gg-folder-frames > [data-folder-frame="A/B"]',
+				) &&
+					host.querySelector(".gg-edges > .gg-edge") &&
+					folder.closest(".gg-folders") &&
+					folder.querySelector(".gg-folder-toggle"),
+				"folder frame, link or interactive header is in the wrong paint layer",
+			);
+			assert(
+				folder?.getAttribute("aria-label") === "A/B",
+				"folder has no accessible path",
+			);
+			assert(
+				folder.querySelector("title").textContent === "A/B",
+				"missing full path tooltip",
+			);
+			assert(
+				getComputedStyle(
+					host.querySelector('[data-folder-frame="A/B"]'),
+				).pointerEvents === "none",
+				"frame intercepts input",
+			);
+			const style = getComputedStyle(
+				host.querySelector('[data-folder-frame="A/B"]'),
+			);
+			assert(style.stroke === "none", "folder outline is still visible");
+			assert(
+				style.fill !== "none" && style.fill !== "transparent",
+				"folder backdrop is missing",
+			);
+			const label = folder.querySelector(".gg-folder-label");
+			assert(
+				getComputedStyle(label).textOverflow === "ellipsis" &&
+					getComputedStyle(label).overflow === "hidden",
+				"long names are not truncated with an ellipsis",
+			);
+		},
+	);
+
+	await checkGraph(
+		"nested backdrops leave small insets at the parent edges",
+		async ({ host }) => {
+			const parent = host
+				.querySelector('[data-folder-frame="A"]')
+				.getBoundingClientRect();
+			const child = host
+				.querySelector('[data-folder-frame="A/B"]')
+				.getBoundingClientRect();
+			const gap =
+				8 *
+				host.querySelector('[data-folder-frame="A"]').getScreenCTM().a;
+			assert(
+				Math.abs(child.top - parent.top - gap) < 0.01,
+				"wrong top inset",
+			);
+			assert(
+				Math.abs(parent.bottom - child.bottom - gap) < 0.01,
+				"wrong bottom inset",
+			);
+			assert(
+				Math.abs(parent.right - child.right - gap) < 0.01,
+				"wrong right inset",
+			);
+			const card = host
+				.querySelector('[data-note="A/B/two.md"] .gg-note-card')
+				.getBoundingClientRect();
+			assert(
+				Math.abs(child.bottom - card.bottom - (gap / 8) * 25.6) < 0.01,
+				"folder bottom padding differs from the compact card gap",
+			);
+		},
+	);
+
+	const contextTargets = [];
+	await checkGraph(
+		"right-click targets the file or innermost folder at the pointer",
+		async ({ host, opened }) => {
+			host.scrollIntoView({ block: "center" });
+			const canvas = host.querySelector(".gg-canvas");
+			const rightClick = (
+				element,
+				point = (box) => [
+					box.left + box.width / 2,
+					box.top + box.height / 2,
+				],
+				button = 2,
+			) => {
+				const [clientX, clientY] = point(
+					element.getBoundingClientRect(),
+				);
+				const target = document.elementFromPoint(clientX, clientY);
+				assert(
+					canvas.contains(target),
+					"hit-test point is outside the graph",
+				);
+				const event = new MouseEvent("contextmenu", {
+					bubbles: true,
+					cancelable: true,
+					button,
+					clientX,
+					clientY,
+				});
+				target.dispatchEvent(event);
+				return event.defaultPrevented;
+			};
+			const card = (path) =>
+				host.querySelector(`[data-note="${path}"] .gg-note-label`);
+			const frame = (path) =>
+				host.querySelector(`[data-folder-frame="${path}"]`);
+			const rightPadding = (rect) => [
+				rect.right - 6 * frame("A/B").getScreenCTM().a,
+				rect.top + 12 * frame("A/B").getScreenCTM().a,
+			];
+			const nested = host.querySelector('[data-folder="A/B"]');
+			assert(rightClick(card("A/one.md")), "note menu did not open");
+			assert(
+				rightClick(nested.querySelector(".gg-folder-label")),
+				"folder heading menu did not open",
+			);
+			assert(
+				rightClick(frame("A/B"), rightPadding),
+				"nested backdrop menu did not open",
+			);
+			const search = host.querySelector(".gg-search");
+			search.value = "A/B";
+			search.dispatchEvent(new Event("input"));
+			assert(
+				rightClick(frame("A/B"), (box) => [
+					box.left - 1,
+					box.top + box.height / 2,
+				]) && contextTargets.at(-1) === "folder:A/B",
+				"highlighted folder outline did not target the nested folder",
+			);
+			search.value = "";
+			search.dispatchEvent(new Event("input"));
+			assert(
+				rightClick(frame("Empty"), rightPadding),
+				"empty folder menu did not open",
+			);
+			assert(
+				!rightClick(canvas, (rect) => [rect.left + 2, rect.top + 2]),
+				"free background menu was intercepted",
+			);
+			assert(
+				!rightClick(card("A/one.md"), undefined, 0),
+				"non-secondary click opened the menu",
+			);
+			assert(opened.path === "", "right-click opened a file");
+			nested.querySelector(".gg-folder-toggle").click();
+			await settle(host);
+			const attachment = card("A/B/file.pdf");
+			assert(
+				attachment.closest(".is-compact"),
+				"attachment did not collapse to a compact row",
+			);
+			assert(
+				rightClick(attachment),
+				"compact attachment menu did not open",
+			);
+			attachment.click();
+			assert(
+				opened.path === "A/B/file.pdf",
+				"ordinary click no longer opens the file",
+			);
+			assert(
+				contextTargets.join() ===
+					"file:A/one.md,folder:A/B,folder:A/B,folder:A/B,folder:Empty,file:A/B/file.pdf",
+				`wrong context menu targets: ${contextTargets.join()}`,
+			);
+		},
+		{ ...fixture, notes: [...fixture.notes, note("A/B/file.pdf")] },
+		{ contextMenu: (kind, path) => contextTargets.push(`${kind}:${path}`) },
+	);
+
+	await checkGraph(
+		"deleting an isolated note leaves the remaining SVG elements untouched",
+		async ({ host, graph }) => {
+			const remaining = {
+				...fixture,
+				notes: [...fixture.notes, note("root.md")],
+			};
+			await graph.setData({
+				...remaining,
+				notes: [...remaining.notes, note("z-delete.md")],
+			});
+			const deleted = host.querySelector('[data-note="z-delete.md"]');
+			const changes = await sceneChanges(
+				host.querySelector(".gg-stage"),
+				() => graph.setData(remaining),
+			);
+			assert(
+				deleted && !deleted.isConnected,
+				"deleted note remained in the graph",
+			);
+			assert(
+				changes.length === 1 &&
+					changes[0].removedNodes.length === 1 &&
+					changes[0].removedNodes[0] === deleted &&
+					changes[0].addedNodes.length === 0,
+				`deleting one note produced ${changes.length} scene mutations instead of one removal`,
+			);
+		},
+	);
+
+	await checkGraph(
+		"arrows meet staggered cards and reciprocal arrows stay straight between aligned cards",
+		async ({ host, graph }) => {
+			const ys = (path) =>
+				path
+					.getAttribute("d")
+					.match(/-?\d+(?:\.\d+)?/g)
+					.map(Number)
+					.filter((_, index) => index % 2 === 1);
+			const [start, , , end] = ys(host.querySelector(".gg-edge"));
+			const center = (id) =>
+				host
+					.querySelector(`[data-note="${id}"]`)
+					.transform.baseVal.consolidate().matrix.f + 24;
+			assert(
+				start === center("A/one.md") &&
+					end === center("A/B/two.md") &&
+					end - start === 8,
+				"arrow misses the staggered card centers",
+			);
+			const balance = Number(
+				host.querySelector(".gg-layout-balance").value,
+			);
+			await graph.setLayoutBalance(100);
+			await graph.setData({
+				...fixture,
+				notes: [...fixture.notes, note("Empty/peer.md")],
+				links: [
+					{ source: "A/one.md", target: "Empty/peer.md" },
+					{ source: "Empty/peer.md", target: "A/one.md" },
+				],
+			});
+			const lanes = [...host.querySelectorAll(".gg-edge")].map(ys);
+			assert(lanes.length === 2, "reciprocal arrow missing");
+			assert(
+				lanes.every((lane) => lane.every((y) => y === lane[0])),
+				"reciprocal arrow is bowed",
+			);
+			assert(
+				Math.abs(lanes[0][0] - lanes[1][0]) >= 8,
+				"reciprocal lanes overlap",
+			);
+			await graph.setData(fixture);
+			await graph.setLayoutBalance(balance);
+		},
+	);
+
+	await checkGraph(
+		"editing an existing link object reroutes the arrow and updates hover neighbors",
+		async ({ host, graph }) => {
+			const input = {
+				folders: [],
+				notes: ["A.md", "B.md", "C.md"].map(note),
+				links: [{ source: "A.md", target: "B.md" }],
+			};
+			const card = (id) => host.querySelector(`[data-note="${id}"]`);
+			const endY = () => {
+				const arrow = host.querySelector(".gg-edge");
+				return arrow.getPointAtLength(arrow.getTotalLength()).y;
+			};
+			const centerY = (id) => {
+				const element = card(id);
+				const y = element.transform.baseVal.getItem(0).matrix.f;
+				return (
+					y +
+					element.querySelector(".gg-note-card").height.baseVal
+						.value /
+						2
+				);
+			};
+			try {
+				await graph.setData(input);
+				assert(
+					Math.abs(endY() - centerY("B.md")) < 0.01,
+					"initial arrow misses B",
+				);
+				input.links[0].target = "C.md";
+				await graph.setData(input);
+				assert(
+					Math.abs(endY() - centerY("C.md")) < 0.01,
+					"edited arrow misses C",
+				);
+				card("A.md").dispatchEvent(
+					new PointerEvent("pointerover", { bubbles: true }),
+				);
+				assert(
+					card("C.md").classList.contains("is-related"),
+					"C is not highlighted as a neighbor",
+				);
+				assert(
+					!card("B.md").classList.contains("is-related"),
+					"B is still highlighted as a neighbor",
+				);
+			} finally {
+				await graph.setData(fixture);
+			}
+		},
+	);
+
+	await checkGraph(
+		"empty vault hint returns after deleting the last folders and notes",
+		async ({ host, graph }) => {
+			await graph.setData({ folders: [], notes: [], links: [] });
+			assert(
+				!host.querySelector(".gg-empty").hidden,
+				"empty vault hint hidden",
+			);
+			assert(
+				host.querySelectorAll(
+					".gg-folder, .gg-folder-frame, .gg-note, .gg-edge",
+				).length === 0,
+				"stale scene elements",
+			);
+		},
+	);
+
+	await checkGraph(
+		"folder headings share styles and the same gap before their cards at every depth",
+		async ({ host, graph }) => {
+			await graph.setLayoutBalance(100);
+			await graph.setData({
+				folders: ["A/B/Deep", "C", "D"],
+				notes: [
+					note("A/one.md"),
+					note("A/B/first.svg"),
+					note("A/B/second.md"),
+					note("A/B/Deep/one.md"),
+					note("C/two.md"),
+				],
+				links: [],
+			});
+			const folders = ["A", "C", "D"].map((id) =>
+				host.querySelector(`[data-folder="${id}"]`),
+			);
+			const rootHeading = folders[0].querySelector(".gg-folder-label");
+			assert(
+				rootHeading?.textContent === "A",
+				"root folder heading is missing from its backdrop",
+			);
+			const nestedHeading = host.querySelector(
+				'[data-folder="A/B"] .gg-folder-label',
+			);
+			const rootStyle = getComputedStyle(rootHeading);
+			const nestedStyle = getComputedStyle(nestedHeading);
+			for (const property of [
+				"color",
+				"fontSize",
+				"fontWeight",
+				"lineHeight",
+			]) {
+				assert(
+					rootStyle[property] === nestedStyle[property],
+					`root folder heading has a different ${property}`,
+				);
+			}
+			assert(
+				!host.querySelector(".gg-block-title") &&
+					host.querySelectorAll(".gg-folder-label").length === 5,
+				"duplicate or external folder heading",
+			);
+			assert(
+				!host.querySelector(
+					".gg-columns, .gg-column, .gg-column-title, .gg-column-count, .gg-column-rule",
+				),
+				"level headers, counts and rules must not be rendered",
+			);
+			for (const folder of host.querySelectorAll(".gg-folder")) {
+				const heading = folder.querySelector(".gg-folder-label");
+				const bounds = heading.getBoundingClientRect();
+				const frame = host
+					.querySelector(
+						`[data-folder-frame="${folder.dataset.folder}"]`,
+					)
+					.getBoundingClientRect();
+				assert(
+					bounds.width > 0 &&
+						bounds.height > 0 &&
+						bounds.left > frame.left &&
+						bounds.top > frame.top &&
+						bounds.right < frame.right &&
+						bounds.bottom < frame.bottom,
+					"folder heading extends outside its backdrop",
+				);
+				for (const attribute of ["x", "y", "width", "height"]) {
+					assert(
+						heading
+							.closest("foreignObject")
+							.getAttribute(attribute) ===
+							nestedHeading
+								.closest("foreignObject")
+								.getAttribute(attribute),
+						`folder headings use different ${attribute}`,
+					);
+				}
+			}
+			const node = (id) =>
+				host.querySelector(`[data-note="${id}"] .gg-note-card`);
+			for (const [folder, id] of [
+				["A", "A/one.md"],
+				["A/B", "A/B/first.svg"],
+				["A/B/Deep", "A/B/Deep/one.md"],
+				["C", "C/two.md"],
+			]) {
+				const heading = host.querySelector(
+					`[data-folder="${folder}"] .gg-folder-label`,
+				);
+				const card = node(id);
+				const scale = card.getScreenCTM().a;
+				const gap =
+					card.getBoundingClientRect().top -
+					heading.getBoundingClientRect().bottom;
+				assert(
+					Math.abs(gap / scale - 8) < 0.01,
+					`wrong heading gap in ${folder}`,
+				);
+			}
+			const first = node("A/B/first.svg");
+			const second = node("A/B/second.md");
+			const gap =
+				second.getBoundingClientRect().top -
+				first.getBoundingClientRect().bottom;
+			assert(
+				Math.abs(gap / first.getScreenCTM().a - (25.6 * 2) / 3) < 0.01,
+				"attachment and note cards retain the old gap",
+			);
+		},
+	);
+
+	await checkGraph(
+		"folder buttons compact direct files independently and restore the same scene",
+		async ({ host, graph, opened }) => {
+			const parent = host.querySelector(
+				'[data-folder="A"] .gg-folder-toggle',
+			);
+			const child = host.querySelector(
+				'[data-folder="A/B"] .gg-folder-toggle',
+			);
+			const card = host.querySelector('[data-note="A/one.md"]');
+			const frame = card.querySelector("rect");
+			const childFrame = host.querySelector(
+				'[data-note="A/B/two.md"] rect',
+			);
+			assert(
+				parent &&
+					child &&
+					!host.querySelector('[data-folder="Empty"] button'),
+				"incorrect folder controls",
+			);
+			const camera = host
+				.querySelector(".gg-stage")
+				.getAttribute("transform");
+			const y = card.getAttribute("transform");
+			parent.focus({ focusVisible: true });
+			for (const [accent, panel, ink] of [
+				["#ffffff", "#f5f5f5", "rgb(35, 35, 35)"],
+				["#000000", "#1e1e1e", "rgb(225, 225, 225)"],
+			]) {
+				host.style.setProperty("--background-secondary", panel);
+				host.style.setProperty("--text-normal", ink);
+				graph.setColorOverrides({
+					light: {},
+					dark: { folder: accent },
+				});
+				const style = getComputedStyle(parent);
+				assert(
+					style.color === ink &&
+						style.outlineColor === ink &&
+						style.outlineStyle === "solid",
+					"extreme folder color obscures the density icon or keyboard focus",
+				);
+			}
+			host.style.removeProperty("--background-secondary");
+			host.style.removeProperty("--text-normal");
+			graph.setColorOverrides({ light: {}, dark: {} });
+			const search = host.querySelector(".gg-search");
+			search.value = "one";
+			search.dispatchEvent(new Event("input"));
+			const buttonWidth = parent.getBoundingClientRect().width;
+			const heading = parent
+				.closest(".gg-folder")
+				.querySelector(".gg-folder-label");
+			const headingWidth = heading.getBoundingClientRect().width;
+			const icon = parent.querySelector("svg");
+			const arrows = icon?.querySelector("path");
+			assert(
+				arrows &&
+					icon.getAttribute("aria-hidden") === "true" &&
+					parent.textContent === "" &&
+					getComputedStyle(parent).borderTopStyle === "none" &&
+					getComputedStyle(parent).width === "28px",
+				"expected a compact, borderless density icon",
+			);
+			const compress = arrows.getAttribute("d");
+			parent.focus();
+			graph.setSettingsState(true, true);
+			assert(
+				[parent, parent.closest(".gg-folder")].every(
+					(element) => getComputedStyle(element).opacity === "1",
+				),
+				"disabled or search-dimmed folder button allows edges to show through",
+			);
+			const pixel = document.createElement("canvas").getContext("2d");
+			for (const themePanel of [
+				"rgba(20, 20, 20, 0.4)",
+				"rgba(245, 245, 245, 0.6)",
+			]) {
+				host.style.setProperty("--background-secondary", themePanel);
+				pixel.clearRect(0, 0, 1, 1);
+				pixel.fillStyle = getComputedStyle(parent).backgroundColor;
+				pixel.fillRect(0, 0, 1, 1);
+				assert(
+					pixel.getImageData(0, 0, 1, 1).data[3] === 255,
+					"folder control surface is translucent",
+				);
+			}
+			host.style.removeProperty("--background-secondary");
+			parent.click();
+			assert(
+				parent.getAttribute("aria-disabled") === "true" &&
+					document.activeElement === parent &&
+					frame.height.baseVal.value === 48,
+				"busy control accepted input or lost focus",
+			);
+			graph.setSettingsState(true, false);
+			assert(
+				parent.title === "Уплотнить список" &&
+					parent.getAttribute("aria-label") ===
+						"Уплотнить список — A",
+				"incorrect initial folder label",
+			);
+			parent.click();
+			await settle(host);
+			assert(
+				Math.abs(parent.getBoundingClientRect().width - buttonWidth) <
+					0.05 &&
+					Math.abs(
+						heading.getBoundingClientRect().width - headingWidth,
+					) < 0.05 &&
+					arrows.getAttribute("d") !== compress,
+				"changing density resized the header or did not change its arrows",
+			);
+			const text = card.querySelector(".gg-note-label-text");
+			assert(
+				parent.title === "Вернуть карточки" &&
+					parent.getAttribute("aria-label") ===
+						"Вернуть карточки — A" &&
+					document.activeElement === parent,
+				"toggle lost state or focus",
+			);
+			assert(
+				frame.height.baseVal.value === 24 &&
+					childFrame.height.baseVal.value === 48,
+				"parent compacted its descendant",
+			);
+			assert(
+				getComputedStyle(text).whiteSpace === "nowrap" &&
+					getComputedStyle(text).textOverflow === "ellipsis",
+				"compact text still wraps",
+			);
+			assert(
+				Math.abs(
+					parent.getBoundingClientRect().right -
+						frame.getBoundingClientRect().right,
+				) < 0.1,
+				"folder control outside its file column",
+			);
+			assert(
+				card.classList.contains("is-match") &&
+					host
+						.querySelector(".gg-stage")
+						.getAttribute("transform") === camera,
+				"toggle discarded search or camera",
+			);
+			card.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+			assert(opened.path === "A/one.md", "compact file cannot be opened");
+			parent.click();
+			await settle(host);
+			assert(
+				parent.title === "Уплотнить список" &&
+					parent.getAttribute("aria-label") ===
+						"Уплотнить список — A" &&
+					card.getAttribute("transform") === y &&
+					frame.height.baseVal.value === 48,
+				"expanding failed to restore the original position and size",
+			);
+		},
+	);
+
+	await checkGraph(
+		"bulk actions include filtered folders and leave new folders and root files expanded",
+		async ({ host, graph }) => {
+			const data = {
+				...fixture,
+				notes: [...fixture.notes, note("root.md")],
+			};
+			await graph.setData(data);
+			const settings = host.querySelector(".gg-settings-toggle");
+			const panel = host.querySelector(".gg-settings-panel");
+			const bulk = host.querySelector(".gg-density-toggle");
+			assert(
+				bulk &&
+					panel.hidden &&
+					!panel.contains(bulk) &&
+					bulk.querySelector("svg") &&
+					!bulk.textContent,
+				"density icon must be usable with the settings panel closed",
+			);
+			const search = host.querySelector(".gg-search");
+			search.value = "two";
+			search.dispatchEvent(new Event("input"));
+			const height = (id) =>
+				host.querySelector(`[data-note="${id}"] rect`).height.baseVal
+					.value;
+			graph.setSettingsState(false, false);
+			bulk.click();
+			assert(
+				bulk.getAttribute("aria-disabled") === "true" &&
+					height("A/one.md") === 48,
+				"unavailable bulk action accepted input",
+			);
+			graph.setSettingsState(true, false);
+			assert(bulk.title === "Свернуть все", "wrong initial action");
+			const glyph = bulk.querySelector("path");
+			const inward = glyph.getAttribute("d");
+			bulk.focus();
+			bulk.click();
+			await settle(host);
+			assert(
+				panel.hidden &&
+					bulk.title === "Развернуть все" &&
+					glyph.getAttribute("d") !== inward,
+				"density action did not update in place",
+			);
+			const folderButton = host.querySelector(".gg-folder-toggle");
+			const folderIcon = folderButton.firstChild;
+			graph.localize();
+			const panelToggle = host.querySelector(".gg-settings-toggle");
+			assert(
+				panelToggle.title === "Открыть настройки графа" &&
+					panelToggle.getAttribute("aria-label") ===
+						panelToggle.title &&
+					folderButton.title === "Вернуть карточки" &&
+					folderButton.firstChild === folderIcon,
+				"refresh rewrote the folder icon or mislabeled the open settings panel",
+			);
+			assert(
+				document.activeElement === bulk &&
+					height("A/one.md") === 24 &&
+					height("A/B/two.md") === 24 &&
+					height("root.md") === 48,
+				"bulk collapse missed filtered folders, collapsed the root or lost focus",
+			);
+			await graph.setData({
+				...data,
+				notes: [...data.notes, note("New/f.md")],
+			});
+			assert(
+				height("New/f.md") === 48 && height("A/one.md") === 24,
+				"new folder inherited a past bulk command",
+			);
+			assert(
+				bulk.title === "Свернуть все",
+				"new folder did not restore the mixed-state action",
+			);
+			bulk.click();
+			await settle(host);
+			assert(
+				height("New/f.md") === 24 && bulk.title === "Развернуть все",
+				"mixed state did not compact remaining folders",
+			);
+			settings.click();
+			assert(
+				!panel.hidden &&
+					!panel.querySelector(
+						".gg-collapse-all, .gg-expand-all, .gg-density-toggle",
+					),
+				"settings still contains bulk density actions",
+			);
+			bulk.click();
+			await settle(host);
+			assert(
+				[...host.querySelectorAll(".gg-note-card")].every(
+					(frame) => frame.height.baseVal.value === 48,
+				),
+				"bulk expand missed a folder",
+			);
+			await graph.setData({
+				folders: ["Empty"],
+				notes: [note("root.md")],
+				links: [],
+			});
+			assert(
+				bulk.getAttribute("aria-disabled") === "true",
+				"bulk button enabled without folder files",
+			);
+		},
+	);
+
+	await checkGraph(
+		"size-priority updates move existing cards without losing state",
+		async ({ host, graph }) => {
+			await graph.setLayoutBalance(100);
+			const notes = [1, 6, 4].flatMap((count, index) =>
+				Array.from({ length: count }, (_, row) =>
+					note(`${String.fromCharCode(65 + index)}/${row}.md`),
+				),
+			);
+			await graph.setData({ folders: [], notes, links: [] });
+			const blockX = (id) =>
+				host
+					.querySelector(`[data-folder="${id}"]`)
+					.transform.baseVal.consolidate().matrix.e;
+			assert(
+				blockX("B") < blockX("C") && blockX("C") < blockX("A"),
+				"larger blocks did not receive left-to-right priority on equal heights",
+			);
+			assert(
+				host.querySelector(".gg-folder").getAttribute("data-folder") ===
+					"A",
+				"packing priority changed the accessible result order",
+			);
+			const card = host.querySelector('[data-note="B/0.md"]');
+			const link = card.querySelector(".gg-note-link");
+			link.focus();
+			const search = host.querySelector('input[type="search"]');
+			search.value = "0";
+			search.dispatchEvent(new Event("input"));
+			const camera = host
+				.querySelector(".gg-stage")
+				.getAttribute("transform");
+			const position = card.getAttribute("transform");
+			await graph.setData({
+				folders: [],
+				notes: [
+					...notes,
+					...Array.from({ length: 6 }, (_, row) =>
+						note(`A/${row + 1}.md`),
+					),
+				],
+				links: [],
+			});
+			assert(
+				blockX("A") < blockX("B"),
+				"changed block size did not update packing priority",
+			);
+			assert(
+				card.getAttribute("transform") !== position,
+				"existing card did not follow its moved block",
+			);
+			assert(
+				host.querySelector('[data-note="B/0.md"]') === card &&
+					document.activeElement === link,
+				"packing priority replaced or unfocused the existing card",
+			);
+			assert(
+				host.querySelector(".gg-stage").getAttribute("transform") ===
+					camera && card.classList.contains("is-match"),
+				"packing priority reset the camera or search",
+			);
+		},
+	);
+
+	await checkGraph(
+		"file names use one or two centered lines without folder subtitles",
+		async ({ host, graph }) => {
+			const labels = [
+				"Короткое",
+				"Длинное имя заметки в две строки",
+				"Очень длинное имя заметки, которое занимает гораздо больше двух строк и должно обрезаться",
+				"ДлинноеИмяБезПробелов".repeat(8),
+			];
+			await graph.setData({
+				folders: [],
+				notes: labels.map((label, index) => ({
+					id: `A/file-${index}.md`,
+					label,
+					folder: "A",
+				})),
+				links: [],
+			});
+			assert(
+				!host.querySelector(".gg-note-folder"),
+				"folder subtitles remain",
+			);
+			assert(
+				host.querySelector('[data-folder="A"] .gg-folder-label')
+					.textContent === "A",
+				"folder block heading was removed",
+			);
+			const scale = host.querySelector(".gg-stage").getScreenCTM().a;
+			for (const [index, card] of [
+				...host.querySelectorAll(".gg-note"),
+			].entries()) {
+				const label = card.querySelector(".gg-note-label");
+				const text = card.querySelector(".gg-note-label-text");
+				const frame = card
+					.querySelector(".gg-note-card")
+					.getBoundingClientRect();
+				const rect = text.getBoundingClientRect();
+				assert(
+					Math.abs(rect.height / scale - (index === 0 ? 16 : 32)) <
+						0.5,
+					`${index}: wrong number of visible lines`,
+				);
+				assert(
+					Math.abs(
+						(rect.top + rect.bottom - frame.top - frame.bottom) /
+							scale,
+					) < 0.5,
+					`${index}: name is not vertically centered`,
+				);
+				assert(
+					rect.left >= frame.left && rect.right <= frame.right,
+					`${index}: name overflows card width`,
+				);
+				assert(
+					label.textContent === labels[index] &&
+						label.title === `A/file-${index}.md`,
+					`${index}: full name or path lost`,
+				);
+				assert(
+					getComputedStyle(text).webkitLineClamp === "2" &&
+						getComputedStyle(text).overflow === "hidden",
+					`${index}: missing two-line truncation`,
+				);
+				if (index >= 2) {
+					assert(
+						text.scrollHeight > text.clientHeight,
+						`${index}: long name did not wrap`,
+					);
+				}
+			}
+			host.querySelector(".gg-folder-toggle").click();
+			await settle(host);
+			const longCard = host.querySelector('[data-note="A/file-3.md"]');
+			const line = longCard.querySelector(".gg-note-label-text");
+			assert(
+				line.scrollWidth > line.clientWidth &&
+					Math.abs(line.getBoundingClientRect().height / scale - 16) <
+						0.5 &&
+					longCard.querySelector(".gg-note-label").title ===
+						"A/file-3.md",
+				"compact long name is not one truncated line with a full-path tooltip",
+			);
+		},
+	);
+}

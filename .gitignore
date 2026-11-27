@@ -1,0 +1,11 @@
+/build/
+/node_modules/
+/main.js
+*.map
+data.json
+.env*
+!/.env.example
+.npmrc
+.DS_Store
+.husky/_/
+docs/superpowers

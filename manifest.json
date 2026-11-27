@@ -1,0 +1,9 @@
+{
+	"id": "gridboard",
+	"name": "Grid Board",
+	"version": "1.0.0",
+	"minAppVersion": "1.15.0",
+	"description": "See your notes and their links on a grid, grouped by folder.",
+	"author": "Ivan Sushkin",
+	"isDesktopOnly": true
+}

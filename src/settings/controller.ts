@@ -1,0 +1,363 @@
+import type { LanguagePreference, Translate } from "../i18n";
+import type { SettingsStore } from "./store";
+import {
+	EMPTY_COLOR_OVERRIDES,
+	type PaletteSlot,
+	type PaletteTheme,
+} from "./palette";
+import {
+	DEFAULT_FILE_SORT_ORDER,
+	type FileSortOrder,
+} from "../layout/file-sort";
+import {
+	BLOCK_SPACING_MAX,
+	BLOCK_SPACING_MIN,
+	BLOCK_SPACING_STEP,
+	DEFAULT_LAYOUT_BALANCE,
+	DEFAULT_BLOCK_SPACING,
+	isBlockSpacing,
+	DEFAULT_SEARCH_SCOPE,
+	isLayoutBalance,
+	sameFolderPaths,
+	type SettingsSnapshot,
+	type GraphPreferences,
+	type LayoutPreferences,
+	type SearchScope,
+} from "./model";
+
+interface SettingsHost {
+	openStore(onChange: () => void): SettingsStore;
+	update(): void;
+	localize(): void;
+	notice(...args: Parameters<Translate>): void;
+}
+
+/** Coordinate committed preferences, window-local edits and profile storage notifications. */
+export class SettingsController {
+	language: LanguagePreference = "system";
+	layoutBalance = DEFAULT_LAYOUT_BALANCE;
+	blockSpacing = DEFAULT_BLOCK_SPACING;
+	colorOverrides = EMPTY_COLOR_OVERRIDES;
+	searchScope = DEFAULT_SEARCH_SCOPE;
+	fileSortOrder = DEFAULT_FILE_SORT_ORDER;
+	collapsedFolders: string[] = [];
+	imagePreviews = false;
+	shared = true;
+	private scopeRevision = 0;
+	settingsReady = false;
+	settingsBusy = false;
+	private settingsStore?: SettingsStore;
+	private readRevision = 0;
+	private disposed = false;
+	private draft?: {
+		value: LayoutPreferences;
+		owner: object;
+		document?: Document;
+		edit: number;
+		phase: "preview" | "commit";
+	};
+	private nextEdit = 0;
+
+	constructor(private readonly host: SettingsHost) {}
+
+	dispose(): void {
+		this.disposed = true;
+		this.draft = undefined;
+		this.readRevision++;
+		this.settingsStore?.dispose();
+	}
+
+	get settingsScopeRevision(): number {
+		return this.scopeRevision;
+	}
+
+	get hasLayoutPreview(): boolean {
+		return this.draft !== undefined;
+	}
+
+	private get committedLayout(): LayoutPreferences {
+		return {
+			layoutBalance: this.layoutBalance,
+			blockSpacing: this.blockSpacing,
+		};
+	}
+
+	layoutPreferencesFor(document?: Document): LayoutPreferences {
+		return this.draft && this.draft.document === document
+			? this.draft.value
+			: this.committedLayout;
+	}
+
+	/** Present one coherent transition to the renderer, including its rollback baseline. */
+	layoutStateFor(document: Document) {
+		const committed = this.committedLayout;
+		const draft =
+			this.draft?.document === document ? this.draft : undefined;
+		return {
+			committed,
+			desired: draft?.value ?? committed,
+			phase: draft?.phase ?? ("idle" as const),
+		};
+	}
+
+	/** Issue a fresh token for each accepted input so older controls cannot finish it. */
+	previewLayoutPreferences(
+		patch: Partial<LayoutPreferences>,
+		owner: object,
+		document?: Document,
+	): number | undefined {
+		if (this.disposed || !this.settingsReady || this.settingsBusy) {
+			return;
+		}
+		const value = { ...this.layoutPreferencesFor(document), ...patch };
+		if (
+			!isLayoutBalance(value.layoutBalance) ||
+			!isBlockSpacing(value.blockSpacing)
+		) {
+			return;
+		}
+		const edit = ++this.nextEdit;
+		this.draft = { owner, document, value, edit, phase: "preview" };
+		this.host.update();
+		return edit;
+	}
+
+	cancelLayoutPreview(owner?: object, edit?: number): void {
+		if (
+			!this.draft ||
+			(owner && this.draft.owner !== owner) ||
+			(edit !== undefined && this.draft.edit !== edit) ||
+			this.draft.phase === "commit"
+		) {
+			return;
+		}
+		this.draft = undefined;
+		this.host.update();
+	}
+
+	/** Only the current input may publish a window-local draft; programmatic writes have no owner. */
+	async commitLayoutPreferences(
+		value: LayoutPreferences,
+		owner?: object,
+		document?: Document,
+		edit?: number,
+	): Promise<void> {
+		if (
+			this.disposed ||
+			!this.settingsReady ||
+			this.settingsBusy ||
+			!isLayoutBalance(value.layoutBalance) ||
+			!isBlockSpacing(value.blockSpacing)
+		) {
+			return;
+		}
+		if (owner) {
+			if (
+				!this.draft ||
+				this.draft.owner !== owner ||
+				this.draft.document !== document ||
+				this.draft.edit !== edit
+			) {
+				return;
+			}
+			this.draft.value = { ...value };
+			this.draft.phase = "commit";
+		} else {
+			this.draft = undefined;
+		}
+		await this.saveSettings(value);
+	}
+
+	/** Reread the committed profile preference, ignoring stale or unloaded requests. */
+	async refreshSettings(): Promise<void> {
+		if (this.disposed || this.settingsBusy) {
+			return;
+		}
+		const revision = ++this.readRevision;
+		try {
+			if (!this.settingsStore) {
+				this.settingsStore = this.host.openStore(
+					() => void this.refreshSettings(),
+				);
+			}
+			const snapshot = await this.settingsStore.read();
+			if (this.disposed || revision !== this.readRevision) {
+				return;
+			}
+			this.applySettings(snapshot);
+			this.settingsReady = true;
+			this.host.update();
+		} catch {
+			if (this.disposed || revision !== this.readRevision) {
+				return;
+			}
+			this.settingsReady = false;
+			this.host.notice("settingsUnavailable");
+			this.host.update();
+		}
+	}
+
+	/** Save language within the currently active settings scope. */
+	async setLanguage(language: LanguagePreference): Promise<void> {
+		await this.saveSettings({ language });
+	}
+
+	/** Reject invalid input without replacing the last committed layout. */
+	async setLayoutBalance(layoutBalance: number): Promise<void> {
+		if (!isLayoutBalance(layoutBalance)) {
+			if (!this.disposed) {
+				this.host.notice("invalidLayoutBalance");
+				this.host.update();
+			}
+			return;
+		}
+		await this.commitLayoutPreferences({
+			layoutBalance,
+			blockSpacing: this.blockSpacing,
+		});
+	}
+
+	/** Save the outer block spacing in the active shared or local scope. */
+	async setBlockSpacing(blockSpacing: number): Promise<void> {
+		if (!isBlockSpacing(blockSpacing)) {
+			if (!this.disposed) {
+				this.host.notice("invalidBlockSpacing", {
+					min: BLOCK_SPACING_MIN,
+					max: BLOCK_SPACING_MAX,
+					step: BLOCK_SPACING_STEP,
+				});
+				this.host.update();
+			}
+			return;
+		}
+		await this.commitLayoutPreferences({
+			layoutBalance: this.layoutBalance,
+			blockSpacing,
+		});
+	}
+
+	async setPaletteColor(
+		theme: PaletteTheme,
+		slot: PaletteSlot,
+		color: string,
+	): Promise<void> {
+		await this.persist((store, revision) =>
+			store.setPaletteColor(theme, slot, color, revision),
+		);
+	}
+
+	async resetPalette(theme: PaletteTheme): Promise<void> {
+		await this.persist((store, revision) =>
+			store.resetPalette(theme, revision),
+		);
+	}
+
+	/** Save the graph search type in the active shared or vault-specific scope. */
+	async setSearchScope(searchScope: SearchScope): Promise<void> {
+		await this.saveSettings({ searchScope });
+	}
+
+	async setFileSortOrder(fileSortOrder: FileSortOrder): Promise<void> {
+		await this.saveSettings({ fileSortOrder });
+	}
+
+	async setImagePreviews(imagePreviews: boolean): Promise<void> {
+		await this.saveSettings({ imagePreviews });
+	}
+
+	/** Save the explicit state of the folders targeted in the current view. */
+	async setFoldersCollapsed(
+		paths: readonly string[],
+		collapsed: boolean,
+	): Promise<void> {
+		await this.persist((store, revision) =>
+			store.setFoldersCollapsed(paths, collapsed, revision),
+		);
+	}
+
+	/** Change the profile-wide scope, promoting this vault's values when sharing. */
+	async setShared(shared: boolean): Promise<void> {
+		this.cancelLayoutPreview();
+		await this.persist((store, revision) =>
+			store.setShared(shared, revision),
+		);
+	}
+
+	private saveSettings(patch: Partial<GraphPreferences>): Promise<void> {
+		return this.persist(
+			(store, revision) => store.write(patch, revision),
+			"layoutBalance" in patch || "blockSpacing" in patch,
+		);
+	}
+
+	/** Publish committed changes and reconcile external writes, including stale scope failures. */
+	private async persist(
+		save: (
+			store: SettingsStore,
+			revision: number,
+		) => Promise<SettingsSnapshot>,
+		finishesLayoutEdit = false,
+	): Promise<void> {
+		if (
+			this.disposed ||
+			this.settingsBusy ||
+			!this.settingsReady ||
+			!this.settingsStore
+		) {
+			return;
+		}
+		this.settingsBusy = true;
+		this.readRevision++;
+		this.host.update();
+		try {
+			const snapshot = await save(this.settingsStore, this.scopeRevision);
+			if (this.disposed) {
+				return;
+			}
+			this.applySettings(snapshot);
+		} catch {
+			if (!this.disposed) {
+				this.host.notice("saveSettingsFailed");
+			}
+		} finally {
+			if (finishesLayoutEdit) {
+				this.draft = undefined;
+			}
+			this.settingsBusy = false;
+			if (!this.disposed) {
+				this.host.update();
+			}
+		}
+		await this.refreshSettings();
+	}
+
+	private applySettings(snapshot: SettingsSnapshot): void {
+		const scopeChanged =
+			snapshot.shared !== this.shared ||
+			snapshot.scopeRevision !== this.scopeRevision;
+		const layoutChanged =
+			snapshot.layoutBalance !== this.layoutBalance ||
+			snapshot.blockSpacing !== this.blockSpacing;
+		if (scopeChanged || layoutChanged) {
+			this.draft = undefined;
+		}
+		const languageChanged = this.language !== snapshot.language;
+		this.language = snapshot.language;
+		this.layoutBalance = snapshot.layoutBalance;
+		this.blockSpacing = snapshot.blockSpacing;
+		this.colorOverrides = snapshot.colorOverrides;
+		this.searchScope = snapshot.searchScope;
+		this.fileSortOrder = snapshot.fileSortOrder;
+		this.imagePreviews = snapshot.imagePreviews;
+		if (
+			!sameFolderPaths(this.collapsedFolders, snapshot.collapsedFolders)
+		) {
+			this.collapsedFolders = snapshot.collapsedFolders;
+		}
+		this.shared = snapshot.shared;
+		this.scopeRevision = snapshot.scopeRevision;
+		if (languageChanged || this.language === "system") {
+			this.host.localize();
+		}
+	}
+}

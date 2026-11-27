@@ -1,0 +1,500 @@
+<!doctype html>
+<html lang="en">
+	<head>
+		<meta charset="utf-8" />
+		<title>Grid Board localization acceptance</title>
+		<link rel="stylesheet" href="styles.css" />
+		<style>
+			body {
+				background: #171719;
+				color: #ddd;
+				font: 14px sans-serif;
+			}
+			#graph {
+				height: 600px;
+			}
+		</style>
+	</head>
+	<body>
+		<h1>Grid Board localization acceptance</h1>
+		<p id="result" role="status">Running…</p>
+		<div id="graph"></div>
+		<script type="module">
+			import {
+				GraphRenderer,
+				getTranslator,
+				LANGUAGE_NAMES,
+				SettingsStore,
+			} from "./localization-api.js";
+			const result = document.getElementById("result");
+			const host = document.getElementById("graph");
+			let checks = 0;
+			function assert(value, message) {
+				checks++;
+				if (!value) {
+					throw new Error(message);
+				}
+			}
+			let translate = getTranslator("en", "en");
+			const t = (...args) => translate(...args);
+			const graph = new GraphRenderer(host, { open() {} }, t);
+			const data = {
+				folders: [],
+				notes: [
+					{ id: "Root.md", label: "Root", folder: "" },
+					{
+						id: "Корень хранилища/Child.md",
+						label: "Child",
+						folder: "Корень хранилища",
+					},
+					{
+						id: "Folder/Nested/Leaf.md",
+						label: "Leaf",
+						folder: "Folder/Nested",
+					},
+				],
+				links: [
+					{ source: "Root.md", target: "Корень хранилища/Child.md" },
+				],
+			};
+			let reader;
+			let writer;
+			try {
+				await graph.setData(data);
+				assert(
+					host.querySelector("h2").textContent === "Graph settings",
+					"initial language is applied",
+				);
+				host.querySelector(".gg-settings-toggle").click();
+				const search = host.querySelector(".gg-search");
+				search.value = "Root";
+				search.dispatchEvent(new Event("input", { bubbles: true }));
+				graph.setSearchScope("notes");
+				const canvas = host.querySelector(".gg-canvas");
+				canvas.dispatchEvent(
+					new WheelEvent("wheel", {
+						deltaY: -100,
+						clientX: 200,
+						clientY: 300,
+						cancelable: true,
+					}),
+				);
+				canvas.dispatchEvent(
+					new KeyboardEvent("keydown", {
+						key: "ArrowLeft",
+						bubbles: true,
+					}),
+				);
+				const cards = [...host.querySelectorAll(".gg-note")];
+				const focused = cards[0].querySelector(".gg-note-link");
+				focused.focus();
+				const stage = host.querySelector(".gg-stage");
+				const transform = stage.getAttribute("transform");
+				const positions = cards
+					.map((card) => card.getAttribute("transform"))
+					.join("|");
+				const classes = cards
+					.map((card) => card.getAttribute("class"))
+					.join("|");
+				const edge = host.querySelector(".gg-edge");
+				for (const language of Object.keys(LANGUAGE_NAMES)) {
+					translate = getTranslator(language, "en");
+					graph.localize();
+					const density = host.querySelector(".gg-folder-toggle");
+					assert(
+						density.title === t("collapseFolder") &&
+							density.getAttribute("aria-label") ===
+								t("collapseFolder") +
+									" — " +
+									density.closest("[data-folder]").dataset
+										.folder,
+						`${language}: folder density tooltip and accessible name`,
+					);
+					const bulk = host.querySelector(".gg-density-toggle");
+					assert(
+						bulk?.title === t("collapseAll"),
+						`${language}: bulk tooltip`,
+					);
+					assert(
+						bulk?.getAttribute("aria-label") === t("collapseAll"),
+						`${language}: bulk accessible name`,
+					);
+					assert(
+						host.querySelector("h2").textContent ===
+							t("graphSettings"),
+						`${language}: title`,
+					);
+					assert(
+						search.placeholder === t("searchPlaceholder") &&
+							search.getAttribute("aria-label") ===
+								t("searchLabel"),
+						`${language}: search labels`,
+					);
+					assert(
+						host
+							.querySelector(".gg-search-filters")
+							.getAttribute("aria-label") === t("searchFilters"),
+						`${language}: search filter group`,
+					);
+					assert(
+						host
+							.querySelector('[data-search-scope="notes"]')
+							.getAttribute("aria-pressed") === "true",
+						`${language}: selected search filter preserved`,
+					);
+					for (const [scope, key] of [
+						["all", "searchAll"],
+						["notes", "searchNotes"],
+						["folders", "searchFolders"],
+						["files", "searchFiles"],
+					]) {
+						const filter = host.querySelector(
+							`[data-search-scope="${scope}"]`,
+						);
+						assert(
+							filter.textContent === t(key) &&
+								filter.getAttribute("aria-label") === t(key),
+							`${language}: ${scope} filter`,
+						);
+					}
+					assert(
+						host
+							.querySelector(".gg-layout-balance")
+							.getAttribute("aria-label") ===
+							t("layoutBalance") &&
+							host.querySelector(".gg-layout-balance").title ===
+								t("layoutBalanceDescription") &&
+							host
+								.querySelector(".gg-layout-balance")
+								.getAttribute("aria-valuetext") ===
+								t("balanceSquare"),
+						`${language}: layout balance labels`,
+					);
+					const spacing = host.querySelector(".gg-block-spacing");
+					assert(
+						spacing.getAttribute("aria-label") ===
+							t("blockSpacing") &&
+							spacing.title === t("blockSpacingDescription") &&
+							spacing.getAttribute("aria-valuetext") ===
+								t("blockSpacingValue", { value: 112 }),
+						`${language}: block spacing labels`,
+					);
+					assert(
+						canvas.getAttribute("aria-label") === t("canvasLabel"),
+						`${language}: canvas label`,
+					);
+					assert(
+						!host.querySelector(".gg-note-folder"),
+						`${language}: folder subtitles stay absent`,
+					);
+					assert(
+						host.querySelector(
+							'[data-folder="Корень хранилища"] .gg-folder-label',
+						).textContent === "Корень хранилища",
+						`${language}: real folder untouched`,
+					);
+					assert(
+						!host.querySelector(".gg-columns, .gg-column"),
+						`${language}: level headers stay absent`,
+					);
+					const [zoomIn, zoomOut, fit] = host.querySelectorAll(
+						".gg-zoom-controls button",
+					);
+					assert(
+						fit.title === t("fitDescription") &&
+							fit.getAttribute("aria-label") ===
+								t("fitDescription"),
+						`${language}: fit`,
+					);
+					assert(
+						zoomOut.getAttribute("aria-label") === t("zoomOut") &&
+							zoomIn.title === t("zoomIn"),
+						`${language}: zoom`,
+					);
+					assert(
+						stage.getAttribute("transform") === transform &&
+							cards
+								.map((card) => card.getAttribute("transform"))
+								.join("|") === positions,
+						`${language}: camera and positions preserved`,
+					);
+					assert(
+						document.activeElement === focused &&
+							search.value === "Root",
+						`${language}: focus and search preserved`,
+					);
+					assert(
+						cards
+							.map((card) => card.getAttribute("class"))
+							.join("|") === classes,
+						`${language}: highlights preserved`,
+					);
+					assert(
+						cards.every(
+							(card, index) =>
+								host.querySelectorAll(".gg-note")[index] ===
+								card,
+						) && host.querySelector(".gg-edge") === edge,
+						`${language}: DOM preserved`,
+					);
+				}
+				search.focus();
+				translate = getTranslator("zh-TW", "en");
+				graph.localize();
+				assert(
+					document.activeElement === search,
+					"localization preserves search focus",
+				);
+				await graph.setData({ folders: [], notes: [], links: [] });
+				assert(
+					!host.querySelector(".gg-empty").hidden &&
+						host.querySelector(".gg-empty").textContent ===
+							t("emptyGraph"),
+					"empty graph is localized",
+				);
+				await graph.setData(data);
+				assert(
+					!host.querySelector(".gg-note-folder") &&
+						host.querySelector(
+							'[data-note="Root.md"] .gg-note-label',
+						).textContent === "Root",
+					"new notes preserve their name without a folder subtitle",
+				);
+				writer = new SettingsStore("/synthetic/first", () => {});
+				let resolveChange;
+				const changed = new Promise((resolve) => {
+					resolveChange = resolve;
+				});
+				let receivedChange = false;
+				reader = new SettingsStore("/synthetic/second", () => {
+					if (!receivedChange) {
+						receivedChange = true;
+						void reader.read().then(resolveChange);
+					}
+				});
+				await reader.read();
+				await writer.write(
+					{
+						language: "ja",
+						layoutBalance: 3,
+						blockSpacing: 224,
+						searchScope: "folders",
+					},
+					0,
+				);
+				const committed = await Promise.race([
+					changed,
+					new Promise((_, reject) =>
+						setTimeout(
+							() => reject(new Error("broadcast timeout")),
+							2000,
+						),
+					),
+				]);
+				assert(
+					committed.language === "ja" &&
+						committed.layoutBalance === 3 &&
+						committed.blockSpacing === 224 &&
+						committed.searchScope === "folders",
+					"native IndexedDB and BroadcastChannel share committed language",
+				);
+				await Promise.all([
+					writer.setFoldersCollapsed(
+						["agent/history", "agent"],
+						true,
+						0,
+					),
+					reader.setFoldersCollapsed(["notes/history"], true, 0),
+				]);
+				assert(
+					(await reader.read()).collapsedFolders.join("|") ===
+						"agent|agent/history|notes/history",
+					"native concurrent folder actions preserve both windows' changes",
+				);
+
+				await writer.setShared(false, 0);
+				assert(
+					(await reader.read()).layoutBalance === 3 &&
+						(await reader.read()).blockSpacing === 224 &&
+						(await reader.read()).searchScope === "folders",
+					"first local read copies shared preferences",
+				);
+				await reader.setFoldersCollapsed(
+					["agent/history", "notes/history"],
+					false,
+					1,
+				);
+				await writer.write(
+					{
+						language: "ru",
+						layoutBalance: 5,
+						blockSpacing: 0,
+						searchScope: "notes",
+					},
+					1,
+				);
+				assert(
+					(await reader.read()).language === "ja" &&
+						(await reader.read()).searchScope === "folders",
+					"full vault paths isolate local preferences",
+				);
+				await reader.write(
+					{
+						language: "en",
+						layoutBalance: 1,
+						blockSpacing: 56,
+						searchScope: "files",
+					},
+					1,
+				);
+				await writer.setShared(true, 1);
+				assert(
+					(await reader.read()).layoutBalance === 5 &&
+						(await reader.read()).language === "ru" &&
+						(await reader.read()).blockSpacing === 0 &&
+						(await reader.read()).searchScope === "notes",
+					"enabling shared scope promotes all current preferences",
+				);
+				let rejectedStaleScope = false;
+				try {
+					await reader.write({ layoutBalance: 9 }, 1);
+				} catch {
+					rejectedStaleScope = true;
+				}
+				assert(
+					rejectedStaleScope &&
+						(await reader.read()).layoutBalance === 5,
+					"native transaction rejects stale scope writes",
+				);
+				await reader.setShared(false, 2);
+				assert(
+					(await reader.read()).layoutBalance === 1 &&
+						(await writer.read()).layoutBalance === 5 &&
+						(await reader.read()).blockSpacing === 56 &&
+						(await reader.read()).searchScope === "files",
+					"returning to local scope restores earlier preferences",
+				);
+				reader.dispose();
+				writer.dispose();
+				reader = new SettingsStore("/synthetic/second", () => {});
+				assert(
+					(await reader.read()).language === "en" &&
+						(await reader.read()).layoutBalance === 1 &&
+						(await reader.read()).blockSpacing === 56 &&
+						(await reader.read()).searchScope === "files",
+					"native IndexedDB survives reopening",
+				);
+				assert(
+					(await reader.read()).collapsedFolders.join("|") ===
+						"agent",
+					"vault-specific compact folders survive reopening after promotion",
+				);
+				const preview = document.createElement("iframe");
+				preview.hidden = true;
+				preview.src = "./index.html";
+				await new Promise((resolve) => {
+					preview.onload = resolve;
+					document.body.append(preview);
+				});
+				const previewDoc = preview.contentDocument;
+				previewDoc.querySelector(".gg-settings-toggle").click();
+				const previewReadyDeadline = Date.now() + 10000;
+				while (!previewDoc.querySelector(".gg-note")) {
+					if (Date.now() > previewReadyDeadline) {
+						throw new Error("Preview layout did not finish");
+					}
+					await new Promise((resolve) => setTimeout(resolve, 25));
+				}
+				const previewCards = [
+					...previewDoc.querySelectorAll(".gg-note"),
+				];
+				assert(
+					!previewDoc.querySelector(
+						".gg-settings-panel :is(select, input[type=checkbox])",
+					),
+					"preview panel excludes plugin preferences",
+				);
+				const automatic = getTranslator(
+					"system",
+					preview.contentWindow.navigator.language,
+				);
+				assert(
+					previewDoc.querySelector("h2").textContent ===
+						automatic("graphSettings"),
+					"preview follows browser language",
+				);
+				assert(
+					previewDoc.title === automatic("previewTitle") &&
+						previewDoc.querySelector("#preview-status")
+							.textContent === automatic("previewDescription"),
+					"preview shell follows browser language",
+				);
+				previewCards[0].dispatchEvent(
+					new preview.contentWindow.MouseEvent("click", {
+						bubbles: true,
+					}),
+				);
+				assert(
+					previewDoc.querySelector("#preview-status").textContent ===
+						automatic("previewOpen", {
+							path: previewCards[0].getAttribute("data-note"),
+						}),
+					"preview open action uses browser language",
+				);
+				const imageCards = [
+					...previewDoc.querySelectorAll(
+						'.gg-note[data-file-type="image"]',
+					),
+				];
+				assert(
+					imageCards.length === 5,
+					"demo includes five image files",
+				);
+				const frame = imageCards[0].querySelector(".gg-note-card");
+				const plainHeight = Number(frame.getAttribute("height"));
+				const previews = previewDoc.querySelector(
+					".gg-image-previews-toggle",
+				);
+				const previewCanvas = previewDoc.querySelector(".gg-canvas");
+				async function settlePreview() {
+					const deadline = Date.now() + 10000;
+					while (previewCanvas.getAttribute("aria-busy") === "true") {
+						if (Date.now() > deadline) {
+							throw new Error("Demo image layout did not finish");
+						}
+						await new Promise((resolve) => setTimeout(resolve, 25));
+					}
+				}
+				previews.click();
+				await settlePreview();
+				assert(
+					Number(frame.getAttribute("height")) > plainHeight,
+					"demo image card expands with previews enabled",
+				);
+				for (const card of imageCards) {
+					const image = card.querySelector(".gg-image-preview");
+					assert(image, "demo card contains an image preview");
+					const bitmap = new preview.contentWindow.Image();
+					bitmap.src = image.src;
+					await bitmap.decode();
+				}
+				previews.click();
+				await settlePreview();
+				assert(
+					!previewDoc.querySelector(".gg-image-preview") &&
+						Number(frame.getAttribute("height")) === plainHeight,
+					"demo restores card height and removes previews when disabled",
+				);
+				preview.remove();
+				result.textContent = `PASS: ${checks} browser assertions (8 languages, state preservation, native profile storage)`;
+			} catch (error) {
+				result.textContent = `FAIL after ${checks} assertions: ${error.message}`;
+			} finally {
+				reader?.dispose();
+				writer?.dispose();
+				indexedDB.deleteDatabase("gridboard");
+				graph.dispose();
+			}
+		</script>
+	</body>
+</html>

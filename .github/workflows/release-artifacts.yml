@@ -1,0 +1,55 @@
+name: Release artifacts
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - name: Check release tag
+        run: |
+          version=$(node -p 'require("./manifest.json").version')
+          if [[ "$GITHUB_REF_TYPE" != tag || "$GITHUB_REF_NAME" != "$version" ]]; then
+            echo 'Run this workflow on the tag matching manifest.json version.' >&2
+            exit 1
+          fi
+      - run: npm ci
+      - run: npm run check
+      - name: Check release assets
+        run: |
+          for asset in main.js styles.css manifest.json; do
+            if [[ ! -s "build/release/$asset" ]]; then
+              echo "Missing or empty release asset: $asset" >&2
+              exit 1
+            fi
+          done
+      - name: Attest release assets
+        uses: actions/attest@v4
+        with:
+          subject-path: |
+            build/release/main.js
+            build/release/styles.css
+      - name: Upload release assets
+        uses: actions/upload-artifact@v4
+        with:
+          name: gridboard-release-assets
+          path: |
+            build/release/main.js
+            build/release/styles.css
+            build/release/manifest.json
+          if-no-files-found: error

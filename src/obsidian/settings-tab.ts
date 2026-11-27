@@ -1,0 +1,405 @@
+import {
+	PluginSettingTab,
+	type Plugin,
+	type SettingDefinitionRender,
+	type SettingDefinitionItem,
+	type Setting,
+} from "obsidian";
+import { FILE_TYPES } from "../file-types";
+import {
+	isLanguagePreference,
+	LANGUAGE_NAMES,
+	type Translate,
+	type Messages,
+} from "../i18n";
+import {
+	layoutSliders,
+	type LayoutSliderKey,
+} from "../settings/layout-sliders";
+import type { SettingsController } from "../settings/controller";
+import type { PaletteSlot } from "../settings/palette";
+import { PaletteControls } from "../rendering/palette-controls";
+
+/** Present committed graph preferences through Obsidian's public settings controls. */
+export class GridBoardSettingsTab extends PluginSettingTab {
+	private refreshOnOpen = true;
+	private renderRevision = 0;
+	private palette?: PaletteControls;
+	private paletteHeading?: Setting;
+	private readonly controls = new Set<() => void>();
+	constructor(
+		plugin: Plugin,
+		private readonly state: SettingsController,
+		private readonly t: Translate,
+	) {
+		super(plugin.app, plugin);
+	}
+
+	hide(): void {
+		this.state.cancelLayoutPreview(this);
+		this.refreshOnOpen = true;
+		this.renderRevision++;
+		this.controls.clear();
+		this.disposePalette();
+		super.hide();
+	}
+
+	/** Preserve native slider capture while a layout edit is active. */
+	update(): void {
+		if (this.state.hasLayoutPreview) {
+			this.syncPalette();
+			for (const control of this.controls) {
+				control();
+			}
+			return;
+		}
+		this.renderRevision++;
+		this.controls.clear();
+		this.disposePalette();
+		super.update();
+	}
+
+	disposePalette(): void {
+		this.palette?.dispose();
+		this.palette = undefined;
+		this.paletteHeading = undefined;
+	}
+
+	/** Refresh settings text and unaffected values without replacing an active slider. */
+	private trackControl(
+		setting: Setting,
+		key: keyof Messages,
+		description: keyof Messages | undefined,
+		refresh: () => void,
+	): void {
+		const update = () => {
+			setting.setName(this.t(key));
+			if (description) {
+				setting.setDesc(this.t(description));
+			}
+			refresh();
+		};
+		this.controls.add(update);
+		update();
+	}
+
+	getSettingDefinitions(): SettingDefinitionItem[] {
+		return [
+			{
+				type: "group",
+				items: [
+					{
+						name: this.t("sharedSettings"),
+						desc: this.t("sharedSettingsDescription"),
+						render: (setting) => {
+							setting.addToggle((toggle) => {
+								this.trackControl(
+									setting,
+									"sharedSettings",
+									"sharedSettingsDescription",
+									() => {
+										toggle
+											.setValue(this.state.shared)
+											.setDisabled(
+												!this.state.settingsReady ||
+													this.state.settingsBusy,
+											);
+									},
+								);
+								toggle.onChange((value) =>
+									this.setControlValue("shared", value),
+								);
+							});
+						},
+					},
+					{
+						name: this.t("language"),
+						desc: this.t("languageDescription"),
+						render: (setting) => {
+							setting.addDropdown((dropdown) => {
+								dropdown.addOptions({
+									system: this.t("systemLanguage"),
+									...LANGUAGE_NAMES,
+								});
+								this.trackControl(
+									setting,
+									"language",
+									"languageDescription",
+									() => {
+										dropdown
+											.setValue(this.state.language)
+											.setDisabled(
+												!this.state.settingsReady ||
+													this.state.settingsBusy,
+											);
+									},
+								);
+								dropdown.onChange((value) =>
+									this.setControlValue("language", value),
+								);
+							});
+							if (this.refreshOnOpen) {
+								this.refreshOnOpen = false;
+								void this.state.refreshSettings();
+							}
+						},
+					},
+				],
+			},
+			{
+				type: "group",
+				heading: this.t("settingsLayout"),
+				items: [
+					this.layoutSetting("layoutBalance"),
+					this.layoutSetting("blockSpacing"),
+				],
+			},
+			{
+				type: "group",
+				heading: this.t("settingsDisplay"),
+				items: [
+					{
+						name: this.t("imagePreviews"),
+						desc: this.t("imagePreviewsDescription"),
+						render: (setting) => {
+							const revision = this.renderRevision;
+							setting.addToggle((toggle) => {
+								this.trackControl(
+									setting,
+									"imagePreviews",
+									"imagePreviewsDescription",
+									() => {
+										toggle
+											.setValue(this.state.imagePreviews)
+											.setDisabled(
+												!this.state.settingsReady ||
+													this.state.settingsBusy,
+											);
+									},
+								);
+								toggle.onChange(async (value) => {
+									if (
+										revision === this.renderRevision &&
+										value !== this.state.imagePreviews
+									) {
+										await this.state.setImagePreviews(
+											value,
+										);
+									}
+								});
+							});
+						},
+					},
+				],
+			},
+			{
+				type: "group",
+				heading: this.t("settingsColors"),
+				items: [
+					{
+						name: this.t("paletteDark"),
+						render: (setting) => {
+							this.paletteHeading = setting;
+							setting.addButton((button) => {
+								this.ensurePalette().bindReset(button.buttonEl);
+								this.syncPalette();
+							});
+						},
+					},
+					this.paletteSetting(
+						"folder",
+						"folderColor",
+						"folderColorDescription",
+					),
+					...FILE_TYPES.map(({ id, label }) =>
+						this.paletteSetting(id, label),
+					),
+				],
+			},
+		];
+	}
+
+	/** Share the inherited palette and stale-picker guard with the graph toolbar. */
+	private ensurePalette(): PaletteControls {
+		this.palette ??= new PaletteControls(
+			this.containerEl,
+			{
+				setColor: (theme, slot, value) => {
+					void this.state.setPaletteColor(theme, slot, value);
+				},
+				reset: (theme) => {
+					void this.state.resetPalette(theme);
+				},
+			},
+			this.t,
+			(text) => {
+				this.paletteHeading?.setName(text);
+			},
+		);
+		return this.palette;
+	}
+
+	private syncPalette(): void {
+		this.palette?.sync(
+			this.state.colorOverrides,
+			this.state.settingsReady && !this.state.settingsBusy,
+			this.state.settingsScopeRevision,
+		);
+		this.palette?.localize();
+	}
+
+	refreshPalette(): void {
+		this.palette?.refreshTheme(true);
+	}
+
+	private paletteSetting(
+		slot: PaletteSlot,
+		label: keyof Messages,
+		description?: keyof Messages,
+	): SettingDefinitionRender {
+		return {
+			name: this.t(label),
+			desc: description ? this.t(description) : undefined,
+			render: (setting) => {
+				setting.addColorPicker(() => {
+					const input =
+						setting.controlEl.querySelector<HTMLInputElement>(
+							'input[type="color"]',
+						);
+					if (input) {
+						this.trackControl(setting, label, description, () =>
+							input.setAttribute("aria-label", this.t(label)),
+						);
+						this.ensurePalette().bindColor(input, slot);
+						this.syncPalette();
+					}
+				});
+			},
+		};
+	}
+
+	/** Render both layout sliders with the same commit and availability behavior. */
+	private layoutSetting(key: LayoutSliderKey): SettingDefinitionRender {
+		const definition = layoutSliders[key];
+		return {
+			name: this.t(key),
+			desc: this.t(definition.description),
+			render: (setting) => {
+				setting.addSlider((slider) => {
+					const revision = this.renderRevision;
+					let edit: number | undefined;
+					const valueLabel = setting.controlEl.createEl("output", {
+						cls: "gg-balance-value",
+					});
+					const previewValue = (value: number) => {
+						valueLabel.value = definition.format(value, this.t);
+						slider.sliderEl.setAttribute(
+							"aria-valuetext",
+							valueLabel.value,
+						);
+					};
+					slider
+						.setLimits(
+							definition.min,
+							definition.max,
+							definition.step,
+						)
+						.onChange((value) => {
+							if (revision !== this.renderRevision) {
+								return;
+							}
+							previewValue(value);
+							edit = this.state.previewLayoutPreferences(
+								{ [key]: value },
+								this,
+								slider.sliderEl.ownerDocument,
+							);
+						});
+					this.trackControl(
+						setting,
+						key,
+						definition.description,
+						() => {
+							slider.sliderEl.setAttribute(
+								"aria-label",
+								this.t(key),
+							);
+							const value = this.state.layoutPreferencesFor(
+								slider.sliderEl.ownerDocument,
+							)[key];
+							slider
+								.setValue(value)
+								.setDisabled(
+									!this.state.settingsReady ||
+										this.state.settingsBusy,
+								);
+							previewValue(value);
+						},
+					);
+					slider.sliderEl.addEventListener("keydown", (event) => {
+						if (event.key === "Escape" && edit !== undefined) {
+							event.preventDefault();
+							this.state.cancelLayoutPreview(this, edit);
+							edit = undefined;
+						}
+					});
+					slider.sliderEl.addEventListener("change", () => {
+						if (
+							revision !== this.renderRevision ||
+							edit === undefined
+						) {
+							return;
+						}
+						void this.state.commitLayoutPreferences(
+							{
+								...this.state.layoutPreferencesFor(
+									slider.sliderEl.ownerDocument,
+								),
+								[key]: slider.sliderEl.valueAsNumber,
+							},
+							this,
+							slider.sliderEl.ownerDocument,
+							edit,
+						);
+						edit = undefined;
+					});
+				});
+			},
+		};
+	}
+
+	getControlValue(key: string): unknown {
+		switch (key) {
+			case "language":
+				return this.state.language;
+			case "shared":
+				return this.state.shared;
+			case "blockSpacing":
+				return this.state.blockSpacing;
+			case "layoutBalance":
+				return this.state.layoutBalance;
+			default:
+				return undefined;
+		}
+	}
+
+	async setControlValue(key: string, value: unknown): Promise<void> {
+		if (key === "language" && isLanguagePreference(value)) {
+			await this.state.setLanguage(value);
+		} else if (key === "shared" && typeof value === "boolean") {
+			await this.state.setShared(value);
+		} else if (key === "layoutBalance" || key === "blockSpacing") {
+			const save =
+				key === "blockSpacing"
+					? this.state.setBlockSpacing.bind(this.state)
+					: this.state.setLayoutBalance.bind(this.state);
+			await save(
+				typeof value === "string" && value.trim()
+					? Number(value)
+					: typeof value === "number"
+						? value
+						: NaN,
+			);
+		}
+	}
+}

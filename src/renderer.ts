@@ -1,0 +1,547 @@
+import { normalizeGraphData, type GraphData } from "./layout";
+import type { FileSortOrder } from "./layout/file-sort";
+import type { Translate } from "./i18n";
+import {
+	EMPTY_COLOR_OVERRIDES,
+	type ColorOverrides,
+	type PaletteSlot,
+	type PaletteTheme,
+} from "./settings/palette";
+import {
+	DEFAULT_LAYOUT_BALANCE,
+	DEFAULT_BLOCK_SPACING,
+	DEFAULT_SEARCH_SCOPE,
+	isLayoutBalance,
+	isBlockSpacing,
+	isSearchScope,
+	updateCollapsedFolders,
+	type LayoutOptions,
+	type LayoutPreferences,
+	type SearchScope,
+} from "./settings/model";
+import type { LayoutSliderKey } from "./settings/layout-sliders";
+import { GraphControls } from "./rendering/controls";
+import { GraphDom } from "./rendering/dom";
+import { GraphScene, type GraphContextMenuAction } from "./rendering/svg-scene";
+import { LayoutSession, samePreferences } from "./rendering/layout-session";
+import { GraphViewport } from "./rendering/viewport";
+
+interface GraphActions {
+	open: (id: string, newLeaf: boolean) => void;
+	hover?: (id: string, event: MouseEvent, target: SVGElement) => void;
+	contextMenu?: GraphContextMenuAction;
+	imageResource?: (path: string) => string | undefined;
+	previewLayoutPreferences?: (
+		value: LayoutPreferences,
+		key: LayoutSliderKey,
+	) => void;
+	commitLayoutPreferences?: (
+		value: LayoutPreferences,
+		key: LayoutSliderKey,
+	) => Promise<void>;
+	cancelLayoutPreview?: () => void;
+	setPaletteColor?: (
+		theme: PaletteTheme,
+		slot: PaletteSlot,
+		value: string,
+	) => Promise<void> | void;
+	resetPalette?: (theme: PaletteTheme) => Promise<void> | void;
+	setSearchScope?: (value: SearchScope) => Promise<void> | void;
+	setFileSortOrder?: (value: FileSortOrder) => Promise<void> | void;
+	setImagePreviews?: (value: boolean) => Promise<void> | void;
+	setFoldersCollapsed?: (
+		paths: readonly string[],
+		collapsed: boolean,
+	) => Promise<void> | void;
+	refreshSettings?: () => Promise<void> | void;
+}
+
+function validPreferences(value: LayoutPreferences): boolean {
+	return (
+		isLayoutBalance(value.layoutBalance) &&
+		isBlockSpacing(value.blockSpacing)
+	);
+}
+
+const initialPreferences: LayoutPreferences = {
+	layoutBalance: DEFAULT_LAYOUT_BALANCE,
+	blockSpacing: DEFAULT_BLOCK_SPACING,
+};
+let nextId = 0;
+
+/** Coordinate the shared graph UI, its current vault snapshot and the latest layout request. */
+export class GraphRenderer {
+	private readonly root: HTMLElement;
+	private readonly abort = new AbortController();
+	private readonly scene: GraphScene;
+	private readonly viewport: GraphViewport;
+	private readonly controls: GraphControls;
+	private readonly layout: LayoutSession;
+	private disposed = false;
+	private committed = initialPreferences;
+	private editRevision = 0;
+	private cancelledControlEdit = false;
+	private editable = true;
+	private query = "";
+	private searchScope = DEFAULT_SEARCH_SCOPE;
+	private colorOverrides = EMPTY_COLOR_OVERRIDES;
+	private paletteScopeRevision = 0;
+
+	constructor(
+		container: HTMLElement,
+		private readonly actions: GraphActions,
+		t: Translate,
+	) {
+		this.root = GraphDom.mount(container, "section", "gg-root");
+		const dom = new GraphDom(this.root);
+		const markerId = `gridboard-arrow-${nextId++}`;
+		this.scene = new GraphScene(
+			dom,
+			markerId,
+			{
+				...actions,
+				setFolderCollapsed: (path, collapsed) => {
+					void this.changeFolders([path], collapsed, path);
+				},
+				pinsChanged: (hasPins) => this.controls.setHasPins(hasPins),
+				searchChanged: (matches) =>
+					this.controls.setSearchMatches(matches),
+				revealFocus: (target) => this.viewport.revealFocus(target),
+				returnToSearch: () => this.controls.focusSearch(),
+			},
+			this.abort.signal,
+			t,
+		);
+		this.controls = new GraphControls(
+			dom,
+			this.scene.svg,
+			markerId,
+			{
+				query: (query, restoreSearchCamera = false) => {
+					this.query = query;
+					this.scene.setSearch(query, this.searchScope);
+					if (query === "") {
+						this.viewport.finishSearchNavigation(
+							restoreSearchCamera,
+						);
+					}
+				},
+				submitSearch: () =>
+					this.scene.keyboard.startResults((point) =>
+						this.viewport.centerOnSearchMatch(point),
+					),
+				scope: (scope) => {
+					void this.changeSearchScope(scope);
+				},
+				imagePreviews: (enabled) => {
+					void this.changeImagePreviews(enabled);
+				},
+				fileSortOrder: (value) => {
+					void this.changeFileSortOrder(value);
+				},
+				setPaletteColor: (theme, slot, value) => {
+					void this.changePaletteColor(theme, slot, value);
+				},
+				resetPalette: (theme) => {
+					void this.resetPalette(theme);
+				},
+				folders: (collapsed) => {
+					void this.changeFolders(
+						this.layout.foldersWithFiles(),
+						collapsed,
+					);
+				},
+				panel: (expanded) => {
+					if (!expanded) {
+						if (actions.cancelLayoutPreview) {
+							actions.cancelLayoutPreview();
+						} else {
+							void this.cancelLayoutPreview();
+						}
+					} else {
+						void this.refreshSettings();
+					}
+				},
+				input: (key, value) => this.previewControl(key, value),
+				change: (key, value) => {
+					void this.commitControl(key, value);
+				},
+				zoom: (factor) => this.viewport.zoom(factor),
+				fit: () => this.viewport.fit(),
+				clearPins: () => this.scene.clearPins(),
+			},
+			t,
+			this.abort.signal,
+		);
+		this.viewport = new GraphViewport(
+			this.scene,
+			this.controls,
+			this.abort.signal,
+		);
+		this.layout = new LayoutSession(
+			initialPreferences,
+			this.scene,
+			this.viewport,
+			this.controls,
+		);
+		this.controls.palette.sync(
+			this.colorOverrides,
+			this.editable,
+			this.paletteScopeRevision,
+		);
+		this.localize();
+	}
+
+	private async refreshSettings(): Promise<void> {
+		try {
+			await this.actions.refreshSettings?.();
+		} catch {
+			// Storage failures are reported by the host.
+		}
+	}
+
+	localize(): void {
+		this.controls.localize();
+		this.scene.localize();
+		this.controls.updateSliders(this.layout.desired);
+		this.controls.setStatus(this.scene.layout, this.layout.status);
+	}
+
+	/** Apply the host's committed and transient choices in one transition per view. */
+	applyLayoutState(
+		committed: LayoutPreferences,
+		desired: LayoutPreferences,
+		phase: "idle" | "preview" | "commit",
+		options: Partial<LayoutOptions> = {},
+	): Promise<void> {
+		if (
+			this.disposed ||
+			!validPreferences(committed) ||
+			!validPreferences(desired)
+		) {
+			return Promise.resolve();
+		}
+		if (
+			phase === "idle" &&
+			this.layout.previewActive &&
+			!samePreferences(desired, this.layout.desired)
+		) {
+			this.cancelledControlEdit = true;
+			this.editRevision++;
+		}
+		this.committed = { ...committed };
+		this.controls.setImagePreviews(
+			options.imagePreviews ?? this.layout.imagePreviews,
+		);
+		this.controls.setFileSortOrder(
+			options.fileSortOrder ?? this.layout.fileSortOrder,
+		);
+		if (phase === "preview") {
+			if (this.editable) {
+				this.layout.preview(desired, options);
+			}
+			return Promise.resolve();
+		}
+		return this.layout.finish(desired, false, options);
+	}
+
+	setLayoutPreferences(balance: number, spacing: number): Promise<void> {
+		const value = { layoutBalance: balance, blockSpacing: spacing };
+		if (
+			this.layout.previewActive &&
+			samePreferences(this.committed, value) &&
+			!samePreferences(this.layout.desired, value)
+		) {
+			return Promise.resolve();
+		}
+		return this.applyLayoutState(value, value, "idle");
+	}
+
+	setLayoutBalance(value: number): Promise<void> {
+		return this.setLayoutPreferences(value, this.committed.blockSpacing);
+	}
+
+	setBlockSpacing(value: number): Promise<void> {
+		return this.setLayoutPreferences(this.committed.layoutBalance, value);
+	}
+
+	previewLayoutPreferences(value: LayoutPreferences): void {
+		if (!this.disposed && this.editable && validPreferences(value)) {
+			this.layout.preview(value);
+		}
+	}
+
+	finishLayoutPreview(value: LayoutPreferences): Promise<void> {
+		if (this.disposed || !validPreferences(value)) {
+			return Promise.resolve();
+		}
+		return this.layout.finish(value);
+	}
+
+	cancelLayoutPreview(): Promise<void> {
+		if (!this.layout.previewActive) {
+			return Promise.resolve();
+		}
+		return this.rollbackPreview();
+	}
+
+	private rollbackPreview(): Promise<void> {
+		this.editRevision++;
+		this.cancelledControlEdit = true;
+		return this.layout.finish(this.committed, true);
+	}
+
+	private previewControl(key: LayoutSliderKey, value: number): void {
+		const next = { ...this.layout.desired, [key]: value };
+		if (!this.editable || !validPreferences(next)) {
+			return;
+		}
+		this.editRevision++;
+		this.cancelledControlEdit = false;
+		if (this.actions.previewLayoutPreferences) {
+			this.actions.previewLayoutPreferences(next, key);
+		} else {
+			this.previewLayoutPreferences(next);
+		}
+	}
+
+	private async commitControl(
+		key: LayoutSliderKey,
+		value: number,
+	): Promise<void> {
+		const next = { ...this.layout.desired, [key]: value };
+		if (
+			!this.editable ||
+			this.cancelledControlEdit ||
+			!validPreferences(next)
+		) {
+			return;
+		}
+		const revision = ++this.editRevision;
+		if (!this.actions.commitLayoutPreferences) {
+			await this.applyLayoutState(next, next, "commit");
+			return;
+		}
+		try {
+			await this.actions.commitLayoutPreferences(next, key);
+		} catch {
+			if (!this.disposed && revision === this.editRevision) {
+				await this.rollbackPreview();
+			}
+		}
+	}
+
+	/** Apply palette overrides at the root so existing cards inherit the new colors. */
+	setColorOverrides(overrides: ColorOverrides, scopeRevision = 0): void {
+		if (this.disposed) {
+			return;
+		}
+		this.colorOverrides = overrides;
+		this.paletteScopeRevision = scopeRevision;
+		this.controls.palette.sync(overrides, this.editable, scopeRevision);
+	}
+
+	refreshPalette(): void {
+		if (!this.disposed) {
+			this.controls.palette.refreshTheme(true);
+		}
+	}
+
+	private async changePaletteColor(
+		theme: PaletteTheme,
+		slot: PaletteSlot,
+		value: string,
+	): Promise<void> {
+		try {
+			if (this.actions.setPaletteColor) {
+				await this.actions.setPaletteColor(theme, slot, value);
+			} else {
+				this.setColorOverrides(
+					{
+						...this.colorOverrides,
+						[theme]: {
+							...this.colorOverrides[theme],
+							[slot]: value,
+						},
+					},
+					this.paletteScopeRevision,
+				);
+			}
+		} catch {
+			// The host reports storage failures and confirms the palette on success.
+		}
+	}
+
+	private async resetPalette(theme: PaletteTheme): Promise<void> {
+		try {
+			if (this.actions.resetPalette) {
+				await this.actions.resetPalette(theme);
+			} else {
+				this.setColorOverrides(
+					{
+						...this.colorOverrides,
+						[theme]: {},
+					},
+					this.paletteScopeRevision,
+				);
+			}
+		} catch {
+			// The host reports storage failures and confirms the palette on success.
+		}
+	}
+
+	/** Focus this view's search field when the host invokes its find shortcut. */
+	focusSearch(): boolean {
+		return !this.disposed && this.controls.focusSearch();
+	}
+
+	setSearchScope(scope: SearchScope): void {
+		if (
+			!this.disposed &&
+			isSearchScope(scope) &&
+			scope !== this.searchScope
+		) {
+			this.searchScope = scope;
+			this.controls.setScope(scope);
+			this.scene.setSearch(this.query, scope);
+		}
+	}
+
+	private async changeSearchScope(scope: SearchScope): Promise<void> {
+		if (!this.editable || scope === this.searchScope) {
+			return;
+		}
+		try {
+			if (this.actions.setSearchScope) {
+				await this.actions.setSearchScope(scope);
+			} else {
+				this.setSearchScope(scope);
+			}
+		} catch {
+			// Keep the confirmed filter when the host reports a failed save.
+		}
+	}
+
+	/** Use the saved order in Obsidian and keep the demo selection in memory. */
+	private async changeFileSortOrder(order: FileSortOrder): Promise<void> {
+		if (!this.editable || order === this.layout.fileSortOrder) {
+			return;
+		}
+		if (this.actions.setFileSortOrder) {
+			try {
+				await this.actions.setFileSortOrder(order);
+			} catch {
+				// The host reports failures and retains the confirmed order.
+			}
+			return;
+		}
+		await this.applyStandaloneLayout({ fileSortOrder: order });
+	}
+
+	/** Keep the switch on its confirmed value until the host saves the preference. */
+	private async changeImagePreviews(enabled: boolean): Promise<void> {
+		if (!this.editable || enabled === this.layout.imagePreviews) {
+			return;
+		}
+		if (this.actions.setImagePreviews) {
+			try {
+				await this.actions.setImagePreviews(enabled);
+			} catch {
+				// The host reports failures and the switch keeps its confirmed value.
+			}
+			return;
+		}
+		await this.applyStandaloneLayout({ imagePreviews: enabled });
+	}
+
+	/** Apply one folder or a bulk command through the host, or in memory in the demo. */
+	private async changeFolders(
+		paths: readonly string[],
+		collapsed: boolean,
+		anchorPath?: string,
+	): Promise<void> {
+		if (!this.editable || !paths.length) {
+			return;
+		}
+		const cancelAnchor = this.viewport.anchorFolder(anchorPath, collapsed);
+		if (this.actions.setFoldersCollapsed) {
+			try {
+				await this.actions.setFoldersCollapsed(paths, collapsed);
+			} catch {
+				cancelAnchor();
+			}
+			if (
+				anchorPath &&
+				this.layout.collapsedFolders.includes(anchorPath) !== collapsed
+			) {
+				cancelAnchor();
+			}
+			return;
+		}
+		const next = updateCollapsedFolders(
+			this.layout.collapsedFolders,
+			paths,
+			collapsed,
+		);
+		await this.applyStandaloneLayout({ collapsedFolders: next });
+	}
+
+	private applyStandaloneLayout(
+		options: Partial<LayoutOptions>,
+	): Promise<void> {
+		return this.applyLayoutState(
+			this.committed,
+			this.layout.desired,
+			this.layout.previewActive ? "preview" : "idle",
+			options,
+		);
+	}
+
+	setSettingsState(ready: boolean, busy: boolean): void {
+		this.editable = ready && !busy;
+		this.controls.setEditable(this.editable);
+		this.controls.palette.sync(
+			this.colorOverrides,
+			this.editable,
+			this.paletteScopeRevision,
+		);
+		this.scene.setFoldersEditable(this.editable);
+	}
+
+	/** Copy mutable input from preview and other standalone callers. */
+	setData(data: GraphData): Promise<void> {
+		if (this.disposed) {
+			return Promise.resolve();
+		}
+		return this.setSnapshot(normalizeGraphData(data));
+	}
+
+	/** Adopt a canonical snapshot shared by the vault source across open graph views. */
+	setSnapshot(snapshot: GraphData): Promise<void> {
+		return this.layout.setSnapshot(snapshot);
+	}
+
+	refreshImagePreview(path: string): void {
+		if (!this.disposed) {
+			this.scene.refreshImagePreview(path);
+		}
+	}
+
+	resize(): void {
+		this.controls.palette.refreshTheme();
+		this.viewport.resize();
+		this.viewport.revealActiveFocus();
+	}
+
+	dispose(): void {
+		if (this.disposed) {
+			return;
+		}
+		this.disposed = true;
+		this.actions.cancelLayoutPreview?.();
+		this.layout.dispose();
+		this.controls.palette.dispose();
+		this.abort.abort();
+		this.root.remove();
+	}
+}

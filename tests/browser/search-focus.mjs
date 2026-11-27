@@ -1,0 +1,1177 @@
+import { GraphRenderer } from "../../src/renderer.ts";
+import { getTranslator } from "../../src/i18n.ts";
+import { assert, fixture, note, pressKey, sceneChanges } from "./fixture.mjs";
+
+export async function runSearchFocus({ check, checkGraph }) {
+	await checkGraph(
+		"search waits for IME composition to finish",
+		({ host }) => {
+			const search = host.querySelector(".gg-search");
+			const first = host.querySelector('[data-note="A/one.md"]');
+			const second = host.querySelector('[data-note="A/B/two.md"]');
+			const status = host.querySelector(
+				'.gg-search-panel [role="status"]',
+			);
+			search.value = "one";
+			search.dispatchEvent(new InputEvent("input"));
+			assert(
+				first.classList.contains("is-match"),
+				"initial input was ignored",
+			);
+			const initialStatus = status.textContent;
+			search.value = "two";
+			search.dispatchEvent(
+				new InputEvent("input", { isComposing: true }),
+			);
+			assert(
+				first.classList.contains("is-match") &&
+					!second.classList.contains("is-match") &&
+					status.textContent === initialStatus,
+				"composing input changed the results or status",
+			);
+			search.dispatchEvent(new CompositionEvent("compositionend"));
+			assert(
+				second.classList.contains("is-match") &&
+					first.classList.contains("is-dim"),
+				"compositionend did not apply the committed text",
+			);
+			search.value = "missing";
+			search.dispatchEvent(new InputEvent("input"));
+			assert(
+				second.classList.contains("is-dim") &&
+					status.textContent !== initialStatus,
+				"the next input did not update the results and status",
+			);
+		},
+	);
+
+	await checkGraph(
+		"search Enter centers the topmost then leftmost result",
+		async ({ host, graph, opened }) => {
+			await graph.setData({
+				folders: ["Box", "Empty target"],
+				notes: [
+					note("A tie.md"),
+					note("Z target.md"),
+					note("Box/target tie.md"),
+				],
+				links: [],
+			});
+			const canvas = host.querySelector(".gg-canvas");
+			const stage = host.querySelector(".gg-stage");
+			const search = host.querySelector(".gg-search");
+			const searchPanel = host.querySelector(".gg-search-panel");
+			const left = host.querySelector(
+				'[data-note="A tie.md"] .gg-note-card',
+			);
+			const upper = host.querySelector(
+				'[data-note="Box/target tie.md"] .gg-note-card',
+			);
+			const lower = host.querySelector(
+				'[data-note="Z target.md"] .gg-note-card',
+			);
+			const folder = host.querySelector(
+				'[data-folder="Empty target"] .gg-folder-header',
+			);
+			canvas.dispatchEvent(new KeyboardEvent("keydown", { key: "+" }));
+			const scale = stage.getScreenCTM().a;
+			assert(
+				Math.abs(
+					upper.getBoundingClientRect().top -
+						left.getBoundingClientRect().top,
+				) < 0.1 &&
+					upper.getBoundingClientRect().left >
+						left.getBoundingClientRect().left,
+				"fixture needs an upper row with two matches",
+			);
+			assert(
+				lower.getBoundingClientRect().top >
+					upper.getBoundingClientRect().top,
+				"fixture needs a lower match left of the upper match",
+			);
+			const input = (query) => {
+				search.focus();
+				search.value = query;
+				search.dispatchEvent(new Event("input"));
+			};
+			const enter = (options) => pressKey(search, "Enter", options);
+			const centered = (target) => {
+				const box = target.getBoundingClientRect();
+				const viewport = canvas.getBoundingClientRect();
+				assert(
+					Math.abs(
+						(box.left +
+							box.right -
+							viewport.left -
+							viewport.right) /
+							2,
+					) < 0.5 &&
+						Math.abs(
+							(box.top +
+								box.bottom -
+								searchPanel.getBoundingClientRect().bottom -
+								viewport.bottom) /
+								2,
+						) < 0.5,
+					"search result was not centered below the toolbar",
+				);
+			};
+
+			host.querySelector('[data-search-scope="notes"]').click();
+			input("  TARGET  ");
+			const before = stage.getAttribute("transform");
+			assert(
+				!enter({ isComposing: true }) &&
+					stage.getAttribute("transform") === before,
+				"composing Enter moved the camera or was consumed",
+			);
+			assert(enter(), "search left a handled Enter to the host");
+			centered(upper);
+			assert(
+				search.value === "  TARGET  ",
+				"Enter changed the search text",
+			);
+
+			input("tie");
+			enter();
+			centered(left);
+
+			host.querySelector('[data-search-scope="folders"]').click();
+			input("target");
+			enter();
+			centered(folder);
+			assert(
+				stage.getScreenCTM().a === scale &&
+					document.activeElement ===
+						folder.querySelector(".gg-folder-label") &&
+					opened.path === "",
+				"Enter changed zoom, missed the folder focus or opened a file",
+			);
+
+			const centeredCamera = stage.getAttribute("transform");
+			for (const query of ["", "no matches"]) {
+				input(query);
+				assert(!enter(), "search consumed Enter without a match");
+				assert(
+					stage.getAttribute("transform") === centeredCamera,
+					"Enter without a match moved the camera",
+				);
+			}
+		},
+	);
+
+	await checkGraph(
+		"Escape clears search and restores the camera before the first result",
+		({ host, graph }) => {
+			const search = host.querySelector(".gg-search");
+			const canvas = host.querySelector(".gg-canvas");
+			const stage = host.querySelector(".gg-stage");
+			const pin = host.querySelector(
+				'[data-note="A/B/two.md"] .gg-note-pin',
+			);
+			const camera = () => stage.getAttribute("transform");
+			const type = (value) => {
+				search.focus();
+				search.value = value;
+				search.dispatchEvent(new Event("input"));
+			};
+			const press = (key, options) => pressKey(search, key, options);
+			const pan = (key) =>
+				canvas.dispatchEvent(new KeyboardEvent("keydown", { key }));
+
+			pin.click();
+			graph.setSearchScope("notes");
+			pan("+");
+			pan("ArrowRight");
+			const original = camera();
+			type("one");
+			press("Enter");
+			const firstResult = camera();
+			type("two");
+			press("Enter");
+			const secondResult = camera();
+			assert(
+				firstResult !== original &&
+					secondResult !== firstResult &&
+					host.querySelector(".gg-note.is-match"),
+				"fixture must navigate to two distinct search results",
+			);
+			assert(
+				!press("Escape", { isComposing: true }) &&
+					search.value === "two" &&
+					camera() === secondResult,
+				"composing Escape cleared the input or changed the camera",
+			);
+			pan("+");
+			assert(
+				pressKey(document.activeElement, "Escape") &&
+					document.activeElement === search &&
+					search.value === "two",
+				"Escape did not return from the focused result to the search",
+			);
+			assert(press("Escape"), "Escape did not handle the active search");
+			assert(
+				camera() === original,
+				"Escape did not restore the original position and zoom",
+			);
+			assert(
+				search.value === "" &&
+					document.activeElement === search &&
+					!host.querySelector(
+						".is-match, .is-dim, .has-search-query",
+					) &&
+					pin.checked &&
+					pin.closest(".gg-note").classList.contains("is-active") &&
+					host
+						.querySelector('[data-search-scope="notes"]')
+						.getAttribute("aria-pressed") === "true",
+				"Escape left search highlighting or changed focus, pins or scope",
+			);
+			assert(!press("Escape"), "empty search consumed Escape");
+
+			type("one");
+			press("Enter");
+			const centered = camera();
+			type("");
+			assert(camera() === centered, "ordinary clearing moved the camera");
+			type("two");
+			assert(
+				press("Escape") && search.value === "" && camera() === centered,
+				"Escape without a new jump restored a stale camera",
+			);
+		},
+	);
+
+	await checkGraph(
+		"focusing search reveals it when settings cover the toolbar",
+		({ host, graph }) => {
+			const search = host.querySelector(".gg-search");
+			const settings = host.querySelector(".gg-settings-toggle");
+			settings.click();
+			assert(
+				graph.focusSearch() && document.activeElement === search,
+				"search did not receive focus",
+			);
+			assert(
+				settings.getAttribute("aria-expanded") === "true",
+				"visible search unnecessarily closed settings",
+			);
+			host.style.cssText = "width:500px;height:240px";
+			settings.focus();
+			assert(
+				getComputedStyle(search).visibility === "hidden",
+				"fixture needs an obscured search field",
+			);
+			assert(
+				graph.focusSearch() && document.activeElement === search,
+				"obscured search did not receive focus",
+			);
+			assert(
+				settings.getAttribute("aria-expanded") === "false",
+				"settings still cover the search field",
+			);
+		},
+	);
+
+	await checkGraph(
+		"moving between cards preserves search and restores keyboard focus after hover",
+		async ({ graph, host }) => {
+			const ids = ["A.md", "B.md", "C.md", "D.pdf"];
+			await graph.setData({
+				folders: [],
+				notes: ids.map(note),
+				links: [{ source: "B.md", target: "C.md" }],
+			});
+			assert(
+				!host.querySelector(".gg-folder"),
+				"root files acquired a synthetic folder",
+			);
+			const [a, b, c, d] = ids.map((id) =>
+				host.querySelector('[data-note="' + id + '"]'),
+			);
+			const search = host.querySelector(".gg-search");
+			search.value = ".md";
+			search.dispatchEvent(new Event("input"));
+			const link = c.querySelector(".gg-note-link");
+			link.focus();
+			a.dispatchEvent(new PointerEvent("pointerover", { bubbles: true }));
+			a.dispatchEvent(
+				new PointerEvent("pointerout", {
+					bubbles: true,
+					relatedTarget: b,
+				}),
+			);
+			b.dispatchEvent(
+				new PointerEvent("pointerover", {
+					bubbles: true,
+					relatedTarget: a,
+				}),
+			);
+			assert(
+				b.classList.contains("is-active") &&
+					c.classList.contains("is-related") &&
+					!a.classList.contains("is-related"),
+				"old neighborhood survived pointer transfer",
+			);
+			assert(
+				a.classList.contains("is-match") &&
+					!d.classList.contains("is-match"),
+				"hover replaced search matches",
+			);
+			await Promise.all(
+				[a, b, c, d].flatMap((card) =>
+					card.getAnimations().map((animation) => animation.finished),
+				),
+			);
+			const opacity = (card) => Number(getComputedStyle(card).opacity);
+			assert(
+				opacity(a) < opacity(b) && opacity(d) < opacity(c),
+				"cards outside the active neighborhood should be visibly dimmed",
+			);
+			b.dispatchEvent(new PointerEvent("pointerout", { bubbles: true }));
+			assert(
+				c.classList.contains("is-active") &&
+					document.activeElement === link,
+				"hover exit lost keyboard focus",
+			);
+		},
+	);
+
+	await check(
+		"search scopes match paths without moving or hiding objects",
+		async () => {
+			const container = document.createElement("div");
+			container.style.cssText = "width:1000px;height:600px";
+			document.body.append(container);
+			const renderer = new GraphRenderer(
+				container,
+				{ open() {} },
+				getTranslator("ru", "ru"),
+			);
+			try {
+				const data = {
+					folders: ["Проекты/Архив", "Other/Архив", "Empty"],
+					notes: [
+						note("Проекты/План.MD"),
+						note("Проекты/Архив/Схема.png"),
+						note("Проекты/README"),
+						note("Other/Архив/План.md"),
+					],
+					links: [],
+				};
+				await renderer.setData(data);
+				const search = container.querySelector(".gg-search");
+				const stage = container.querySelector(".gg-stage");
+				const file = container.querySelector(
+					'[data-note="Проекты/Архив/Схема.png"] .gg-note-card',
+				);
+				const imageStroke = getComputedStyle(file).stroke;
+				const elements = [
+					...container.querySelectorAll(".gg-note, .gg-folder"),
+				];
+				const positions = elements
+					.map((element) => element.getAttribute("transform"))
+					.join("|");
+				const camera = stage.getAttribute("transform");
+				const matched = (selector) =>
+					[...container.querySelectorAll(`${selector}.is-match`)]
+						.map(
+							(element) =>
+								element.getAttribute("data-note") ??
+								element.getAttribute("data-folder"),
+						)
+						.sort()
+						.join("|");
+				const scope = (value) =>
+					container.querySelector(`[data-search-scope="${value}"]`);
+				search.value = "  ПРОЕКТЫ  ";
+				search.dispatchEvent(new Event("input"));
+				assert(
+					matched(".gg-folder") === "Проекты|Проекты/Архив",
+					"folder paths did not match",
+				);
+				assert(
+					container.querySelectorAll(".gg-note.is-match").length ===
+						3,
+					"all scope missed files",
+				);
+				scope("folders").click();
+				assert(
+					matched(".gg-note") === "",
+					"folders scope matched cards",
+				);
+				assert(
+					matched(".gg-folder") === "Проекты|Проекты/Архив",
+					"folders scope missed descendants",
+				);
+				const frame = container.querySelector(
+					'[data-folder-frame="Проекты"]',
+				);
+				const label = container.querySelector(
+					'[data-folder="Проекты"] .gg-folder-label',
+				);
+				const matchStroke = getComputedStyle(frame).stroke;
+				const normalText = getComputedStyle(
+					container.querySelector(".gg-root"),
+				).color;
+				assert(
+					matchStroke !== "none" &&
+						getComputedStyle(frame).strokeWidth === "3px",
+					"folder has no thick green outline",
+				);
+				assert(
+					getComputedStyle(frame).vectorEffect ===
+						"non-scaling-stroke",
+					"outline scales with camera",
+				);
+				assert(
+					getComputedStyle(label).color === normalText,
+					"matched folder label lost its normal text color",
+				);
+				renderer.setColorOverrides({
+					light: {},
+					dark: { folder: "#f97316" },
+				});
+				assert(
+					getComputedStyle(frame).stroke === matchStroke,
+					"folder color overrode match",
+				);
+				scope("notes").click();
+				assert(
+					matched(".gg-note") === "Проекты/План.MD",
+					"notes scope did not distinguish Markdown",
+				);
+				assert(
+					matched(".gg-folder") === "",
+					"notes scope matched folders",
+				);
+				scope("files").click();
+				assert(
+					matched(".gg-note") ===
+						"Проекты/README|Проекты/Архив/Схема.png",
+					"files scope missed extensionless files",
+				);
+				assert(
+					getComputedStyle(file).stroke === imageStroke,
+					"image lost its type color during search",
+				);
+				search.value = "missing";
+				search.dispatchEvent(new Event("input"));
+				assert(
+					container.querySelectorAll(".is-match").length === 0,
+					"no-result query kept matches",
+				);
+				assert(
+					container.querySelectorAll(".gg-note.is-dim").length === 4,
+					"no-result cards not dimmed",
+				);
+				assert(
+					elements.every(
+						(element) =>
+							element.isConnected &&
+							getComputedStyle(element).display !== "none",
+					),
+					"search hid objects",
+				);
+				assert(
+					elements
+						.map((element) => element.getAttribute("transform"))
+						.join("|") === positions &&
+						stage.getAttribute("transform") === camera,
+					"search changed geometry or camera",
+				);
+				search.value = "Empty";
+				search.dispatchEvent(new Event("input"));
+				scope("folders").click();
+				assert(
+					matched(".gg-folder") === "Empty",
+					"empty folder did not match",
+				);
+				search.value = "Other/Архив";
+				search.dispatchEvent(new Event("input"));
+				assert(
+					matched(".gg-folder") === "Other/Архив",
+					"duplicate folder names were conflated",
+				);
+				search.focus();
+				await renderer.setData({
+					...data,
+					notes: [...data.notes, note("Other/Архив/New.md")],
+				});
+				assert(
+					document.activeElement === search &&
+						search.value === "Other/Архив" &&
+						scope("folders").getAttribute("aria-pressed") ===
+							"true",
+					"refresh lost search state or focus",
+				);
+				assert(
+					matched(".gg-folder") === "Other/Архив",
+					"refresh lost folder match",
+				);
+				scope("notes").click();
+				search.value = "md проекты/";
+				search.dispatchEvent(new Event("input"));
+				assert(
+					!container.querySelector(".is-match"),
+					"query matched across name and path boundaries",
+				);
+				for (const value of ["all", "notes", "folders", "files"]) {
+					search.value = " ";
+					search.dispatchEvent(new Event("input"));
+					scope(value).click();
+					assert(
+						!container.querySelector(".is-match, .is-dim"),
+						"empty query filters graph",
+					);
+				}
+				assert(
+					getComputedStyle(frame).stroke === "none" &&
+						getComputedStyle(label).color === normalText,
+					"clearing query did not restore folder color",
+				);
+				container.style.width = "280px";
+				renderer.resize();
+				const filters = container.querySelector(".gg-search-filters");
+				const toolbar = container.querySelector(".gg-view-buttons");
+				const quickActionsPanel = container.querySelector(
+					".gg-quick-actions-panel",
+				);
+				const field = search.getBoundingClientRect();
+				assert(
+					toolbar.scrollWidth <= toolbar.clientWidth &&
+						field.width > 200 &&
+						field.top >=
+							quickActionsPanel.getBoundingClientRect().bottom &&
+						filters.getBoundingClientRect().top > field.bottom,
+					"narrow search and filters must wrap below the graph buttons",
+				);
+			} finally {
+				renderer.dispose();
+				container.remove();
+			}
+		},
+	);
+
+	await checkGraph(
+		"equivalent graph data preserves the scene, camera, search and note focus",
+		async ({ host, graph }) => {
+			const card = host.querySelector('[data-note="A/one.md"]');
+			const search = host.querySelector(".gg-search");
+			search.value = "one";
+			search.dispatchEvent(new Event("input"));
+			[...host.querySelectorAll("button")]
+				.find((button) => button.textContent === "+")
+				.click();
+			const link = card.querySelector(".gg-note-link");
+			link.focus();
+			const stage = host.querySelector(".gg-stage");
+			const camera = stage.getAttribute("transform");
+			const mutations = await sceneChanges(stage, () =>
+				graph.setData({
+					folders: ["Empty", "A", "A/B", "A/B"],
+					notes: [
+						{
+							...fixture.notes[0],
+							label: "Old title",
+							folder: "Outdated",
+						},
+						...fixture.notes.toReversed(),
+					],
+					links: [
+						{ source: "missing.md", target: "A/one.md" },
+						{ source: "A/one.md", target: "A/one.md" },
+						...fixture.links,
+						...fixture.links,
+					],
+				}),
+			);
+			assert(mutations.length === 0, "equivalent data mutates the scene");
+			assert(stage.getAttribute("transform") === camera, "camera reset");
+			assert(
+				search.value === "one" && card.classList.contains("is-match"),
+				"search lost",
+			);
+			assert(document.activeElement === link, "note focus lost");
+		},
+	);
+
+	await check(
+		"Obsidian helpers create controls in the destination document after adoption",
+		async () => {
+			const frame = document.createElement("iframe");
+			const container = document.createElement("div");
+			document.body.append(frame, container);
+			const destination = frame.contentWindow;
+			for (const host of [window, destination]) {
+				host.Node.prototype.createEl = function (tag, options) {
+					const element = host.document.createElement(tag);
+					element.className = options?.cls ?? "";
+					return this.appendChild(element);
+				};
+			}
+			let graph;
+			try {
+				graph = new GraphRenderer(
+					container,
+					{ open() {} },
+					getTranslator("en", "en"),
+				);
+				await graph.setData(fixture);
+				destination.document.body.append(container);
+				await graph.setData({
+					...fixture,
+					notes: [...fixture.notes, note("Empty/New.md")],
+				});
+				const button = container.querySelector(
+					'[data-folder="Empty"] button',
+				);
+				assert(
+					button instanceof destination.HTMLButtonElement,
+					"new folder control was created in the source window",
+				);
+			} finally {
+				graph?.dispose();
+				for (const host of [window, destination]) {
+					delete host.Node.prototype.createEl;
+				}
+				container.remove();
+				frame.remove();
+			}
+		},
+	);
+
+	await check(
+		"graph updates use the destination document after iframe adoption",
+		async () => {
+			const container = document.createElement("div");
+			const frame = document.createElement("iframe");
+			container.style.height = "600px";
+			frame.style.cssText = "width:1000px;height:620px";
+			document.body.append(container, frame);
+			const destinationWindow = frame.contentWindow;
+			const errors = [];
+			const captureError = (event) => {
+				errors.push(event.message);
+				event.preventDefault();
+			};
+			destinationWindow.addEventListener("error", captureError);
+			const moved = new GraphRenderer(
+				container,
+				{ open() {} },
+				getTranslator("en", "en"),
+			);
+			try {
+				await moved.setData(fixture);
+				const destination = frame.contentDocument;
+				const styles = destination.createElement("link");
+				styles.rel = "stylesheet";
+				styles.href = document.querySelector(
+					'link[rel="stylesheet"]',
+				).href;
+				await new Promise((resolve, reject) => {
+					styles.onload = resolve;
+					styles.onerror = reject;
+					destination.head.append(styles);
+				});
+				moved.setColorOverrides({
+					light: { markdown: "#113355" },
+					dark: { markdown: "#aa8844" },
+				});
+				destination.body.classList.add("theme-light");
+				destination.body.append(destination.adoptNode(container));
+				assert(
+					destinationWindow.getComputedStyle(
+						container.querySelector(".gg-note-card"),
+					).stroke === "rgb(17, 51, 85)",
+					"the graph displayed its old colors immediately after adoption",
+				);
+				container.querySelector(".gg-settings-toggle").click();
+				moved.refreshPalette();
+				const theme = container.querySelector(".gg-palette-theme");
+				const swatch = container.querySelector(
+					'[data-file-color="markdown"]',
+				);
+				assert(
+					theme.textContent === "Light theme" &&
+						swatch.value === "#113355",
+					"the palette kept the source window theme",
+				);
+				destination.body.classList.replace("theme-light", "theme-dark");
+				await Promise.resolve();
+				assert(
+					theme.textContent === "Dark theme" &&
+						swatch.value === "#aa8844",
+					"palette did not follow the popout's delayed theme change",
+				);
+				container.querySelector(".gg-settings-toggle").click();
+				const canvas = container.querySelector(".gg-canvas");
+				const card = container.querySelector('[data-note="A/one.md"]');
+				const link = card.querySelector(".gg-note-link");
+				link.focus();
+				assert(
+					destination.activeElement === link,
+					"cannot focus the adopted card",
+				);
+
+				await moved.setData({
+					...fixture,
+					folders: [...fixture.folders, "Added"],
+				});
+				assert(
+					destination.activeElement === link,
+					"surviving card lost focus",
+				);
+				const renamed = note("A/renamed.md");
+				await moved.setData({
+					...fixture,
+					notes: [renamed, fixture.notes[1]],
+					links: [
+						{ source: renamed.id, target: fixture.notes[1].id },
+					],
+				});
+				assert(
+					destination.activeElement === canvas,
+					"canvas did not receive focus after rename",
+				);
+				assert(!card.isConnected, "old card remained after rename");
+
+				const newCard = container.querySelector(
+					'[data-note="A/renamed.md"]',
+				);
+				assert(
+					newCard instanceof destinationWindow.SVGGElement,
+					"new card is from the source window",
+				);
+				assert(
+					newCard.querySelector(".gg-note-label") instanceof
+						destinationWindow.HTMLDivElement,
+					"new card label is from the source window",
+				);
+				newCard.dispatchEvent(
+					new destinationWindow.PointerEvent("pointerover", {
+						bubbles: true,
+					}),
+				);
+				assert(
+					newCard.classList.contains("is-active") &&
+						container
+							.querySelector('[data-note="A/B/two.md"]')
+							.classList.contains("is-related"),
+					"hover did not highlight the renamed card and its neighbor",
+				);
+				newCard.dispatchEvent(
+					new destinationWindow.PointerEvent("pointerout", {
+						bubbles: true,
+					}),
+				);
+				const newLink = newCard.querySelector(".gg-note-link");
+				newLink.focus();
+				assert(
+					destination.activeElement === newLink,
+					"cannot focus the renamed card",
+				);
+				await moved.setData({
+					...fixture,
+					notes: [fixture.notes[1], note("A/replacement.md")],
+					links: [],
+				});
+				assert(
+					destination.activeElement === canvas,
+					"canvas did not receive focus after deletion",
+				);
+
+				container.querySelector(".gg-settings-toggle").click();
+				const search = container.querySelector(".gg-search");
+				assert(
+					moved.focusSearch(),
+					"cannot focus search before update",
+				);
+				search.value = "one";
+				search.dispatchEvent(new destinationWindow.Event("input"));
+				await moved.setData(fixture);
+				assert(
+					destination.activeElement === search,
+					"update stole search focus",
+				);
+				assert(
+					container
+						.querySelector('[data-note="A/one.md"]')
+						.classList.contains("is-match"),
+					"search did not match the restored card",
+				);
+				assert(
+					errors.length === 0,
+					`update raised a browser error: ${errors.join(", ")}`,
+				);
+			} finally {
+				destinationWindow.removeEventListener("error", captureError);
+				moved.dispose();
+				container.remove();
+				frame.remove();
+			}
+		},
+	);
+
+	await checkGraph(
+		"adding, renaming and deleting an empty folder updates frames while retaining camera and cards",
+		async ({ host, graph }) => {
+			const card = host.querySelector('[data-note="A/one.md"]');
+			const link = card.querySelector(".gg-note-link");
+			link.focus();
+			const camera = host
+				.querySelector(".gg-stage")
+				.getAttribute("transform");
+			await graph.setData({
+				...fixture,
+				folders: [...fixture.folders, "Added"],
+			});
+			assert(
+				host.querySelector('[data-folder="Added"]'),
+				"new empty folder ignored",
+			);
+			await graph.setData({
+				...fixture,
+				folders: [...fixture.folders, "Renamed"],
+			});
+			assert(
+				!host.querySelector('[data-folder="Added"]') &&
+					host.querySelector('[data-folder="Renamed"]'),
+				"renamed folder not reconciled",
+			);
+			await graph.setData(fixture);
+			assert(
+				!host.querySelector('[data-folder="Renamed"]'),
+				"deleted empty folder retained",
+			);
+			assert(
+				host.querySelector('[data-note="A/one.md"]') === card,
+				"card replaced",
+			);
+			assert(
+				document.activeElement === link,
+				"focus lost during folder update",
+			);
+			assert(
+				host.querySelector(".gg-stage").getAttribute("transform") ===
+					camera,
+				"camera reset during folder update",
+			);
+		},
+	);
+
+	await checkGraph(
+		"hover, search, links and zoom leave folder and note geometry fixed",
+		async ({ host, graph, opened }) => {
+			const geometry = () =>
+				[...host.querySelectorAll("[data-note], [data-folder]")]
+					.map((element) => element.getAttribute("transform"))
+					.join();
+			const before = geometry();
+			const search = host.querySelector("input");
+			search.value = "two";
+			search.dispatchEvent(new Event("input"));
+			assert(
+				host.querySelectorAll(".gg-note.is-match").length === 1,
+				"search broken",
+			);
+			const card = host.querySelector('[data-note="A/one.md"]');
+			card.dispatchEvent(
+				new PointerEvent("pointerover", { bubbles: true }),
+			);
+			assert(card.classList.contains("is-active"), "hover broken");
+			await graph.setData({ ...fixture, links: [] });
+			[...host.querySelectorAll("button")]
+				.find((button) => button.textContent === "+")
+				.click();
+			assert(geometry() === before, "interaction changed layout");
+			card.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+			assert(opened.path === "A/one.md", "note opening broken");
+		},
+	);
+
+	await checkGraph(
+		"file icons and type colors survive hover, focus, search and opening",
+		async ({ host, graph, opened }) => {
+			const cases = [
+				["A/note.md", "markdown"],
+				["A/settings.JSON", "json"],
+				["A/note.pdf", "pdf"],
+				["A/image.png", "image"],
+				["A/build.local.cjs", "script"],
+				["A/board.canvas", "other"],
+			];
+			await graph.setData({
+				folders: [],
+				notes: cases.map(([path]) => note(path)),
+				links: [{ source: "A/note.md", target: "A/note.pdf" }],
+			});
+			assert(
+				host.querySelectorAll(".gg-note").length === cases.length,
+				"missing file cards",
+			);
+			assert(
+				host.querySelectorAll(".gg-edge").length === 1,
+				"attachment link missing",
+			);
+			const search = host.querySelector(".gg-search");
+			const icons = new Set();
+			const colors = new Set();
+			const normalText = getComputedStyle(
+				host.querySelector(".gg-root"),
+			).color;
+			for (const [path, type] of cases) {
+				const card = host.querySelector(`[data-note="${path}"]`);
+				const icon = card.querySelector(".gg-note-icon");
+				const frame = card.querySelector(".gg-note-card");
+				frame.style.transition = "none";
+				assert(
+					icon?.querySelector("path"),
+					`${path}: missing vector icon`,
+				);
+				assert(
+					icon.getAttribute("aria-hidden") === "true" &&
+						icon.getAttribute("focusable") === "false",
+					`${path}: icon is not decorative`,
+				);
+				assert(
+					card.dataset.fileType === type,
+					`${path}: wrong file type`,
+				);
+				icons.add(
+					[...icon.querySelectorAll("path")]
+						.map((p) => p.getAttribute("d"))
+						.join("|"),
+				);
+				const color = getComputedStyle(icon).color;
+				colors.add(color);
+				const position = card.getAttribute("transform");
+				const checkColor = () => {
+					assert(
+						getComputedStyle(icon).color === color,
+						`${path}: wrong icon color`,
+					);
+					assert(
+						getComputedStyle(card.querySelector(".gg-note-label"))
+							.color === normalText,
+						`${path}: wrong label color`,
+					);
+					assert(
+						getComputedStyle(frame).stroke === color,
+						`${path}: wrong border color`,
+					);
+				};
+				checkColor();
+				card.dispatchEvent(
+					new PointerEvent("pointerover", { bubbles: true }),
+				);
+				assert(
+					card.classList.contains("is-active"),
+					`${path}: hover did not activate the card`,
+				);
+				checkColor();
+				card.dispatchEvent(
+					new PointerEvent("pointerout", { bubbles: true }),
+				);
+				const link = card.querySelector(".gg-note-link");
+				link.focus();
+				search.value = path;
+				search.dispatchEvent(new Event("input", { bubbles: true }));
+				checkColor();
+				assert(
+					card.getAttribute("transform") === position,
+					`${path}: interaction moved file`,
+				);
+				link.dispatchEvent(
+					new KeyboardEvent("keydown", {
+						key: "Enter",
+						bubbles: true,
+					}),
+				);
+				assert(opened.path === path, `${path}: wrong file opened`);
+				opened.path = "";
+				icon.querySelector("path").dispatchEvent(
+					new MouseEvent("click", { bubbles: true }),
+				);
+				assert(
+					opened.path === path,
+					`${path}: icon click did not open file`,
+				);
+				search.value = "";
+				search.dispatchEvent(new Event("input", { bubbles: true }));
+			}
+			assert(
+				icons.size === cases.length && colors.size === cases.length,
+				"file categories have identical icons or colors",
+			);
+			await graph.setData({
+				folders: [],
+				notes: [note("A/note.md")],
+				links: [],
+			});
+			assert(
+				host.querySelectorAll(".gg-note").length === 1 &&
+					host.querySelector(".gg-note").dataset.fileType ===
+						"markdown",
+				"removed files left stale cards",
+			);
+		},
+	);
+
+	await checkGraph(
+		"color settings update existing cards and compact rows in place",
+		async ({ host, graph }) => {
+			await graph.setData({
+				folders: [],
+				notes: [
+					note("build.sh"),
+					note("A/build.cjs"),
+					note("A/note.md"),
+				],
+				links: [],
+			});
+			await graph.applyLayoutState(
+				{ layoutBalance: 0, blockSpacing: 112 },
+				{ layoutBalance: 0, blockSpacing: 112 },
+				"idle",
+				{ collapsedFolders: ["A"] },
+			);
+			const search = host.querySelector(".gg-search");
+			search.value = "build";
+			search.dispatchEvent(new Event("input", { bubbles: true }));
+			const scripts = [
+				...host.querySelectorAll('[data-file-type="script"]'),
+			];
+			const compact = host.querySelector('[data-note="A/build.cjs"]');
+			assert(
+				scripts.length === 2 &&
+					compact.classList.contains("is-compact"),
+				"missing script card or compact row",
+			);
+			const link = compact.querySelector(".gg-note-link");
+			link.focus();
+			for (const frame of host.querySelectorAll(".gg-note-card")) {
+				frame.style.transition = "none";
+			}
+			const positions = scripts.map((card) =>
+				card.getAttribute("transform"),
+			);
+			const defaultFill = getComputedStyle(
+				scripts[0].querySelector(".gg-note-card"),
+			).fill;
+			const stage = host.querySelector(".gg-stage");
+			const camera = stage.getAttribute("transform");
+			const markdownFrame = host.querySelector(
+				'[data-file-type="markdown"] .gg-note-card',
+			);
+			const markdownStroke = getComputedStyle(markdownFrame).stroke;
+			const normalText = getComputedStyle(
+				host.querySelector(".gg-root"),
+			).color;
+			graph.setColorOverrides({ light: {}, dark: { script: "#123456" } });
+			for (const [index, card] of scripts.entries()) {
+				const frame = getComputedStyle(
+					card.querySelector(".gg-note-card"),
+				);
+				assert(
+					frame.stroke === "rgb(18, 52, 86)",
+					"wrong custom stroke",
+				);
+				assert(
+					frame.fill !== defaultFill,
+					"card background kept the default color",
+				);
+				assert(
+					getComputedStyle(card.querySelector(".gg-note-icon"))
+						.color === frame.stroke,
+					"wrong custom icon color",
+				);
+				assert(
+					getComputedStyle(card.querySelector(".gg-note-label"))
+						.color === normalText,
+					"custom color changed the label ink",
+				);
+				assert(
+					card ===
+						host.querySelector(
+							`[data-note="${card.dataset.note}"]`,
+						),
+					"replaced existing card",
+				);
+				assert(
+					card.getAttribute("transform") === positions[index] &&
+						card.classList.contains("is-match"),
+					"color changed layout or search",
+				);
+			}
+			assert(
+				getComputedStyle(markdownFrame).stroke === markdownStroke,
+				"recolored a different type",
+			);
+			assert(
+				document.activeElement === link &&
+					stage.getAttribute("transform") === camera,
+				"color changed focus or camera",
+			);
+		},
+	);
+
+	await checkGraph(
+		"matching all files and focusing a card keep a visible type-colored outline",
+		async ({ host, graph }) => {
+			await graph.setData({
+				folders: [],
+				notes: [note("A/Shared.md"), note("A/Shared.json")],
+				links: [{ source: "A/Shared.md", target: "A/Shared.json" }],
+			});
+			const cards = [...host.querySelectorAll(".gg-note")];
+			const width = (card) =>
+				parseFloat(
+					getComputedStyle(card.querySelector(".gg-note-card"))
+						.strokeWidth,
+				);
+			const widths = cards.map(width);
+			const frame = cards[0].querySelector(".gg-note-card");
+			const stroke = getComputedStyle(frame).stroke;
+			const search = host.querySelector(".gg-search");
+			search.value = "Shared";
+			search.dispatchEvent(new Event("input", { bubbles: true }));
+			assert(
+				cards.every(
+					(card, index) =>
+						card.classList.contains("is-match") &&
+						width(card) > widths[index],
+				),
+				"matches have no visible outline when every file matches",
+			);
+			search.value = "";
+			search.dispatchEvent(new Event("input", { bubbles: true }));
+			cards[0].querySelector(".gg-note-link").focus();
+			assert(
+				width(cards[0]) > widths[0],
+				"focused card has no distinct outline",
+			);
+			assert(
+				width(cards[1]) > widths[1],
+				"related card has no distinct outline",
+			);
+			assert(
+				getComputedStyle(frame).stroke === stroke,
+				"focused JSON card lost its type color",
+			);
+		},
+	);
+
+	await checkGraph(
+		"dispose releases DOM and delegated note listeners",
+		async ({ host, graph, opened }) => {
+			await graph.setData(fixture);
+			const card = host.querySelector('[data-note="A/B/two.md"]');
+			graph.dispose();
+			opened.path = "";
+			card.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+			assert(!host.querySelector(".gg-root"), "graph DOM leaked");
+			assert(opened.path === "", "detached graph listeners still active");
+		},
+	);
+}

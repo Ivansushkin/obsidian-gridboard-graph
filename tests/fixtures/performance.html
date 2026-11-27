@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+	<head>
+		<meta charset="utf-8" />
+		<title>Grid Board performance measurements</title>
+		<link rel="stylesheet" href="styles.css" />
+		<style>
+			body {
+				background: #171719;
+				color: #ddd;
+				font: 14px sans-serif;
+			}
+			#graph {
+				width: 1000px;
+				height: 600px;
+			}
+			table {
+				border-collapse: collapse;
+			}
+			th,
+			td {
+				padding: 8px;
+				border: 1px solid #555;
+				text-align: left;
+			}
+		</style>
+	</head>
+	<body>
+		<h1>Grid Board performance measurements</h1>
+		<p>
+			Uses synthetic files only. Keep this tab visible. Two warmups and
+			seven measured samples per operation; all times are milliseconds.
+		</p>
+		<p>
+			Operation includes worker calculation and SVG updates. Following
+			frame measures the additional wait for requestAnimationFrame;
+			neither proves completed painting or Obsidian performance.
+		</p>
+		<button id="run" type="button">Run benchmarks</button>
+		<p id="status" role="status">Ready.</p>
+		<div id="graph"></div>
+		<table>
+			<thead>
+				<tr>
+					<th>Files</th>
+					<th>Links</th>
+					<th>Operation</th>
+					<th>DOM elements</th>
+					<th>Operation, ms</th>
+					<th>Following frame, ms</th>
+				</tr>
+			</thead>
+			<tbody id="measurements"></tbody>
+		</table>
+		<pre id="report"></pre>
+		<script src="performance.js"></script>
+	</body>
+</html>

@@ -1,0 +1,256 @@
+import { assert, note, pressKey as press } from "./fixture.mjs";
+
+export async function runKeyboardNavigation({ checkGraph }) {
+	await checkGraph(
+		"one graph entry follows focus and retains a separate native pin",
+		({ host }) => {
+			const canvas = host.querySelector(".gg-canvas");
+			const first = host.querySelector(
+				'[data-note="A.md"] .gg-note-link',
+			);
+			const second = host.querySelector(
+				'[data-note="B.md"] .gg-note-link',
+			);
+			const stops = () => [...canvas.querySelectorAll('[tabindex="0"]')];
+			assert(
+				canvas.getAttribute("tabindex") === "-1" &&
+					stops().length === 2 &&
+					stops()[0] === first &&
+					stops()[1].matches(".gg-note-pin"),
+				"the scene must offer only the first card and its pin to Tab",
+			);
+			first.focus();
+			assert(
+				press(first, "ArrowDown") &&
+					document.activeElement === second &&
+					stops()[0] === second &&
+					stops().length === 2,
+				"Down must transfer both focus and the entry point",
+			);
+			assert(
+				press(second, "Home") && document.activeElement === first,
+				"Home did not return to the first card",
+			);
+		},
+		{ folders: [], notes: [note("A.md"), note("B.md")], links: [] },
+	);
+
+	await checkGraph(
+		"keyboard focus brings a zoomed card into the unobstructed canvas",
+		async ({ host, graph }) => {
+			const canvas = host.querySelector(".gg-canvas");
+			const first = host.querySelector(".gg-note-link");
+			const toolbar = host.querySelector(".gg-search-panel");
+			const zoom = host.querySelector(".gg-zoom-controls");
+			host.scrollIntoView({ block: "center" });
+			for (let i = 0; i < 12; i++) {
+				press(canvas, "+");
+			}
+			first.focus({ preventScroll: true, focusVisible: true });
+			assert(press(first, "End"), "the graph did not handle End");
+			const last = host.querySelector(
+				'[data-note="Row 20.md"] .gg-note-link',
+			);
+			const visible = () => {
+				const box = last
+					.querySelector(".gg-note-card")
+					.getBoundingClientRect();
+				const viewport = canvas.getBoundingClientRect();
+				return (
+					box.left >= viewport.left &&
+					box.right <= zoom.getBoundingClientRect().left &&
+					box.top >= toolbar.getBoundingClientRect().bottom &&
+					box.bottom <= viewport.bottom
+				);
+			};
+			assert(
+				document.activeElement === last && visible(),
+				"End left focus out of view",
+			);
+			await graph.setData({
+				folders: [],
+				notes: [
+					note("A first.md"),
+					...Array.from({ length: 20 }, (_, i) =>
+						note(`Row ${i + 1}.md`),
+					),
+				],
+				links: [],
+			});
+			assert(
+				document.activeElement === last && visible(),
+				"relayout hid or lost active focus",
+			);
+		},
+		{
+			folders: [],
+			notes: Array.from({ length: 20 }, (_, i) =>
+				note(`Row ${i + 1}.md`),
+			),
+			links: [],
+		},
+	);
+
+	await checkGraph(
+		"keyboard focus stays visible when a resize lets settings cover the graph",
+		({ host, graph }) => {
+			const settings = host.querySelector(".gg-settings-toggle");
+			const card = host.querySelector(".gg-note-link");
+			const canvas = host.querySelector(".gg-canvas");
+			settings.click();
+			card.focus({ preventScroll: true, focusVisible: true });
+			host.style.cssText = "width:300px;height:220px";
+			assert(
+				settings.getAttribute("aria-expanded") === "true" &&
+					getComputedStyle(host.querySelector(".gg-search"))
+						.visibility === "hidden",
+				"fixture must place settings over the compact graph",
+			);
+			graph.resize();
+			const box = card
+				.querySelector(".gg-note-card")
+				.getBoundingClientRect();
+			const view = canvas.getBoundingClientRect();
+			assert(
+				settings.getAttribute("aria-expanded") === "false" &&
+					document.activeElement === card &&
+					box.right > view.left &&
+					box.left < view.right &&
+					box.top < view.bottom &&
+					box.bottom >
+						host
+							.querySelector(".gg-search-panel")
+							.getBoundingClientRect().bottom,
+				"resize obscured the focus or returned it to the settings button",
+			);
+		},
+	);
+
+	await checkGraph(
+		"search enters matching items, announces changes and returns on Escape",
+		async ({ host, graph, opened }) => {
+			const search = host.querySelector(".gg-search");
+			const status = host.querySelector(
+				'.gg-search-panel [role="status"]',
+			);
+			const link = (path) =>
+				host.querySelector(`[data-note="${path}"] .gg-note-link`);
+			search.focus();
+			const type = (value) => {
+				search.value = value;
+				search.dispatchEvent(new Event("input"));
+			};
+			type(".md");
+			assert(
+				status?.textContent.includes("2"),
+				"search did not announce two matches",
+			);
+			assert(
+				press(search, "Enter") &&
+					document.activeElement === link("A/one.md"),
+				"Enter did not focus the first match",
+			);
+			assert(
+				press(document.activeElement, "Enter", { repeat: true }) &&
+					opened.path === "",
+				"holding Enter after focusing the search result opened the file",
+			);
+			assert(
+				press(document.activeElement, "ArrowDown") &&
+					document.activeElement === link("A/B/two.md"),
+				"Down did not move to the next result",
+			);
+			assert(
+				press(document.activeElement, "Escape") &&
+					document.activeElement === search &&
+					search.value === ".md",
+				"Escape did not return to the query",
+			);
+			assert(
+				press(search, "Escape", { repeat: true }) &&
+					search.value === ".md",
+				"holding Escape cleared the query without a second press",
+			);
+			assert(
+				press(search, "Escape") && search.value === "",
+				"pressing Escape again did not clear the query",
+			);
+			type("one");
+			press(search, "Enter");
+			host.querySelector(".gg-settings-toggle").focus();
+			link("A/one.md").focus();
+			press(document.activeElement, "End");
+			assert(
+				document.activeElement !== link("A/one.md") &&
+					search.value === "one",
+				"leaving the canvas kept navigation restricted to search matches",
+			);
+			search.focus();
+			type("missing");
+			assert(
+				status.textContent === "Совпадений нет" &&
+					!press(search, "Enter") &&
+					document.activeElement === search,
+				"empty results did not report or retained the wrong focus",
+			);
+			type("two");
+			await graph.setData({ folders: ["Empty"], notes: [], links: [] });
+			assert(
+				status.textContent === "Совпадений нет" &&
+					document.activeElement === search,
+				"updating the layout left stale results or moved focus",
+			);
+		},
+	);
+
+	const menus = [];
+	await checkGraph(
+		"keyboard context menu targets a file and an empty folder",
+		({ host }) => {
+			const file = host.querySelector(
+				'[data-note="A/one.md"] .gg-note-link',
+			);
+			const folder = host.querySelector(
+				'[data-folder="Empty"] .gg-folder-label',
+			);
+			const search = host.querySelector(".gg-search");
+			search.focus();
+			search.value = "one";
+			search.dispatchEvent(new Event("input"));
+			press(search, "Enter");
+			assert(
+				press(file, "F10", { shiftKey: true }),
+				"Shift+F10 did not open the file menu",
+			);
+			const popup = host.appendChild(document.createElement("button"));
+			popup.focus();
+			menus[0].anchor.keyboard.restore();
+			popup.remove();
+			assert(
+				document.activeElement === file &&
+					press(file, "Escape") &&
+					document.activeElement === search,
+				"restoring focus from the menu lost the search navigation",
+			);
+			folder.focus();
+			assert(
+				document.activeElement === folder &&
+					press(folder, "ContextMenu"),
+				"empty folder cannot open its menu",
+			);
+			assert(
+				menus.length === 2 &&
+					menus[0].kind === "file" &&
+					menus[0].path === "A/one.md" &&
+					menus[1].kind === "folder" &&
+					menus[1].path === "Empty",
+				"keyboard menu received the wrong targets",
+			);
+		},
+		undefined,
+		{
+			contextMenu: (kind, path, anchor) =>
+				menus.push({ kind, path, anchor }),
+		},
+	);
+}

@@ -1,0 +1,234 @@
+import {
+	isLanguagePreference,
+	type LanguagePreference,
+	type Translate,
+} from "../i18n";
+import {
+	EMPTY_COLOR_OVERRIDES,
+	isColorOverrides,
+	normalizeColorOverrides,
+	type ColorOverrides,
+} from "./palette";
+import {
+	DEFAULT_FILE_SORT_ORDER,
+	isFileSortOrder,
+	type FileSortOrder,
+} from "../layout/file-sort";
+
+export type SearchScope = "all" | "notes" | "folders" | "files";
+
+export interface GraphPreferences {
+	language: LanguagePreference;
+	layoutBalance: number;
+	blockSpacing: number;
+	colorOverrides: ColorOverrides;
+	searchScope: SearchScope;
+	fileSortOrder: FileSortOrder;
+	collapsedFolders: string[];
+	imagePreviews: boolean;
+}
+
+export type LayoutPreferences = Pick<
+	GraphPreferences,
+	"layoutBalance" | "blockSpacing"
+>;
+
+export type LayoutOptions = Pick<
+	GraphPreferences,
+	"imagePreviews" | "fileSortOrder"
+> & {
+	collapsedFolders: readonly string[];
+};
+
+export interface SettingsSnapshot extends GraphPreferences {
+	shared: boolean;
+	scopeRevision: number;
+}
+
+export const DEFAULT_LAYOUT_BALANCE = 0;
+export const DEFAULT_BLOCK_SPACING = 112;
+export const BLOCK_SPACING_MIN = 0;
+export const BLOCK_SPACING_MAX = 500;
+export const BLOCK_SPACING_STEP = 4;
+export const DEFAULT_SEARCH_SCOPE: SearchScope = "all";
+export const LAYOUT_BALANCE_MIN = -100;
+export const LAYOUT_BALANCE_MAX = 100;
+
+function isFolderPath(value: unknown): value is string {
+	return (
+		typeof value === "string" &&
+		value.length > 0 &&
+		!value.startsWith("/") &&
+		!value.endsWith("/") &&
+		!value.includes("//")
+	);
+}
+
+function isCollapsedFolders(value: unknown): value is string[] {
+	if (!Array.isArray(value)) {
+		return false;
+	}
+	let previous = "";
+	for (const path of value) {
+		if (!isFolderPath(path) || path <= previous) {
+			return false;
+		}
+		previous = path;
+	}
+	return true;
+}
+
+/** Compare canonical path selections across settings and worker snapshots. */
+export function sameFolderPaths(
+	a: readonly string[],
+	b: readonly string[],
+): boolean {
+	return (
+		a === b ||
+		(a.length === b.length && a.every((path, i) => path === b[i]))
+	);
+}
+
+/** Apply a folder action to the current selection, preserving every unrelated path. */
+export function updateCollapsedFolders(
+	current: readonly string[],
+	paths: readonly string[],
+	collapsed: boolean,
+): string[] {
+	const selected = new Set(current);
+	for (const path of paths) {
+		if (!isFolderPath(path)) {
+			throw new Error("Invalid folder path");
+		}
+		if (collapsed) {
+			selected.add(path);
+		} else {
+			selected.delete(path);
+		}
+	}
+	return [...selected].sort();
+}
+
+/** Accept only the mutually exclusive object types offered by graph search. */
+export function isSearchScope(value: unknown): value is SearchScope {
+	return (
+		value === "all" ||
+		value === "notes" ||
+		value === "folders" ||
+		value === "files"
+	);
+}
+
+/** Accept whole-number positions within the symmetric balance slider. */
+export function isLayoutBalance(value: unknown): value is number {
+	return (
+		typeof value === "number" &&
+		Number.isInteger(value) &&
+		value >= LAYOUT_BALANCE_MIN &&
+		value <= LAYOUT_BALANCE_MAX
+	);
+}
+
+/** Accept spacing positions supported by both graph and Obsidian sliders. */
+export function isBlockSpacing(value: unknown): value is number {
+	return (
+		typeof value === "number" &&
+		Number.isInteger(value) &&
+		value >= BLOCK_SPACING_MIN &&
+		value <= BLOCK_SPACING_MAX &&
+		value % BLOCK_SPACING_STEP === 0
+	);
+}
+
+const preferenceDefinitions: {
+	[Key in keyof GraphPreferences]: {
+		defaultValue: GraphPreferences[Key];
+		isValid: (value: unknown) => value is GraphPreferences[Key];
+		normalize?: (value: unknown) => GraphPreferences[Key];
+	};
+} = {
+	language: { defaultValue: "system", isValid: isLanguagePreference },
+	blockSpacing: {
+		defaultValue: DEFAULT_BLOCK_SPACING,
+		isValid: isBlockSpacing,
+	},
+	colorOverrides: {
+		defaultValue: EMPTY_COLOR_OVERRIDES,
+		isValid: isColorOverrides,
+		normalize: normalizeColorOverrides,
+	},
+	searchScope: { defaultValue: DEFAULT_SEARCH_SCOPE, isValid: isSearchScope },
+	fileSortOrder: {
+		defaultValue: DEFAULT_FILE_SORT_ORDER,
+		isValid: isFileSortOrder,
+	},
+	imagePreviews: {
+		defaultValue: false,
+		isValid: (value): value is boolean => typeof value === "boolean",
+	},
+	collapsedFolders: {
+		get defaultValue() {
+			return [];
+		},
+		isValid: isCollapsedFolders,
+	},
+	layoutBalance: {
+		defaultValue: DEFAULT_LAYOUT_BALANCE,
+		isValid: isLayoutBalance,
+	},
+};
+
+const preferenceKeys = Object.keys(
+	preferenceDefinitions,
+) as (keyof GraphPreferences)[];
+
+/** Recover independently from invalid persisted fields without discarding valid preferences. */
+export function normalizePreferences(value: unknown): GraphPreferences {
+	const fields =
+		value && typeof value === "object"
+			? (value as Partial<Record<keyof GraphPreferences, unknown>>)
+			: {};
+	const normalized = {} as GraphPreferences;
+	preferenceKeys.forEach(<Key extends keyof GraphPreferences>(key: Key) => {
+		const field = fields[key];
+		const definition = preferenceDefinitions[key];
+		if (definition.normalize) {
+			normalized[key] = definition.normalize(field);
+		} else {
+			normalized[key] = definition.isValid(field)
+				? field
+				: definition.defaultValue;
+		}
+	});
+	return normalized;
+}
+
+/** Reject invalid supplied fields before opening a settings transaction. */
+export function validatePreferencesPatch(
+	patch: Partial<GraphPreferences>,
+): void {
+	for (const key of preferenceKeys) {
+		if (
+			Object.hasOwn(patch, key) &&
+			!preferenceDefinitions[key].isValid(patch[key])
+		) {
+			throw new Error(`Invalid ${key} preference`);
+		}
+	}
+}
+
+/** Describe the desired shape without implying a number of block columns. */
+export function formatLayoutBalance(value: number, t: Translate): string {
+	if (value === LAYOUT_BALANCE_MIN) {
+		return t("balanceColumn");
+	}
+	if (value === LAYOUT_BALANCE_MAX) {
+		return t("balanceRow");
+	}
+	if (value === 0) {
+		return t("balanceSquare");
+	}
+	return t(value < 0 ? "balanceTaller" : "balanceWider", {
+		value: Math.abs(value),
+	});
+}

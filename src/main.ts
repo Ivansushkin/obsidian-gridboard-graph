@@ -1,0 +1,132 @@
+import {
+	FileSystemAdapter,
+	Notice,
+	Plugin,
+	type WorkspaceLeaf,
+	addIcon,
+	getLanguage,
+	removeIcon,
+	setTooltip,
+	type Command,
+} from "obsidian";
+import { getTranslator, type Translate } from "./i18n";
+import { SettingsController } from "./settings/controller";
+import { SettingsStore } from "./settings/store";
+import { GridBoardSettingsTab } from "./obsidian/settings-tab";
+import { GridBoardView, VIEW_TYPE } from "./obsidian/graph-view";
+import { GRIDBOARD_ICON_ID, GRIDBOARD_ICON_SVG } from "./obsidian/icon";
+import { VaultGraphSource } from "./obsidian/vault-graph-source";
+
+export default class GridBoardPlugin extends Plugin {
+	private translate = getTranslator("system", getLanguage());
+	private readonly t: Translate = (key, params) =>
+		this.translate(key, params);
+	private ribbon?: HTMLElement;
+	private command?: Command;
+	private settingsTab?: GridBoardSettingsTab;
+	private readonly graphSource = new VaultGraphSource(this.app);
+	readonly settings = new SettingsController({
+		openStore: (onChange) => {
+			const adapter = this.app.vault.adapter;
+			if (!(adapter instanceof FileSystemAdapter)) {
+				throw new Error("A filesystem vault is required for settings");
+			}
+			return new SettingsStore(adapter.getBasePath(), onChange);
+		},
+		update: () => this.updateSettings(),
+		localize: () => this.localize(),
+		notice: (message, params) => {
+			new Notice(this.t(message, params));
+		},
+	});
+
+	async onload(): Promise<void> {
+		this.register(() => {
+			this.settingsTab?.disposePalette();
+			this.settings.dispose();
+			this.graphSource.dispose();
+		});
+		addIcon(GRIDBOARD_ICON_ID, GRIDBOARD_ICON_SVG);
+		this.register(() => removeIcon(GRIDBOARD_ICON_ID));
+		this.registerView(
+			VIEW_TYPE,
+			(leaf) =>
+				new GridBoardView(
+					leaf,
+					this.t,
+					this.settings,
+					this.graphSource,
+					this.manifest.name,
+				),
+		);
+		this.registerHoverLinkSource(VIEW_TYPE, {
+			display: this.manifest.name,
+			defaultMod: true,
+		});
+		this.ribbon = this.addRibbonIcon(
+			GRIDBOARD_ICON_ID,
+			`${this.manifest.name}: ${this.t("openGraph")}`,
+			() => void this.openGraph(),
+		);
+		this.command = this.addCommand({
+			id: "open-grid-graph",
+			name: this.t("openGraph"),
+			callback: () => void this.openGraph(),
+		});
+		this.settingsTab = new GridBoardSettingsTab(
+			this,
+			this.settings,
+			this.t,
+		);
+		this.addSettingTab(this.settingsTab);
+		this.registerEvent(
+			this.app.workspace.on("css-change", () => {
+				// Popout windows receive the CSS changes from Obsidian's observers.
+				queueMicrotask(() => {
+					this.forEachGraph((view) => view.refreshPalette());
+					this.settingsTab?.refreshPalette();
+				});
+			}),
+		);
+		await this.settings.refreshSettings();
+	}
+
+	private forEachGraph(update: (view: GridBoardView) => void): void {
+		for (const leaf of this.app.workspace.getLeavesOfType(VIEW_TYPE)) {
+			if (leaf.view instanceof GridBoardView) {
+				update(leaf.view);
+			}
+		}
+	}
+
+	private updateSettings(): void {
+		this.forEachGraph((view) => view.updateSettings());
+		this.settingsTab?.update();
+	}
+
+	private localize(): void {
+		this.translate = getTranslator(this.settings.language, getLanguage());
+		const openLabel = `${this.manifest.name}: ${this.t("openGraph")}`;
+		if (this.command) {
+			this.command.name = openLabel;
+		}
+		if (this.ribbon) {
+			setTooltip(this.ribbon, openLabel, {
+				placement: "right",
+			});
+			this.ribbon.setAttribute("aria-label", openLabel);
+		}
+		this.forEachGraph((view) => view.localize());
+	}
+
+	private async openGraph(): Promise<void> {
+		const workspace = this.app.workspace;
+		let leaf: WorkspaceLeaf | undefined =
+			workspace.getLeavesOfType(VIEW_TYPE)[0];
+		if (!leaf) {
+			leaf = workspace.getLeaf("tab");
+			await leaf.setViewState({ type: VIEW_TYPE, active: true });
+		}
+		await workspace.revealLeaf(leaf);
+	}
+}
