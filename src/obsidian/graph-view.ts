@@ -4,6 +4,8 @@ import {
 	Notice,
 	Scope,
 	TFile,
+	TFolder,
+	getLanguage,
 	parseLinktext,
 	type TAbstractFile,
 	type ViewStateResult,
@@ -11,14 +13,21 @@ import {
 	type WorkspaceParent,
 } from "obsidian";
 import { GraphRenderer } from "../renderer";
-import type { Translate } from "../i18n";
+import { resolveLanguage, type Translate } from "../i18n";
 import type { GraphMenuAnchor } from "../rendering/svg-scene";
 import type { SettingsController } from "../settings/controller";
 import type { LayoutSliderKey } from "../settings/layout-sliders";
 import { GRIDBOARD_ICON_ID } from "./icon";
+import { FolderMenu } from "./folder-menu";
 import type { VaultGraphSource } from "./vault-graph-source";
 
 export const VIEW_TYPE = "gridboard";
+
+interface ReleaseNotes {
+	version: string;
+	en: readonly string[];
+	ru: readonly string[];
+}
 
 interface LayoutNode {
 	type?: unknown;
@@ -52,7 +61,8 @@ function* tabGroups(
 /** Connect the graph renderer to vault data and Obsidian interactions. */
 export class GridBoardView extends ItemView {
 	private graph: GraphRenderer | undefined;
-	private contextMenu?: Menu;
+	private contextMenu?: { menu: Menu; finish(): void };
+	private readonly folderMenu: FolderMenu;
 	private unsubscribe?: () => void;
 	private splitGroup?: WorkspaceParent;
 	private splitGroupState?: SplitGroupState;
@@ -68,8 +78,16 @@ export class GridBoardView extends ItemView {
 		private readonly settings: SettingsController,
 		private readonly source: VaultGraphSource,
 		private readonly displayName: string,
+		private readonly releaseNotes?: ReleaseNotes,
 	) {
 		super(leaf);
+		this.folderMenu = new FolderMenu(this.app, this.t, (file) => {
+			if (this.settings.splitOnOpen) {
+				this.openFile(file.path, false);
+				return this.splitOpenQueue;
+			}
+			return this.app.workspace.getLeaf(false).openFile(file);
+		});
 		this.scope = new Scope(this.app.scope);
 		this.scope.register(["Mod"], "f", () =>
 			this.graph?.focusSearch() ? false : undefined,
@@ -93,6 +111,9 @@ export class GridBoardView extends ItemView {
 			this.settings.settingsReady,
 			this.settings.settingsBusy,
 		);
+		if (this.releaseNotes) {
+			this.updateReleaseNotes(this.releaseNotes);
+		}
 		const document = this.contentEl.ownerDocument;
 		const state = this.settings.layoutStateFor(document);
 		void this.graph?.applyLayoutState(
@@ -102,8 +123,26 @@ export class GridBoardView extends ItemView {
 			{
 				collapsedFolders: this.settings.collapsedFolders,
 				imagePreviews: this.settings.imagePreviews,
+				showNoteProperties: this.settings.showNoteProperties,
 				fileSortOrder: this.settings.fileSortOrder,
 			},
+		);
+	}
+
+	/** Keep the notice tied to this release and the last committed settings snapshot. */
+	private updateReleaseNotes(notes: ReleaseNotes): void {
+		const dismissed = this.settings.dismissedReleaseNotesVersion;
+		const preference = this.settings.language;
+		const locale =
+			preference === "system"
+				? resolveLanguage(preference, getLanguage())
+				: preference;
+		const language = locale === "ru" ? "ru" : "en";
+		this.graph?.setReleaseNotes(
+			dismissed !== undefined && dismissed !== notes.version
+				? { version: notes.version, language, points: notes[language] }
+				: undefined,
+			this.settings.settingsReady && !this.settings.settingsBusy,
 		);
 	}
 
@@ -146,6 +185,7 @@ export class GridBoardView extends ItemView {
 	}
 
 	onOpen(): Promise<void> {
+		const { releaseNotes } = this;
 		this.contentEl.classList.add("gg-view");
 		this.graph = new GraphRenderer(
 			this.contentEl,
@@ -176,21 +216,35 @@ export class GridBoardView extends ItemView {
 				setSearchScope: (value) => this.settings.setSearchScope(value),
 				setFileSortOrder: (value) =>
 					this.settings.setFileSortOrder(value),
+				setShowNoteProperties: (value) =>
+					this.settings.setShowNoteProperties(value),
+				getNoteProperties: (path) =>
+					this.source.getNoteProperties(path),
+				openPropertyLink: (target, source, newLeaf) =>
+					this.openFile(target, newLeaf, source),
 				setImagePreviews: (value) =>
 					this.settings.setImagePreviews(value),
 				setSplitOnOpen: (value) => this.settings.setSplitOnOpen(value),
 				setFoldersCollapsed: (paths, collapsed) =>
 					this.settings.setFoldersCollapsed(paths, collapsed),
 				refreshSettings: () => this.settings.refreshSettings(),
+				dismissReleaseNotes: releaseNotes
+					? () =>
+							this.settings.dismissReleaseNotes(
+								releaseNotes.version,
+							)
+					: undefined,
 				imageResource: (path) => this.source.getImageResource(path),
 				open: (path, newLeaf) => this.openFile(path, newLeaf),
-				contextMenu: (kind, path, anchor) => {
+				contextMenu: (target, anchor) => {
 					const { vault } = this.app;
-					const target =
-						kind === "file"
-							? vault.getFileByPath(path)
-							: vault.getFolderByPath(path);
-					this.showContextMenu(target, anchor);
+					const entry =
+						target.kind === "root"
+							? vault.getRoot()
+							: target.kind === "file"
+								? vault.getFileByPath(target.path)
+								: vault.getFolderByPath(target.path);
+					this.showContextMenu(entry, anchor);
 				},
 				hover: (path, event, targetEl) => {
 					this.app.workspace.trigger("hover-link", {
@@ -207,25 +261,43 @@ export class GridBoardView extends ItemView {
 		);
 		this.updateSettings();
 		this.unsubscribe = this.source.subscribe(
-			(data) => {
-				void this.graph?.setSnapshot(data);
+			(data, summaries) => {
+				void this.graph?.setSnapshot(data, summaries);
 			},
 			(path) => this.graph?.refreshImagePreview(path),
 		);
 		return Promise.resolve();
 	}
 
-	/** Serialize split opens so rapid clicks share the same group and file tabs. */
-	private openFile(path: string, newLeaf: boolean): void {
+	/** Serialize split opens for full card paths and source-relative property links. */
+	private openFile(path: string, newLeaf: boolean, source?: string): void {
+		const { metadataCache, vault, workspace } = this.app;
 		if (newLeaf || !this.settings.splitOnOpen) {
-			void this.app.workspace.openLinkText(path, "", newLeaf);
+			void workspace.openLinkText(path, source ?? "", newLeaf);
 			return;
 		}
 		const graph = this.graph;
 		this.splitOpenQueue = this.splitOpenQueue
 			.then(async () => {
-				if (graph && this.graph === graph) {
-					await this.openBeside(path);
+				if (!graph || this.graph !== graph) {
+					return;
+				}
+				if (source === undefined) {
+					const file = vault.getFileByPath(path);
+					if (file) {
+						await this.openBeside(file);
+					}
+					return;
+				}
+				const link = parseLinktext(path);
+				const file = metadataCache.getFirstLinkpathDest(
+					link.path,
+					source,
+				);
+				if (file) {
+					await this.openBeside(file, link.subpath);
+				} else {
+					await workspace.openLinkText(path, source, false);
 				}
 			})
 			.catch(() => {
@@ -294,13 +366,9 @@ export class GridBoardView extends ItemView {
 		}
 	}
 
-	/** Open a full vault path in the right group created for this graph. */
-	private async openBeside(path: string): Promise<void> {
-		const { vault, workspace } = this.app;
-		const file = vault.getFileByPath(path);
-		if (!file) {
-			return;
-		}
+	/** Open or reveal a resolved file and its optional fragment in the right group. */
+	private async openBeside(file: TFile, subpath?: string): Promise<void> {
+		const { workspace } = this.app;
 		if (!this.splitGroup) {
 			this.restoreSplitGroup();
 		}
@@ -309,6 +377,11 @@ export class GridBoardView extends ItemView {
 			leaf.parent === this.splitGroup &&
 			leaf.parent !== this.leaf.parent &&
 			leaf.getContainer() === container;
+		// Linked views can retain the same file path without showing the file.
+		const canReuse = (tab: WorkspaceLeaf) =>
+			isRightGroupTab(tab) &&
+			tab.view.navigation &&
+			tab.getViewState().state?.file === file.path;
 		const leaves = new Set<WorkspaceLeaf>();
 		const tabs: WorkspaceLeaf[] = [];
 		workspace.iterateAllLeaves((leaf) => {
@@ -328,17 +401,19 @@ export class GridBoardView extends ItemView {
 			if (this.graph !== graph) {
 				return;
 			}
-			// Linked views can retain the same file path without showing the file.
-			if (
-				!isRightGroupTab(tab) ||
-				!tab.view.navigation ||
-				tab.getViewState().state?.file !== file.path
-			) {
+			if (!canReuse(tab)) {
 				continue;
 			}
 			await workspace.revealLeaf(tab);
-			if (this.graph === graph && isRightGroupTab(tab)) {
-				workspace.setActiveLeaf(tab, { focus: true });
+			if (this.graph !== graph) {
+				return;
+			}
+			if (!canReuse(tab)) {
+				continue;
+			}
+			workspace.setActiveLeaf(tab, { focus: true });
+			if (subpath) {
+				tab.setEphemeralState({ subpath });
 			}
 			return;
 		}
@@ -359,7 +434,10 @@ export class GridBoardView extends ItemView {
 			) {
 				throw new Error("Could not allocate a tab beside Grid Board");
 			}
-			await target.openFile(file, { active: true });
+			await target.openFile(file, {
+				active: true,
+				...(subpath ? { eState: { subpath } } : {}),
+			});
 			if (
 				!this.splitGroupState &&
 				this.graph === graph &&
@@ -378,51 +456,88 @@ export class GridBoardView extends ItemView {
 	/** Populate Obsidian's link or file menu and delegate confirmed deletion to FileManager. */
 	private showContextMenu(
 		target: TAbstractFile | null,
-		{ x, y, keyboard }: GraphMenuAnchor,
+		{ x, y, keyboard, holdHover }: GraphMenuAnchor,
 	): void {
-		this.contextMenu?.hide();
-		if (!target?.parent) {
+		this.dismissContextMenu();
+		if (!target) {
 			return;
 		}
 		const { fileManager, metadataCache, vault, workspace } = this.app;
 		const { path } = target;
 		// The desktop system popup cannot be dismissed through Menu.hide().
 		const menu = new Menu().setUseNativeMenu(false);
-		const link = parseLinktext(path);
-		const usesLinkMenu =
-			target instanceof TFile &&
-			!link.subpath &&
-			metadataCache.getFirstLinkpathDest(link.path, "") === target &&
-			workspace.handleLinkContextMenu(menu, path, "", this.leaf);
-		if (!usesLinkMenu) {
-			workspace.trigger(
-				"file-menu",
-				menu,
-				target,
-				"gridboard-context-menu",
-				this.leaf,
-			);
+		if (target instanceof TFolder) {
+			const graph = this.graph;
+			this.folderMenu.populate(menu, target, () => {
+				const reveal = graph?.captureCreationReveal(() =>
+					this.source.refreshAfterCreation(),
+				);
+				return (created) => {
+					if (this.graph === graph) {
+						reveal?.({
+							kind:
+								created instanceof TFolder ? "folder" : "file",
+							path: created.path,
+						});
+					}
+				};
+			});
+		} else {
+			const link = parseLinktext(path);
+			const usesLinkMenu =
+				target instanceof TFile &&
+				!link.subpath &&
+				metadataCache.getFirstLinkpathDest(link.path, "") === target &&
+				workspace.handleLinkContextMenu(menu, path, "", this.leaf);
+			if (!usesLinkMenu) {
+				workspace.trigger(
+					"file-menu",
+					menu,
+					target,
+					"gridboard-context-menu",
+					this.leaf,
+				);
+			}
 		}
-		menu.addItem((item) => {
-			item.setTitle(this.t("deleteGraphItem"))
-				.setSection("danger")
-				.setIcon("lucide-trash-2")
-				.setWarning(true)
-				.onClick(async () => {
-					if (vault.getAbstractFileByPath(path) !== target) {
-						return;
-					}
-					try {
-						await fileManager.promptForDeletion(target);
-					} catch {
-						new Notice(this.t("graphItemDeletionFailed"));
-					}
-				});
-		});
-		this.contextMenu = menu;
+		if (target.parent) {
+			menu.addItem((item) => {
+				item.setTitle(this.t("deleteGraphItem"))
+					.setSection("danger")
+					.setIcon("lucide-trash-2")
+					.setWarning(true)
+					.onClick(async () => {
+						if (vault.getAbstractFileByPath(path) !== target) {
+							return;
+						}
+						try {
+							await fileManager.promptForDeletion(target);
+						} catch {
+							new Notice(this.t("graphItemDeletionFailed"));
+						}
+					});
+			});
+		}
 		const document = keyboard?.document ?? this.contentEl.ownerDocument;
 		const keyboardMenu = keyboard ? new AbortController() : undefined;
+		const releaseHover = holdHover?.();
 		let returnFocus = false;
+		const context = {
+			menu,
+			finish: () => {
+				keyboardMenu?.abort();
+				if (this.contextMenu === context) {
+					this.contextMenu = undefined;
+					try {
+						if (returnFocus) {
+							keyboard?.restore();
+						}
+					} finally {
+						releaseHover?.();
+					}
+				}
+			},
+		};
+		this.contextMenu = context;
 		if (keyboardMenu) {
 			document.defaultView?.addEventListener(
 				"keydown",
@@ -441,16 +556,20 @@ export class GridBoardView extends ItemView {
 				{ capture: true, signal: keyboardMenu.signal },
 			);
 		}
-		menu.onHide(() => {
-			keyboardMenu?.abort();
-			if (this.contextMenu === menu) {
-				this.contextMenu = undefined;
-				if (returnFocus) {
-					keyboard?.restore();
-				}
-			}
-		});
-		menu.showAtPosition({ x, y }, document);
+		menu.onHide(context.finish);
+		try {
+			menu.showAtPosition({ x, y }, document);
+		} catch (error) {
+			context.finish();
+			throw error;
+		}
+	}
+
+	/** Release hover immediately when replacing a dismissed menu or closing the view. */
+	private dismissContextMenu(): void {
+		const context = this.contextMenu;
+		context?.menu.hide();
+		context?.finish();
 	}
 
 	onResize(): void {
@@ -458,8 +577,8 @@ export class GridBoardView extends ItemView {
 	}
 
 	onClose(): Promise<void> {
-		this.contextMenu?.hide();
-		this.contextMenu = undefined;
+		this.dismissContextMenu();
+		this.folderMenu.dispose();
 		this.unsubscribe?.();
 		this.unsubscribe = undefined;
 		this.sliderEdits.clear();

@@ -3,6 +3,35 @@
 	overflow: hidden;
 }
 
+.gg-folder-rename-dialog {
+	--dialog-width: 360px;
+	--shadow-l: var(--shadow-s);
+}
+
+.gg-folder-rename-field {
+	display: grid;
+	gap: 6px;
+	color: var(--text-muted);
+	font-size: var(--font-ui-small);
+}
+
+.gg-folder-rename-dialog .gg-folder-rename-field input {
+	width: 100%;
+	min-width: 0;
+	height: max(36px, var(--input-height));
+}
+
+.gg-folder-rename-dialog .gg-folder-rename-field input:focus {
+	outline: 2px solid var(--interactive-accent);
+	outline-offset: -1px;
+	box-shadow: none;
+}
+
+.gg-folder-rename-dialog .modal-button-container {
+	margin-block-start: 16px;
+	padding: 0;
+}
+
 /* Inherit Obsidian tokens; the fallback swatches also power the standalone preview. */
 .gg-palette {
 	--gg-fallback-bg: #1c1c1c;
@@ -40,6 +69,7 @@
 		var(--gg-image-source) var(--gg-default-color-weight),
 		var(--gg-text)
 	);
+	--gg-folder-pin-color: #f5b942;
 }
 
 @scope (.theme-light) to (.theme-dark:not(.theme-light)) {
@@ -52,6 +82,7 @@
 		--gg-fallback-border: #e4e4e4;
 		--gg-fallback-accent: #9873f7;
 		--gg-default-color-weight: 65%;
+		--gg-folder-pin-color: #a15c00;
 		--gg-card-tint: 8%;
 		--gg-markdown-source: var(--color-blue, #086ddd);
 		--gg-json-source: var(--color-orange, #ec7500);
@@ -205,6 +236,22 @@
 	pointer-events: auto;
 }
 
+.gg-root .gg-zoom-controls .gg-fit-pins[hidden] {
+	display: none;
+}
+
+.gg-zoom-controls {
+	max-height: 100%;
+	overflow: auto;
+	overscroll-behavior: contain;
+	pointer-events: auto;
+	scrollbar-width: none;
+}
+
+.gg-root .gg-zoom-controls .gg-button:focus-visible {
+	outline-offset: -2px;
+}
+
 @container gg-viewport (max-height: 184px) {
 	.gg-zoom-controls {
 		gap: 2px;
@@ -215,9 +262,17 @@
 	}
 }
 
-.gg-settings-panel {
+.gg-right-panels {
 	grid-area: panel;
-	justify-self: end;
+	display: flex;
+	flex-direction: column;
+	align-items: flex-end;
+	gap: 8px;
+	min-height: 0;
+	height: 100%;
+}
+
+.gg-settings-panel {
 	display: flex;
 	flex-direction: column;
 	gap: 12px;
@@ -235,6 +290,119 @@
 	pointer-events: auto;
 }
 
+.gg-release-notes {
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+	width: 320px;
+	max-width: 100%;
+	max-height: 75%;
+	min-height: 0;
+	padding: 6px 10px;
+	border: 1px solid var(--gg-border);
+	border-radius: 8px;
+	background: var(--gg-panel);
+	box-shadow: 0 4px 16px rgb(0 0 0 / 15%);
+	pointer-events: auto;
+}
+
+.gg-release-notes:has(+ .gg-settings-panel:not([hidden])) {
+	flex-shrink: 0;
+	max-height: max(50%, min(88px, 75%));
+}
+
+.gg-release-notes-header {
+	display: flex;
+	flex: none;
+	align-items: center;
+	justify-content: space-between;
+	gap: 4px;
+}
+
+.gg-root .gg-release-notes-heading {
+	flex: 1;
+	min-width: 0;
+	margin: 0;
+	color: var(--gg-text);
+	font-size: 14px;
+	font-weight: 600;
+}
+
+.gg-release-notes-footer {
+	display: flex;
+	flex: none;
+	margin-block-start: 4px;
+	border-block-start: 1px solid var(--gg-border);
+	padding-block-start: 2px;
+}
+
+.gg-root .gg-release-notes-changelog {
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
+	min-height: 24px;
+	color: var(--gg-muted);
+	font-size: 12px;
+	line-height: 1.2;
+	text-decoration: none;
+}
+
+.gg-release-notes-changelog-label {
+	min-width: 0;
+	overflow-wrap: anywhere;
+}
+
+.gg-release-notes-changelog svg {
+	flex: none;
+}
+
+.gg-root .gg-release-notes-changelog:is(:hover, :focus-visible) {
+	color: var(--gg-text);
+	text-decoration: underline;
+}
+
+@container gg-viewport (width < 280px) and (max-height: 184px) {
+	.gg-controls:has(.gg-release-notes:not([hidden])) {
+		inset-block: 4px;
+	}
+}
+
+@container gg-viewport (max-height: 260px) {
+	.gg-release-notes:not([hidden]) + .gg-settings-panel {
+		padding-block: 4px;
+	}
+}
+
+.gg-root button.gg-release-notes-close {
+	display: grid;
+	place-items: center;
+	flex: none;
+	min-width: 24px;
+	width: 24px;
+	height: 24px;
+	padding: 0;
+}
+
+.gg-release-notes-close[aria-disabled="true"] {
+	opacity: 0.6;
+	cursor: default;
+}
+
+.gg-root .gg-release-notes-list {
+	min-height: 0;
+	margin: 0;
+	padding-inline-start: 1.5em;
+	overflow: auto;
+	overscroll-behavior: contain;
+	overflow-wrap: anywhere;
+	list-style: disc;
+}
+
+.gg-release-notes-point + .gg-release-notes-point {
+	margin-block-start: 4px;
+}
+
+.gg-release-notes[hidden],
 .gg-settings-panel[hidden] {
 	display: none;
 }
@@ -259,12 +427,11 @@
 		grid-area: panel;
 	}
 
-	.gg-settings-panel {
+	.gg-right-panels {
 		--gg-zoom-offset: calc(
 			var(--gg-toolbar-button-size) + var(--gg-toolbar-column-gap)
 		);
 		margin-inline-end: var(--gg-zoom-offset);
-		max-width: calc(100% - var(--gg-zoom-offset));
 	}
 }
 
@@ -277,12 +444,83 @@
 			);
 	}
 
-	.gg-settings-panel {
+	.gg-right-panels {
 		grid-area: search-panel;
+	}
+
+	.gg-view-buttons:not(.is-settings-open):has(
+			.gg-release-notes:not([hidden])
+		) {
+		grid-template-rows: auto auto minmax(0, 1fr);
+		grid-template-areas: "quick-actions settings" "search-panel zoom" "panel zoom";
+	}
+
+	.gg-view-buttons:not(.is-settings-open)
+		.gg-right-panels:has(> .gg-release-notes:not([hidden])) {
+		grid-area: panel;
 	}
 
 	.gg-view-buttons.is-settings-open .gg-search-panel {
 		visibility: hidden;
+	}
+}
+
+@container gg-viewport (width < 600px) and (max-height: 184px) {
+	.gg-view-buttons:not(.is-settings-open):has(
+			.gg-release-notes:not([hidden])
+		) {
+		row-gap: 4px;
+
+		& .gg-search-panel {
+			flex-wrap: nowrap;
+		}
+
+		& .gg-search {
+			flex-basis: 6rem;
+			height: 26px;
+		}
+
+		& .gg-search-filters {
+			flex: 1 1 4rem;
+			min-width: 0;
+			flex-wrap: nowrap;
+			justify-content: flex-start;
+			overflow-x: auto;
+			scrollbar-width: none;
+			pointer-events: auto;
+		}
+
+		& .gg-search-filters .gg-button {
+			flex: none;
+			height: 26px;
+			outline-offset: -2px;
+		}
+	}
+
+	.gg-release-notes {
+		max-height: 100%;
+	}
+
+	.gg-root .gg-release-notes-heading {
+		font-size: 12px;
+		line-height: 1.2;
+	}
+}
+
+@container gg-viewport (max-height: 184px) {
+	.gg-release-notes {
+		gap: 2px;
+		padding: 4px 6px;
+	}
+
+	.gg-release-notes-footer {
+		margin-block-start: 0;
+		padding-block-start: 0;
+	}
+
+	.gg-root .gg-release-notes-changelog {
+		min-height: 18px;
+		font-size: 11px;
 	}
 }
 
@@ -378,6 +616,8 @@
 
 .gg-root .gg-button:focus-visible,
 .gg-search:focus-visible,
+.gg-root .gg-release-notes-changelog:focus-visible,
+.gg-release-notes-list:focus-visible,
 .gg-settings-panel input:focus-visible {
 	outline: 2px solid var(--gg-accent);
 	outline-offset: 2px;
@@ -395,7 +635,8 @@
 }
 
 .gg-note-link:focus-visible,
-.gg-note-pin:focus-visible + .gg-note-pin-icon {
+.gg-note-pin:focus-visible + .gg-note-pin-icon,
+.gg-folder-pin:focus-visible + .gg-folder-pin-icon {
 	outline: 2px solid var(--gg-text);
 	outline-offset: 2px;
 }
@@ -443,10 +684,6 @@
 .gg-folder-frame {
 	fill: color-mix(in srgb, var(--gg-color-folder) 10%, transparent);
 	stroke: none;
-	pointer-events: none;
-}
-
-.gg-canvas.has-context-menu .gg-folder-frame {
 	pointer-events: visiblePainted;
 }
 
@@ -468,6 +705,11 @@
 
 .gg-folder-header .gg-folder-label {
 	height: 16px;
+}
+
+.gg-folder-pin-hover {
+	fill: transparent;
+	pointer-events: fill;
 }
 
 .gg-root .gg-folder-toggle {
@@ -521,15 +763,40 @@
 	color: var(--gg-text);
 }
 
-.gg-folder-frame.is-match {
-	fill: color-mix(in srgb, var(--gg-search-match) 16%, transparent);
-	stroke: var(--gg-search-match);
+.gg-folder-frame:is(.is-match, .is-pin-highlighted) {
 	stroke-width: 3;
 	vector-effect: non-scaling-stroke;
 }
 
-.gg-folder-frame.is-dim,
-.gg-folder.is-dim .gg-folder-label:not(:focus-visible) {
+.gg-folder-frame.is-match {
+	fill: color-mix(in srgb, var(--gg-search-match) 16%, transparent);
+	stroke: var(--gg-search-match);
+}
+
+.gg-folder-frame.is-pin-highlighted {
+	fill: color-mix(in srgb, var(--gg-folder-pin-color) 16%, transparent);
+}
+
+.gg-folder-frame.is-pin-highlighted:not(.is-match) {
+	stroke: var(--gg-folder-pin-color);
+}
+
+.gg-folder-pin-outline {
+	display: none;
+	fill: none;
+	stroke: var(--gg-folder-pin-color);
+	stroke-width: 7;
+	vector-effect: non-scaling-stroke;
+	pointer-events: none;
+}
+
+.gg-folder-pin-outline:has(+ .gg-folder-frame.is-pin-highlighted.is-match) {
+	display: inline;
+}
+
+.gg-folder-frame.is-dim:not(.is-pin-highlighted),
+.gg-folder.is-dim:not(.is-pin-highlighted)
+	.gg-folder-label:not(:focus-visible) {
 	opacity: 0.3;
 }
 
@@ -545,8 +812,10 @@
 	stroke-width: 1.8;
 }
 
-.gg-edges.has-search-query .gg-edge,
-.gg-stage.has-active-card .gg-edge:not(.is-active) {
+.gg-stage:not(.has-highlight-layers) .gg-edges.has-search-query .gg-edge,
+.gg-stage.has-active-card:not(.has-highlight-layers) .gg-edge:not(.is-active),
+.gg-stage.has-active-card .gg-edges-background,
+.gg-edges.has-search-query :is(.gg-edges-background, .gg-edges-highlighted) {
 	opacity: 0.12;
 }
 
@@ -559,33 +828,49 @@
 }
 
 .gg-note-pin-box {
+	--gg-pin-accent: var(--gg-card-accent);
+}
+
+.gg-folder-pin-box {
+	--gg-pin-accent: var(--gg-folder-pin-color);
+}
+
+:is(.gg-note-pin-box, .gg-folder-pin-box) {
 	overflow: visible;
 	opacity: 0;
 	pointer-events: none;
 }
 
-.gg-note:hover .gg-note-pin-box,
+.gg-stage:not(.is-hover-held) .gg-note:hover .gg-note-pin-box,
+.gg-note.is-hovered .gg-note-pin-box,
 .gg-note.is-pinned .gg-note-pin-box,
 .gg-note-pin-box.has-visible-focus,
-.gg-note-link:focus-visible + .gg-note-pin-box {
+.gg-note-link:focus-visible + .gg-note-pin-box,
+.gg-folder:is(.is-hovered, .is-pinned) .gg-folder-pin-box,
+.gg-folder:has(.gg-folder-header :focus-visible, .gg-folder-pin:focus-visible)
+	.gg-folder-pin-box {
 	opacity: 1;
 	pointer-events: auto;
 }
 
-.gg-note-pin-slot,
-.gg-note-pin-target {
+:is(
+	.gg-note-pin-slot,
+	.gg-note-pin-target,
+	.gg-folder-pin-slot,
+	.gg-folder-pin-target
+) {
 	width: 100%;
 	height: 100%;
 }
 
-.gg-note-pin-target {
+:is(.gg-note-pin-target, .gg-folder-pin-target) {
 	position: relative;
 	display: grid;
 	place-items: center;
 	cursor: pointer;
 }
 
-.gg-root .gg-note-pin {
+.gg-root :is(.gg-note-pin, .gg-folder-pin) {
 	position: absolute;
 	inset: 0;
 	width: 100%;
@@ -595,32 +880,35 @@
 	cursor: inherit;
 }
 
-.gg-note-pin-icon {
+:is(.gg-note-pin-icon, .gg-folder-pin-icon) {
 	box-sizing: border-box;
 	width: 18px;
 	height: 18px;
 	padding: 2px;
-	border: 1px solid var(--gg-card-accent);
+	border: 1px solid var(--gg-pin-accent);
 	border-radius: 50%;
 	background: var(--gg-panel);
-	color: var(--gg-card-accent);
+	color: var(--gg-pin-accent);
 	pointer-events: none;
 	transform: rotate(24deg);
 }
 
-.gg-note-pin:checked + .gg-note-pin-icon {
-	background: var(--gg-card-accent);
+.gg-note.is-pinned .gg-note-pin-icon,
+.gg-folder-pin:checked + .gg-folder-pin-icon {
+	background: var(--gg-pin-accent);
 	color: var(--text-on-accent, #fff);
 	transform: none;
 }
 
 @supports (color: contrast-color(black)) {
-	.gg-note-pin:checked + .gg-note-pin-icon {
-		color: contrast-color(var(--gg-card-accent));
+	.gg-note.is-pinned .gg-note-pin-icon,
+	.gg-folder-pin:checked + .gg-folder-pin-icon {
+		color: contrast-color(var(--gg-pin-accent));
 	}
 }
 
-.gg-note-pin:checked + .gg-note-pin-icon .gg-note-pin-head {
+.gg-note.is-pinned .gg-note-pin-head,
+.gg-folder-pin:checked + .gg-folder-pin-icon .gg-folder-pin-head {
 	fill: currentColor;
 }
 
@@ -711,8 +999,11 @@
 	);
 }
 
-.gg-note.is-dim:not(.has-visible-focus),
-.gg-stage.has-active-card .gg-note:not(.is-related, .has-visible-focus) {
+.gg-stage:not(.has-highlight-layers) .gg-note.is-dim:not(.has-visible-focus),
+.gg-stage.has-active-card:not(.has-highlight-layers)
+	.gg-note:not(.is-related, .has-visible-focus),
+.gg-stage.has-active-card .gg-notes-background,
+.gg-notes-search-dimmed {
 	opacity: 0.2;
 }
 
@@ -771,6 +1062,7 @@
 	width: 80%;
 	color: var(--gg-muted);
 	text-align: center;
+	pointer-events: none;
 }
 
 .gg-empty[hidden] {
@@ -779,12 +1071,17 @@
 
 @media (prefers-reduced-motion: no-preference) {
 	.gg-edge {
+		transition: stroke 180ms ease;
+	}
+
+	.gg-stage:not(.has-highlight-layers) .gg-edge {
 		transition:
 			stroke 180ms ease,
 			opacity 180ms ease;
 	}
 
-	.gg-note {
+	:is(.gg-notes-background, .gg-edges-background, .gg-edges-highlighted),
+	.gg-stage:not(.has-highlight-layers) .gg-note {
 		transition: opacity 180ms ease;
 	}
 
@@ -912,4 +1209,274 @@
 	color: var(--gg-text);
 	opacity: 0.5;
 	cursor: default;
+}
+
+.gg-note-properties-summary {
+	position: relative;
+	box-sizing: border-box;
+	width: 100%;
+	height: 100%;
+	padding-top: 4px;
+	border-top: 1px solid
+		color-mix(in srgb, var(--gg-card-accent) 35%, transparent);
+	color: var(--gg-text);
+	font-size: 9px;
+	line-height: 13px;
+}
+
+.gg-note-properties-facts,
+.gg-note-properties-tags {
+	display: flex;
+	align-items: center;
+	gap: 4px;
+	height: 15px;
+	overflow: hidden;
+}
+
+.gg-note-properties-tags {
+	width: calc(100% - 26px);
+	margin-top: 5px;
+}
+
+.gg-note-properties-summary [hidden] {
+	display: none;
+}
+
+.gg-note-property-status,
+.gg-note-property-type,
+.gg-note-property-tag {
+	box-sizing: border-box;
+	overflow: hidden;
+	border-radius: 4px;
+	padding: 0 4px;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.gg-note-property-status,
+.gg-note-property-type {
+	max-width: calc(50% - 2px);
+	flex: 0 1 auto;
+}
+
+.gg-note-property-status {
+	color: color-mix(in srgb, var(--gg-folder-pin-color) 55%, var(--gg-text));
+	background: color-mix(
+		in srgb,
+		var(--gg-folder-pin-color) 22%,
+		var(--gg-panel)
+	);
+	font-weight: 600;
+}
+
+.gg-note-property-type {
+	background: color-mix(in srgb, var(--gg-muted) 17%, var(--gg-panel));
+}
+
+.gg-note-property-tag {
+	color: var(--gg-text);
+	background: color-mix(
+		in srgb,
+		var(--gg-card-accent, var(--gg-accent)) 24%,
+		var(--gg-panel)
+	);
+}
+
+.gg-note-properties-tags .gg-note-property-tag,
+.gg-note-properties-overflow {
+	flex: none;
+}
+
+.gg-note-properties-overflow {
+	color: var(--gg-muted);
+	white-space: nowrap;
+}
+
+.gg-root button.gg-note-properties-button,
+.gg-root button.gg-note-properties-close {
+	display: grid;
+	place-items: center;
+	box-sizing: border-box;
+	border: 0;
+	padding: 0;
+	background: transparent;
+	box-shadow: none;
+	color: var(--gg-muted);
+	cursor: pointer;
+}
+
+.gg-root button.gg-note-properties-button {
+	position: absolute;
+	right: 0;
+	bottom: 0;
+	width: 22px;
+	height: 22px;
+}
+
+.gg-root :is(.gg-note-properties-button, .gg-note-properties-close):hover,
+.gg-root
+	:is(.gg-note-properties-button, .gg-note-properties-close):focus-visible {
+	color: var(--gg-text);
+}
+
+.gg-root
+	:is(
+		.gg-note-properties-button,
+		.gg-note-properties-close,
+		.gg-note-property-link
+	):focus-visible {
+	outline: 2px solid var(--gg-accent);
+	outline-offset: -2px;
+}
+
+.gg-note-properties-dialog {
+	box-sizing: border-box;
+	width: min(36rem, calc(100vw - 2rem));
+	max-height: calc(100dvh - 2rem);
+	margin: auto;
+	border: 1px solid var(--gg-border);
+	border-radius: 12px;
+	padding: 0;
+	background: var(--gg-panel);
+	color: var(--gg-text);
+}
+
+.gg-note-properties-dialog[open] {
+	display: flex;
+	flex-direction: column;
+}
+
+.gg-note-properties-dialog::backdrop {
+	background: rgb(0 0 0 / 48%);
+}
+
+.gg-note-properties-dialog-header {
+	position: relative;
+	padding: 16px 52px 14px 18px;
+	border-bottom: 1px solid var(--gg-border);
+}
+
+.gg-note-properties-dialog-heading,
+.gg-note-properties-dialog-note {
+	margin: 0;
+	overflow-wrap: anywhere;
+}
+
+.gg-note-properties-dialog-heading {
+	font-size: 1.15em;
+}
+
+.gg-note-properties-dialog-note {
+	margin-top: 4px;
+	max-height: 5em;
+	overflow: auto;
+	color: var(--gg-muted);
+}
+
+.gg-root button.gg-note-properties-close {
+	position: absolute;
+	top: 12px;
+	right: 12px;
+	width: 28px;
+	height: 28px;
+}
+
+.gg-note-properties-list {
+	min-height: 0;
+	margin: 0;
+	overflow: auto;
+	padding: 0 18px 10px;
+}
+
+.gg-note-property-row {
+	display: grid;
+	grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+	gap: 12px;
+	padding: 8px 0;
+	border-bottom: 1px solid var(--gg-border);
+}
+
+.gg-note-property-row:last-child {
+	border-bottom: 0;
+}
+
+.gg-note-property-name {
+	color: var(--gg-muted);
+	overflow-wrap: anywhere;
+}
+
+.gg-note-property-value {
+	margin: 0;
+	overflow-wrap: anywhere;
+	white-space: pre-wrap;
+}
+
+.gg-note-property-status-value {
+	color: color-mix(in srgb, var(--gg-folder-pin-color) 55%, var(--gg-text));
+	font-weight: 600;
+}
+
+.gg-note-property-values {
+	margin: 0;
+	padding-inline-start: 1em;
+}
+
+.gg-note-property-tag-list {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 4px;
+	margin: 0;
+	padding: 0;
+	list-style: none;
+}
+
+.gg-note-property-tag-list li {
+	min-width: 0;
+	max-width: 100%;
+}
+
+.gg-note-property-value .gg-note-property-tag {
+	white-space: normal;
+}
+
+.gg-root button.gg-note-property-link {
+	display: inline;
+	height: auto;
+	border: 0;
+	padding: 0;
+	background: transparent;
+	box-shadow: none;
+	color: var(--link-color, var(--gg-accent));
+	font: inherit;
+	text-align: start;
+	text-decoration: underline;
+	white-space: normal;
+	cursor: pointer;
+}
+
+.gg-note-properties-button:hover::after,
+.gg-note-properties-button:focus-visible::after {
+	position: absolute;
+	z-index: 1;
+	right: 0;
+	bottom: calc(100% + 1px);
+	border: 1px solid var(--gg-border);
+	border-radius: 4px;
+	padding: 2px 4px;
+	background: var(--gg-panel);
+	color: var(--gg-text);
+	content: attr(aria-label);
+	font-size: 9px;
+	white-space: nowrap;
+	pointer-events: none;
+}
+
+.gg-note-property-object {
+	margin: 0;
+}
+
+.gg-note-property-object-row {
+	margin-bottom: 4px;
+	padding-inline-start: 8px;
+	border-inline-start: 1px solid var(--gg-border);
 }

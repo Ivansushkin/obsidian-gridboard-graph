@@ -29,6 +29,7 @@ self.onmessage = (event: MessageEvent<LayoutWorkerRequest>) => {
 				request.collapsedFolders,
 				request.imagePreviews,
 				request.fileSortOrder,
+				request.showNoteProperties,
 			),
 		};
 	} catch {

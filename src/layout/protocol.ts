@@ -10,6 +10,7 @@ export interface LayoutWorkerRequest {
 	collapsedFolders: readonly string[];
 	imagePreviews: boolean;
 	fileSortOrder: FileSortOrder;
+	showNoteProperties: boolean;
 	data?: GraphData;
 }
 

@@ -1,6 +1,8 @@
 import { assert, withGraph } from "./browser/fixture.mjs";
 import { runControls } from "./browser/controls.mjs";
 import { runLayoutPreview } from "./browser/layout-preview.mjs";
+import { runNoteProperties } from "./browser/note-properties.mjs";
+import { runReleaseNotes } from "./browser/release-notes.mjs";
 import { runImagePreviews } from "./browser/image-previews.mjs";
 import { runScene } from "./browser/scene.mjs";
 import { runSearchFocus } from "./browser/search-focus.mjs";
@@ -48,6 +50,8 @@ async function runChecks() {
 	await runPins(suite);
 	await runViewport(suite);
 	await runImagePreviews(suite);
+	await runNoteProperties(suite);
+	await runReleaseNotes(suite);
 	document.body.dataset.testsState = failures ? "failed" : "passed";
 	document.title = `${count - failures}/${count} browser checks passed`;
 	const summary = document.createElement("p");

@@ -8,6 +8,7 @@ export interface GraphNote {
 	mtime?: number;
 	ctime?: number;
 	siblingIndex?: number;
+	hasNoteProperties?: boolean;
 }
 
 export interface GraphLink {
@@ -23,6 +24,7 @@ export interface GraphData {
 
 export interface GridNote extends GraphNote {
 	height: number;
+	showsNoteProperties?: boolean;
 	level: number;
 	blockId: string | null;
 	row: number;
@@ -74,7 +76,12 @@ export const GRID = {
 };
 export const COMPACT = { height: 24, row: 24 + 2 };
 export const FOLDER = { padding: 16, gap: 8, header: 28 };
-export const BLOCK = { gap: 32, edgePadding: 80 };
+export const BLOCK = {
+	gap: 32,
+	edgePadding: 80,
+	topPadding: GRID.top - FOLDER.header,
+	bottomPadding: FOLDER.gap,
+};
 
 /** Order exact path strings independently of the host locale. */
 export function comparePaths(a: string, b: string): number {
@@ -120,7 +127,8 @@ export function normalizeGraphData(data: GraphData): GraphData {
 }
 
 export interface BlockSpacing {
-	gap: number;
+	horizontalGap: number;
+	verticalGap: number;
 	edgePadding: number;
 }
 
@@ -129,6 +137,7 @@ export function sameGraphData(
 	a: GraphData,
 	b: GraphData,
 	order?: FileSortOrder,
+	compareNoteProperties = true,
 ): boolean {
 	if (a === b) {
 		return true;
@@ -153,6 +162,9 @@ export function sameGraphData(
 				(!compareName || note.basename === other.basename) &&
 				(!compareModified || note.mtime === other.mtime) &&
 				(!compareCreated || note.ctime === other.ctime) &&
+				(!compareNoteProperties ||
+					Boolean(note.hasNoteProperties) ===
+						Boolean(other.hasNoteProperties)) &&
 				note.siblingIndex === other.siblingIndex
 			);
 		}) &&

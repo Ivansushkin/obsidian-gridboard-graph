@@ -13,10 +13,14 @@ export interface CameraState {
 	offset: Point;
 }
 
-/** Center the whole graph, deferring fitting until both sizes are measurable. */
+export const DEFAULT_MAX_ZOOM = 2.5;
+
+/** Center bounds in the viewport, deferring until both sizes are measurable. */
 export function fitCamera(
 	graph: Size,
 	viewport: Size,
+	origin?: Point,
+	fillViewport = false,
 ): CameraState | undefined {
 	if (
 		graph.width <= 0 ||
@@ -26,17 +30,26 @@ export function fitCamera(
 	) {
 		return undefined;
 	}
-	const padding = Math.min(40, viewport.width / 4, viewport.height / 4);
+	const marginRatio = fillViewport ? 0.05 : 0.25;
+	const padding = Math.min(
+		40,
+		viewport.width * marginRatio,
+		viewport.height * marginRatio,
+	);
 	const scale = Math.min(
-		1,
+		fillViewport ? Infinity : 1,
 		(viewport.width - 2 * padding) / graph.width,
 		(viewport.height - 2 * padding) / graph.height,
 	);
 	return {
 		scale,
 		offset: {
-			x: (viewport.width - graph.width * scale) / 2,
-			y: (viewport.height - graph.height * scale) / 2,
+			x:
+				(viewport.width - graph.width * scale) / 2 -
+				(origin?.x ?? 0) * scale,
+			y:
+				(viewport.height - graph.height * scale) / 2 -
+				(origin?.y ?? 0) * scale,
 		},
 	};
 }
@@ -47,8 +60,9 @@ export function zoomCamera(
 	factor: number,
 	point: Point,
 	minimum: number,
+	maximum = Math.max(DEFAULT_MAX_ZOOM, camera.scale),
 ): CameraState {
-	const scale = Math.max(minimum, Math.min(2.5, camera.scale * factor));
+	const scale = Math.max(minimum, Math.min(maximum, camera.scale * factor));
 	const ratio = scale / camera.scale;
 	return {
 		scale,

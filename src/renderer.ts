@@ -22,9 +22,16 @@ import {
 import type { LayoutSliderKey } from "./settings/layout-sliders";
 import { GraphControls } from "./rendering/controls";
 import { GraphDom } from "./rendering/dom";
-import { GraphScene, type GraphContextMenuAction } from "./rendering/svg-scene";
+import { NotePropertiesDialog } from "./rendering/note-properties";
+import type { NoteProperties, NotePropertySummary } from "./note-properties";
+import {
+	GraphScene,
+	type GraphContextMenuAction,
+	type GraphEntityTarget,
+} from "./rendering/svg-scene";
 import { LayoutSession, samePreferences } from "./rendering/layout-session";
 import { GraphViewport } from "./rendering/viewport";
+import type { LocalizedReleaseNotes } from "./rendering/release-notes";
 
 interface GraphActions {
 	open: (id: string, newLeaf: boolean) => void;
@@ -48,6 +55,13 @@ interface GraphActions {
 	resetPalette?: (theme: PaletteTheme) => Promise<void> | void;
 	setSearchScope?: (value: SearchScope) => Promise<void> | void;
 	setFileSortOrder?: (value: FileSortOrder) => Promise<void> | void;
+	getNoteProperties?: (path: string) => NoteProperties | undefined;
+	openPropertyLink?: (
+		target: string,
+		source: string,
+		newLeaf: boolean,
+	) => void;
+	setShowNoteProperties?: (value: boolean) => Promise<void> | void;
 	setImagePreviews?: (value: boolean) => Promise<void> | void;
 	setSplitOnOpen?: (value: boolean) => Promise<void> | void;
 	setFoldersCollapsed?: (
@@ -55,6 +69,7 @@ interface GraphActions {
 		collapsed: boolean,
 	) => Promise<void> | void;
 	refreshSettings?: () => Promise<void> | void;
+	dismissReleaseNotes?: () => Promise<void> | void;
 }
 
 function validPreferences(value: LayoutPreferences): boolean {
@@ -68,6 +83,8 @@ const initialPreferences: LayoutPreferences = {
 	layoutBalance: DEFAULT_LAYOUT_BALANCE,
 	blockSpacing: DEFAULT_BLOCK_SPACING,
 };
+const emptyPropertySummaries: ReadonlyMap<string, NotePropertySummary> =
+	new Map();
 let nextId = 0;
 
 /** Coordinate the shared graph UI, its current vault snapshot and the latest layout request. */
@@ -77,6 +94,7 @@ export class GraphRenderer {
 	private readonly scene: GraphScene;
 	private readonly viewport: GraphViewport;
 	private readonly controls: GraphControls;
+	private readonly propertiesDialog: NotePropertiesDialog;
 	private readonly layout: LayoutSession;
 	private disposed = false;
 	private committed = initialPreferences;
@@ -101,10 +119,31 @@ export class GraphRenderer {
 			markerId,
 			{
 				...actions,
+				openNoteProperties: (path, pointer) => {
+					const details = actions.getNoteProperties?.(path);
+					if (details && !this.propertiesDialog.path) {
+						const restoreFocus =
+							this.scene.captureNotePropertiesFocus(path);
+						const resume = this.scene.pauseInteraction(pointer);
+						this.propertiesDialog.open(path, details, (restore) => {
+							resume(restore ? restoreFocus : undefined);
+						});
+					}
+				},
+				hideNoteProperties: (path) => {
+					if (this.propertiesDialog.path === path) {
+						this.propertiesDialog.close();
+					}
+				},
 				setFolderCollapsed: (path, collapsed) => {
 					void this.changeFolders([path], collapsed, path);
 				},
-				pinsChanged: (hasPins) => this.controls.setHasPins(hasPins),
+				pinsChanged: (hasPins) => {
+					this.controls.setHasPins(hasPins);
+					if (!hasPins) {
+						this.layout.cancelPendingPinFit();
+					}
+				},
 				searchChanged: (matches) =>
 					this.controls.setSearchMatches(matches),
 				revealFocus: (target) => this.viewport.revealFocus(target),
@@ -137,11 +176,15 @@ export class GraphRenderer {
 				imagePreviews: (enabled) => {
 					void this.changeImagePreviews(enabled);
 				},
+				showNoteProperties: (enabled) => {
+					void this.changeNoteProperties(enabled);
+				},
 				splitOnOpen: actions.setSplitOnOpen
 					? (enabled) => {
 							void this.changeSplitOnOpen(enabled);
 						}
 					: undefined,
+				dismissReleaseNotes: actions.dismissReleaseNotes,
 				fileSortOrder: (value) => {
 					void this.changeFileSortOrder(value);
 				},
@@ -173,15 +216,29 @@ export class GraphRenderer {
 					void this.commitControl(key, value);
 				},
 				zoom: (factor) => this.viewport.zoom(factor),
-				fit: () => this.viewport.fit(),
+				fit: () => this.layout.fit("graph"),
+				fitPins: () => this.layout.fit("pins"),
 				clearPins: () => this.scene.clearPins(),
 			},
 			t,
 			this.abort.signal,
 		);
+		this.propertiesDialog = new NotePropertiesDialog(
+			dom,
+			this.controls.viewport,
+			markerId,
+			t,
+			actions.openPropertyLink,
+			this.abort.signal,
+		);
 		this.viewport = new GraphViewport(
 			this.scene,
 			this.controls,
+			{
+				fitGraph: () => this.layout.fit("graph"),
+				cancelPendingCameraFit: () =>
+					this.layout.cancelPendingCameraFit(),
+			},
 			this.abort.signal,
 		);
 		this.layout = new LayoutSession(
@@ -190,6 +247,8 @@ export class GraphRenderer {
 			this.viewport,
 			this.controls,
 		);
+		this.controls.setImagePreviews(this.layout.imagePreviews);
+		this.controls.setShowNoteProperties(this.layout.showNoteProperties);
 		this.controls.palette.sync(
 			this.colorOverrides,
 			this.editable,
@@ -209,8 +268,17 @@ export class GraphRenderer {
 	localize(): void {
 		this.controls.localize();
 		this.scene.localize();
+		this.propertiesDialog.localize();
 		this.controls.updateSliders(this.layout.desired);
 		this.controls.setStatus(this.scene.layout, this.layout.status);
+	}
+
+	/** Update the release overlay without touching graph geometry or camera state. */
+	setReleaseNotes(
+		notes: LocalizedReleaseNotes | undefined,
+		canDismiss: boolean,
+	): void {
+		this.controls.setReleaseNotes(notes, canDismiss);
 	}
 
 	/** Apply the host's committed and transient choices in one transition per view. */
@@ -239,6 +307,12 @@ export class GraphRenderer {
 		this.controls.setImagePreviews(
 			options.imagePreviews ?? this.layout.imagePreviews,
 		);
+		const showNoteProperties =
+			options.showNoteProperties ?? this.layout.showNoteProperties;
+		this.controls.setShowNoteProperties(showNoteProperties);
+		if (!showNoteProperties && this.propertiesDialog.path) {
+			this.propertiesDialog.close();
+		}
 		this.controls.setFileSortOrder(
 			options.fileSortOrder ?? this.layout.fileSortOrder,
 		);
@@ -350,6 +424,7 @@ export class GraphRenderer {
 	refreshPalette(): void {
 		if (!this.disposed) {
 			this.controls.palette.refreshTheme(true);
+			this.scene.fitNotePropertyTags(true);
 		}
 	}
 
@@ -398,7 +473,11 @@ export class GraphRenderer {
 
 	/** Focus this view's search field when the host invokes its find shortcut. */
 	focusSearch(): boolean {
-		return !this.disposed && this.controls.focusSearch();
+		return (
+			!this.disposed &&
+			!this.propertiesDialog.path &&
+			this.controls.focusSearch()
+		);
 	}
 
 	setSearchScope(scope: SearchScope): void {
@@ -458,6 +537,22 @@ export class GraphRenderer {
 			return;
 		}
 		await this.applyStandaloneLayout({ imagePreviews: enabled });
+	}
+
+	/** Apply the confirmed preference in Obsidian and keep demo changes in memory. */
+	private async changeNoteProperties(enabled: boolean): Promise<void> {
+		if (!this.editable || enabled === this.layout.showNoteProperties) {
+			return;
+		}
+		if (this.actions.setShowNoteProperties) {
+			try {
+				await this.actions.setShowNoteProperties(enabled);
+			} catch {
+				// The host reports failures and retains the confirmed value.
+			}
+			return;
+		}
+		await this.applyStandaloneLayout({ showNoteProperties: enabled });
 	}
 
 	/** Synchronize the opening preference without updating the layout session. */
@@ -530,15 +625,35 @@ export class GraphRenderer {
 	}
 
 	/** Copy mutable input from preview and other standalone callers. */
-	setData(data: GraphData): Promise<void> {
+	setData(
+		data: GraphData,
+		summaries: ReadonlyMap<
+			string,
+			NotePropertySummary
+		> = emptyPropertySummaries,
+	): Promise<void> {
 		if (this.disposed) {
 			return Promise.resolve();
 		}
-		return this.setSnapshot(normalizeGraphData(data));
+		return this.setSnapshot(normalizeGraphData(data), summaries);
 	}
 
 	/** Adopt a canonical snapshot shared by the vault source across open graph views. */
-	setSnapshot(snapshot: GraphData): Promise<void> {
+	setSnapshot(
+		snapshot: GraphData,
+		summaries: ReadonlyMap<
+			string,
+			NotePropertySummary
+		> = emptyPropertySummaries,
+	): Promise<void> {
+		if (this.disposed) {
+			return Promise.resolve();
+		}
+		this.scene.setNotePropertySummaries(summaries);
+		const path = this.propertiesDialog.path;
+		if (path && !summaries.has(path)) {
+			this.propertiesDialog.close();
+		}
 		return this.layout.setSnapshot(snapshot);
 	}
 
@@ -548,8 +663,16 @@ export class GraphRenderer {
 		}
 	}
 
+	/** Capture the view's camera at the start of a creation. */
+	captureCreationReveal(
+		refresh?: () => void,
+	): (target: GraphEntityTarget) => void {
+		return this.layout.captureCreationReveal(refresh);
+	}
+
 	resize(): void {
 		this.controls.palette.refreshTheme();
+		this.scene.fitNotePropertyTags();
 		this.viewport.resize();
 		this.viewport.revealActiveFocus();
 	}
@@ -562,6 +685,7 @@ export class GraphRenderer {
 		this.actions.cancelLayoutPreview?.();
 		this.layout.dispose();
 		this.controls.palette.dispose();
+		this.propertiesDialog.close(false);
 		this.abort.abort();
 		this.root.remove();
 	}

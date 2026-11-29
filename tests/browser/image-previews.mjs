@@ -46,11 +46,6 @@ export async function runImagePreviews({ checkGraph }) {
 					imagePreviews: enabled,
 				});
 			const edge = host.querySelector(".gg-edge");
-			const plainRoute = edge.getAttribute("d");
-			assert(
-				resolved.length === 0,
-				"default mode resolved image resources",
-			);
 			const settings = host.querySelector(".gg-settings-toggle");
 			settings.click();
 			const toggle = host.querySelector(
@@ -62,16 +57,24 @@ export async function runImagePreviews({ checkGraph }) {
 				"missing localized image preview switch",
 			);
 			assert(
-				toggle.getAttribute("aria-checked") === "false",
-				"previews start enabled",
+				toggle.getAttribute("aria-checked") === "true" &&
+					resolved.includes("large.png") &&
+					preview("large.png"),
+				"previews did not start enabled",
 			);
 			graph.setSettingsState(true, true);
 			toggle.click();
 			assert(
-				toggle.getAttribute("aria-checked") === "false",
+				toggle.getAttribute("aria-checked") === "true",
 				"busy switch accepted a change",
 			);
 			graph.setSettingsState(true, false);
+			await select(false);
+			assert(
+				!preview("large.png"),
+				"a saved off preference left a preview",
+			);
+			const plainRoute = edge.getAttribute("d");
 			const link = card("large.png").querySelector(".gg-note-link");
 			link.focus();
 			await select(true);

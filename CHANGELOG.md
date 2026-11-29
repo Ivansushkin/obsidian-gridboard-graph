@@ -1,5 +1,93 @@
 # Changelog
 
+## 1.2.0
+
+### Added
+
+- **Note properties on the graph.** Expanded Markdown cards at the vault root
+  and in expanded folders show status, type, and tags below the note title.
+  The `+N` counter at the end of the tag row shows how many tags are hidden.
+  Properties are on by default. To hide the summary and info button, select
+  the sliders button at the top right of the graph and turn off
+  **Display → Show note properties**. The same switch is under
+  **Obsidian Settings → Grid Board → Display**. It follows
+  **Share settings between vaults** at the top of the plugin settings.
+- **Read-only properties dialog.** Select the info button at the bottom right
+  of an expanded Markdown card with properties to see all fields, including
+  lists and nested values. Close the dialog with the × in its top-right
+  corner or with Escape. Dates and yes/no values follow the interface language.
+  Follow internal links to files, headings, and blocks. Relative links resolve
+  from the source note. To control opening beside the graph, use
+  **Behavior → Split screen when opening notes and files** in graph settings
+  or **Obsidian Settings → Grid Board → Behavior**. Grid Board reuses an
+  existing right-hand tab for the same file. Ctrl/Cmd-click uses Obsidian's
+  usual behavior.
+- **Folder pins.** Hover over a folder frame or one of its cards to reveal
+  the pin in the folder's top-left corner. Click it to pin or unpin the folder.
+  With the keyboard, press Tab from the folder heading and Space to toggle
+  the pin. Pinning highlights the frame of the folder and every subfolder,
+  including empty folders. Pin multiple branches independently. Pinned
+  branches stay highlighted during search, with matching folders still
+  marked separately. The crossed-out pin button
+  **Clear all pins** in the top-left quick actions clears folder and file
+  pins in the current graph.
+- **Fit pins to window.** Pin a file or folder to reveal the frame icon with
+  a dot in the right-hand zoom controls, directly below **Fit graph to window**.
+  Select it to frame all pinned cards and entire pinned folders in the space
+  around the controls. A small pinned folder can be enlarged to fill that space.
+  The button disappears when you remove the last pin.
+- **Folder and vault root menus.** Right-click a folder to use Obsidian's
+  folder commands. Right-click empty canvas space to open the vault root menu.
+  Use Shift+F10 to open the menu for the focused card, folder, or canvas.
+- **Quick creation.** **New note** and **New folder** immediately create an item
+  using the first available name in the Untitled, Untitled 1, Untitled 2 sequence.
+- **Reveal new items.** When the graph stays visible, creating a note, folder,
+  canvas, base, or folder copy from its menu fits the new item in view.
+  The highlight holds for one second and then fades. The camera stays in place.
+- **What's new in the graph.** Open the graph to see the release summary
+  on the right, beside the zoom controls. **Full changelog** is below the
+  list. The × in the top-right corner of the panel dismisses it for this
+  version in the active settings scope. The summary appears in Russian for
+  the Russian interface and in English for other languages.
+
+### Changed
+
+- Image previews are on by default for new settings. They appear in expanded
+  folders and at the vault root. To hide them, turn off
+  **Display → Show image previews** in graph settings or go to
+  **Obsidian Settings → Grid Board → Display**. Upgrades keep the saved choice.
+- The **Block spacing** slider under **Layout** sets the minimum visible gap
+  between top-level folder frames on both axes. Find it in graph settings or
+  under **Obsidian Settings → Grid Board → Layout**.
+- Vertical gaps stay even when Markdown cards with properties, standard
+  cards, and image previews share a column. Folder headings sit slightly
+  lower beside their new corner pins.
+- Scroll the zoom controls on the right in short panes to reach all the buttons.
+  The release panel scrolls its summary and keeps the changelog link reachable
+  when graph settings are open.
+
+### Fixed
+
+- Keep the graph's hover and link highlights visible while the properties
+  dialog is open. On close, restore focus to the info button, card, or graph
+  and resume keyboard navigation through search results if the note still matches.
+  Preserve the focused link and scroll position when settings or the interface
+  language change while the dialog is open.
+- Apply **Fit pins to window** after the latest layout calculation. Use the
+  last visible layout if the calculation fails. A later pan, zoom, whole-graph
+  fit, or removal of the last pin cancels a pending pin fit. Confirming a preview
+  that's already on screen avoids fitting the whole graph a second time.
+- Restore the fitted zoom after zooming out from a folder enlarged past 250%.
+  Clearing a search restores that zoom range along with the previous camera.
+  Keyboard navigation keeps focused controls visible around the release panel,
+  and focus returns to **Fit graph to window** when the last pin is removed
+  while **Fit pins to window** has focus.
+- Refresh card summaries when note properties change. Reuse the current
+  layout when the card sizes and sort order stay the same. Fit tags to the
+  card in CSS pixels so zooming keeps the same tags visible. Measure changed
+  rows in batches and limit the work for long tag lists and deeply nested YAML
+  aliases.
+
 ## 1.1.0
 
 - Open notes and supported attachments in tabs to the right of the graph by

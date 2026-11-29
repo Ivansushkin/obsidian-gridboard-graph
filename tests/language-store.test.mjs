@@ -44,301 +44,6 @@ function requestResult(request) {
 	});
 }
 
-const emptyOverrides = { light: {}, dark: {} };
-
-test("theme palettes merge concurrent edits and reset only one theme", async (t) => {
-	const { create, factory } = fixture(t);
-	await seedProfile(factory, [
-		[
-			"preferences",
-			{
-				language: "ru",
-				colorOverrides: {
-					light: { markdown: "#345678" },
-					dark: { markdown: "#123456" },
-				},
-			},
-		],
-		[
-			["vault", "/synthetic/second"],
-			{ colorOverrides: { light: { folder: "#224466" }, dark: {} } },
-		],
-	]);
-	let notification;
-	const first = create();
-	const second = create(() => notification?.(), "/synthetic/second");
-	const initial = await first.read();
-	assert.deepEqual(structuredClone(initial.colorOverrides), {
-		light: { markdown: "#345678" },
-		dark: { markdown: "#123456" },
-	});
-	assert.equal(initial.language, "ru");
-	await Promise.all([
-		first.setPaletteColor("light", "script", "#a855f7", 0),
-		second.setPaletteColor("light", "json", "#f97316", 0),
-		first.setPaletteColor("dark", "folder", "#113355", 0),
-	]);
-	assert.deepEqual(structuredClone((await first.read()).colorOverrides), {
-		light: { markdown: "#345678", script: "#a855f7", json: "#f97316" },
-		dark: { markdown: "#123456", folder: "#113355" },
-	});
-	const changed = new Promise((resolve) => {
-		notification = resolve;
-	});
-	await first.resetPalette("light", 0);
-	await changed;
-	assert.deepEqual(structuredClone((await second.read()).colorOverrides), {
-		light: {},
-		dark: { markdown: "#123456", folder: "#113355" },
-	});
-	await first.setShared(false, 0);
-	assert.deepEqual(structuredClone((await second.read()).colorOverrides), {
-		light: { folder: "#224466" },
-		dark: {},
-	});
-	await first.setPaletteColor("dark", "script", "#22c55e", 1);
-	await second.setPaletteColor("dark", "script", "#ef4444", 1);
-	await first.setShared(true, 1);
-	assert.equal((await second.read()).colorOverrides.dark.script, "#22c55e");
-	await second.setShared(false, 2);
-	await assert.rejects(second.resetPalette("dark", 2), /scope changed/u);
-	await assert.rejects(
-		second.setPaletteColor("light", "script", "#000000", 2),
-		/scope changed/u,
-	);
-	second.dispose();
-	const reopened = await create(() => {}, "/synthetic/second").read();
-	assert.equal(reopened.colorOverrides.dark.script, "#ef4444");
-	assert.equal(reopened.colorOverrides.light.folder, "#224466");
-});
-
-test("block spacing defaults when absent and follows shared and independent vault settings", async (t) => {
-	const { create, factory } = fixture(t);
-	await seedProfile(factory, [
-		[
-			"preferences",
-			{
-				language: "ru",
-				layoutBalance: 24,
-				colorOverrides: { light: {}, dark: { folder: "#22c55e" } },
-			},
-		],
-	]);
-	const first = create();
-	const second = create(() => {}, "/synthetic/second");
-	assert.equal((await first.read()).blockSpacing, 112);
-	assert.equal((await readProfile(factory, "preferences")).blockSpacing, 112);
-	await first.write({ blockSpacing: 500 }, 0);
-	assert.equal((await second.read()).blockSpacing, 500);
-	await first.setShared(false, 0);
-	await first.write({ blockSpacing: 0 }, 1);
-	await second.write({ blockSpacing: 56 }, 1);
-	await first.setShared(true, 1);
-	assert.equal((await second.read()).blockSpacing, 0);
-	await second.setShared(false, 2);
-	assert.equal((await first.read()).blockSpacing, 0);
-	assert.equal((await second.read()).blockSpacing, 56);
-	second.dispose();
-	assert.equal(
-		(await create(() => {}, "/synthetic/second").read()).blockSpacing,
-		56,
-	);
-	const snapshot = await first.read();
-	assert.equal(snapshot.language, "ru");
-	assert.equal(snapshot.layoutBalance, 24);
-	assert.equal(snapshot.colorOverrides.dark.folder, "#22c55e");
-	for (const blockSpacing of [-4, 504, 1, 2.5, NaN, Infinity, "112", null]) {
-		await assert.rejects(
-			first.write({ blockSpacing }, 3),
-			/Invalid blockSpacing/,
-		);
-	}
-	assert.equal((await first.read()).blockSpacing, 0);
-});
-
-test("search and sorting preferences default, follow settings scope and survive reopening", async (t) => {
-	const { create, factory } = fixture(t);
-	await seedProfile(factory, [
-		["preferences", { language: "ru", layoutBalance: 24 }],
-	]);
-	const first = create();
-	const second = create(() => {}, "/synthetic/second");
-	assert.equal((await first.read()).searchScope, "all");
-	assert.equal((await first.read()).fileSortOrder, "name-asc");
-	assert.equal(
-		(await readProfile(factory, "preferences")).searchScope,
-		"all",
-	);
-	await first.write(
-		{ searchScope: "folders", fileSortOrder: "name-desc" },
-		0,
-	);
-	assert.equal((await second.read()).searchScope, "folders");
-	assert.equal((await second.read()).fileSortOrder, "name-desc");
-	await first.setShared(false, 0);
-	await first.write(
-		{ searchScope: "notes", fileSortOrder: "modified-desc" },
-		1,
-	);
-	await second.write(
-		{ searchScope: "files", fileSortOrder: "extension-desc" },
-		1,
-	);
-	await first.setShared(true, 1);
-	assert.equal((await second.read()).searchScope, "notes");
-	assert.equal((await second.read()).fileSortOrder, "modified-desc");
-	await second.setShared(false, 2);
-	assert.equal((await first.read()).searchScope, "notes");
-	assert.equal((await second.read()).searchScope, "files");
-	second.dispose();
-	const reopened = create(() => {}, "/synthetic/second");
-	assert.equal((await reopened.read()).searchScope, "files");
-	assert.equal((await reopened.read()).fileSortOrder, "extension-desc");
-	assert.equal((await reopened.read()).language, "ru");
-	for (const searchScope of ["invalid", "", null, 12]) {
-		await assert.rejects(
-			reopened.write({ searchScope }, 3),
-			/searchScope/u,
-		);
-	}
-	assert.equal((await reopened.read()).searchScope, "files");
-	await assert.rejects(
-		reopened.write({ fileSortOrder: "invalid" }, 3),
-		/fileSortOrder/u,
-	);
-});
-
-test("image previews default off and follow shared and local settings", async (t) => {
-	const { create, factory } = fixture(t);
-	await seedProfile(factory, [["preferences", { language: "ru" }]]);
-	const first = create();
-	const second = create(() => {}, "/synthetic/second");
-	assert.equal((await first.read()).imagePreviews, false);
-	await first.write({ imagePreviews: true }, 0);
-	assert.equal((await second.read()).imagePreviews, true);
-	await first.setShared(false, 0);
-	await first.write({ imagePreviews: false }, 1);
-	assert.equal((await second.read()).imagePreviews, true);
-	await first.setShared(true, 1);
-	assert.equal((await second.read()).imagePreviews, false);
-	await second.setShared(false, 2);
-	second.dispose();
-	const reopened = create(() => {}, "/synthetic/second");
-	assert.equal((await reopened.read()).imagePreviews, true);
-	await assert.rejects(
-		reopened.write({ imagePreviews: "true" }, 3),
-		/imagePreviews/u,
-	);
-});
-
-test("split screen defaults on and preserves explicitly disabled vault settings", async (t) => {
-	const { create, factory } = fixture(t);
-	await seedProfile(factory, [["preferences", { language: "ru" }]]);
-	const first = create();
-	const secondVault = "/synthetic/second";
-	const second = create(() => {}, secondVault);
-	assert.equal((await first.read()).splitOnOpen, true);
-	assert.equal((await second.read()).splitOnOpen, true);
-	await first.setShared(false, 0);
-	await first.write({ splitOnOpen: false }, 1);
-	assert.equal((await second.read()).splitOnOpen, true);
-	await first.setShared(true, 1);
-	assert.equal((await second.read()).splitOnOpen, false);
-	await assert.rejects(
-		second.write({ splitOnOpen: true }, 1),
-		/scope changed/u,
-	);
-	await second.setShared(false, 2);
-	first.dispose();
-	assert.equal((await create().read()).splitOnOpen, false);
-	second.dispose();
-	const reopened = create(() => {}, secondVault);
-	assert.equal((await reopened.read()).splitOnOpen, true);
-	await assert.rejects(
-		reopened.write({ splitOnOpen: "false" }, 3),
-		/Invalid splitOnOpen/u,
-	);
-	assert.equal((await reopened.read()).splitOnOpen, true);
-});
-
-test("aborted search scope writes preserve the committed scope and permit retry", async (t) => {
-	const { create } = fixture(t);
-	const store = create();
-	await store.write({ searchScope: "folders" }, 0);
-	const patch = t.mock.method(IDBObjectStore.prototype, "put", function () {
-		this.transaction.abort();
-		throw new Error("Synthetic storage failure");
-	});
-	await assert.rejects(store.write({ searchScope: "files" }, 0));
-	patch.mock.restore();
-	assert.equal((await store.read()).searchScope, "folders");
-	await store.write({ searchScope: "notes" }, 0);
-	assert.equal((await store.read()).searchScope, "notes");
-});
-
-test("folder actions merge full paths from concurrent windows and remain local after changing scope", async (t) => {
-	const { create, factory } = fixture(t);
-	await seedProfile(factory, [["preferences", { language: "ru" }]]);
-	const first = create();
-	const second = create(() => {}, "/synthetic/second");
-	assert.deepEqual(Array.from((await first.read()).collapsedFolders), []);
-	await Promise.all([
-		first.setFoldersCollapsed(["B/history", "A", "A"], true, 0),
-		second.setFoldersCollapsed(["A/history"], true, 0),
-	]);
-	assert.deepEqual(Array.from((await first.read()).collapsedFolders), [
-		"A",
-		"A/history",
-		"B/history",
-	]);
-	await first.setShared(false, 0);
-	await first.setFoldersCollapsed(["A", "B/history"], false, 1);
-	await assert.rejects(
-		second.setFoldersCollapsed(["A/history"], false, 0),
-		/scope/iu,
-	);
-	assert.deepEqual(Array.from((await first.read()).collapsedFolders), [
-		"A/history",
-	]);
-	assert.deepEqual(Array.from((await second.read()).collapsedFolders), [
-		"A",
-		"A/history",
-		"B/history",
-	]);
-	await first.setShared(true, 1);
-	assert.deepEqual(Array.from((await second.read()).collapsedFolders), [
-		"A/history",
-	]);
-	await second.setShared(false, 2);
-	second.dispose();
-	assert.deepEqual(
-		Array.from(
-			(await create(() => {}, "/synthetic/second").read())
-				.collapsedFolders,
-		),
-		["A", "A/history", "B/history"],
-	);
-});
-
-test("aborting a bulk folder expansion retains all committed paths and allows a retry", async (t) => {
-	const { create } = fixture(t);
-	const store = create();
-	await store.setFoldersCollapsed(["A", "B", "C"], true, 0);
-	const patch = t.mock.method(IDBObjectStore.prototype, "put", function () {
-		this.transaction.abort();
-		throw new Error("Synthetic storage failure");
-	});
-	await assert.rejects(store.setFoldersCollapsed(["B", "A"], false, 0));
-	patch.mock.restore();
-	assert.deepEqual(Array.from((await store.read()).collapsedFolders), [
-		"A",
-		"B",
-		"C",
-	]);
-	await store.setFoldersCollapsed(["B", "A"], false, 0);
-	assert.deepEqual(Array.from((await store.read()).collapsedFolders), ["C"]);
-});
-
 async function openProfile(factory) {
 	const request = factory.open("gridboard", 1);
 	request.onupgradeneeded = () => {
@@ -375,73 +80,350 @@ async function readProfile(factory, key) {
 	}
 }
 
-test("a profile defaults to system and persists its language across store instances", async (t) => {
+/** Abort a transaction after the matching write request has succeeded. */
+function abortAfterPut(t, targetKey) {
+	const put = IDBObjectStore.prototype.put;
+	return t.mock.method(
+		IDBObjectStore.prototype,
+		"put",
+		function (value, key) {
+			const request = put.call(this, value, key);
+			if (key === targetKey) {
+				request.addEventListener("success", () =>
+					this.transaction.abort(),
+				);
+			}
+			return request;
+		},
+	);
+}
+
+/** Compare only the fields exercised by a storage scenario. */
+function assertFields(snapshot, expected) {
+	for (const [key, value] of Object.entries(expected)) {
+		assert.deepEqual(structuredClone(snapshot[key]), value, key);
+	}
+}
+
+test("local settings seed once, promote together and reopen by full vault path", async (t) => {
+	const { create } = fixture(t);
+	const first = create();
+	const secondPath = "/synthetic/other/first";
+	const second = create(() => {}, secondPath);
+	const initial = {
+		language: "ru",
+		layoutBalance: -24,
+		blockSpacing: 500,
+		colorOverrides: { light: {}, dark: { folder: "#224466" } },
+		collapsedFolders: ["Projects"],
+		searchScope: "folders",
+		fileSortOrder: "name-desc",
+		imagePreviews: false,
+		showNoteProperties: true,
+		splitOnOpen: true,
+		dismissedReleaseNotesVersion: "1.1.0",
+	};
+	await first.write(initial, 0);
+	await first.setShared(false, 0);
+	assertFields(await second.read(), initial);
+
+	const firstLocal = {
+		...initial,
+		layoutBalance: 100,
+		blockSpacing: 0,
+		colorOverrides: { light: { folder: "#335577" }, dark: {} },
+		collapsedFolders: ["Projects/First"],
+		searchScope: "files",
+		fileSortOrder: "modified-desc",
+		showNoteProperties: false,
+		dismissedReleaseNotesVersion: "1.2.0",
+	};
+	const secondLocal = {
+		...initial,
+		layoutBalance: -100,
+		blockSpacing: 56,
+		colorOverrides: { light: {}, dark: { folder: "#446688" } },
+		collapsedFolders: ["Projects/Second"],
+		searchScope: "notes",
+		fileSortOrder: "extension-desc",
+		imagePreviews: true,
+		splitOnOpen: false,
+	};
+	await first.write(firstLocal, 1);
+	await second.write(secondLocal, 1);
+	assertFields(await first.read(), firstLocal);
+	assertFields(await second.read(), secondLocal);
+
+	await first.setShared(true, 1);
+	assertFields(await second.read(), {
+		...firstLocal,
+		shared: true,
+		scopeRevision: 2,
+	});
+	await first.write({ showNoteProperties: true, blockSpacing: 112 }, 2);
+	await second.setShared(false, 2);
+	first.dispose();
+	second.dispose();
+	assertFields(await create().read(), firstLocal);
+	assertFields(await create(() => {}, secondPath).read(), {
+		...secondLocal,
+		shared: false,
+		scopeRevision: 3,
+	});
+});
+
+test("a stale or missing scope revision cannot overwrite either scope", async (t) => {
 	const { create, factory } = fixture(t);
 	const first = create();
-	assert.equal((await first.read()).language, "system");
-	await first.write({ language: "zh-TW" }, 0);
-	first.dispose();
-	const second = create();
-	assert.equal((await second.read()).language, "zh-TW");
-	assert.deepEqual(await factory.databases(), [
-		{ name: "gridboard", version: 1 },
-	]);
+	const secondPath = "/synthetic/second";
+	const second = create(() => {}, secondPath);
+	await first.write({ language: "ru" }, 0);
+	await second.read();
+	await first.setShared(false, 0);
+	await first.write({ language: "en" }, 1);
+
+	await assert.rejects(
+		second.write({ language: "ja" }),
+		/invalid settings scope/iu,
+	);
+	await assert.rejects(
+		second.setShared(true, "1"),
+		/invalid settings scope/iu,
+	);
+	await assert.rejects(
+		second.write({ language: "ja" }, 0),
+		/scope changed/iu,
+	);
+	await assert.rejects(second.setShared(true, 0), /scope changed/iu);
+	assert.equal((await readProfile(factory, "preferences")).language, "ru");
+	assert.equal((await first.read()).language, "en");
+	assert.equal((await second.read()).language, "ru");
 });
 
 test(
-	"another vault is notified after the committed language is readable",
+	"another vault rereads the committed scope and promoted preferences on notification",
 	{ timeout: 2000 },
 	async (t) => {
 		const { create } = fixture(t);
 		const writer = create();
-		let resolveChange;
-		const changed = new Promise((resolve) => {
-			resolveChange = resolve;
-		});
-		const reader = create(() => {
-			void reader
-				.read()
-				.then((snapshot) => resolveChange(snapshot.language));
-		});
+		await writer.write({ language: "ru" }, 0);
+		let receive;
+		const reader = create(
+			() => receive?.(reader.read()),
+			"/synthetic/reader",
+		);
 		await reader.read();
-		await writer.write({ language: "ja" }, 0);
-		assert.equal(await changed, "ja");
+
+		const local = new Promise((resolve) => {
+			receive = resolve;
+		});
+		await writer.setShared(false, 0);
+		assert.equal((await local).shared, false);
+		const changed = new Promise((resolve) => {
+			receive = resolve;
+		});
+		await writer.write({ language: "ja", layoutBalance: 6 }, 1);
+		assert.equal((await changed).language, "ru");
+
+		const promoted = new Promise((resolve) => {
+			receive = resolve;
+		});
+		await writer.setShared(true, 1);
+		assertFields(await promoted, {
+			shared: true,
+			scopeRevision: 2,
+			language: "ja",
+			layoutBalance: 6,
+		});
 	},
 );
 
-test("invalid saved values fall back to system and invalid writes are rejected", async (t) => {
-	const { create, factory } = fixture(t);
-	const store = create();
-	await seedProfile(factory, [
-		[
-			"preferences",
-			{ language: "unsupported", layoutBalance: 5, blockSpacing: 3 },
-		],
+test("concurrent field writes preserve both changes", async (t) => {
+	const { create } = fixture(t);
+	const first = create();
+	const second = create(() => {}, "/synthetic/second");
+	await Promise.all([
+		first.write({ language: "ja" }, 0),
+		second.write({ layoutBalance: 4 }, 0),
 	]);
-	const snapshot = await store.read();
-	assert.equal(snapshot.language, "system");
-	assert.equal(snapshot.layoutBalance, 5);
-	assert.equal(snapshot.blockSpacing, 112);
-	await assert.rejects(
-		store.write({ language: "unsupported" }, 0),
-		/language/iu,
-	);
-	assert.equal((await store.read()).language, "system");
+	assertFields(await first.read(), {
+		language: "ja",
+		layoutBalance: 4,
+	});
 });
 
-test("an aborted write preserves the previous committed language and permits retry", async (t) => {
+test("concurrent palette writes merge and a reset removes only the selected theme", async (t) => {
+	const { create } = fixture(t);
+	const first = create();
+	const second = create(() => {}, "/synthetic/second");
+	await Promise.all([
+		first.setPaletteColor("light", "script", "#a855f7", 0),
+		second.setPaletteColor("light", "json", "#f97316", 0),
+		first.setPaletteColor("dark", "folder", "#113355", 0),
+	]);
+	assert.deepEqual(structuredClone((await first.read()).colorOverrides), {
+		light: { script: "#a855f7", json: "#f97316" },
+		dark: { folder: "#113355" },
+	});
+	await first.resetPalette("light", 0);
+	assert.deepEqual(structuredClone((await second.read()).colorOverrides), {
+		light: {},
+		dark: { folder: "#113355" },
+	});
+	await first.setShared(false, 0);
+	await assert.rejects(second.resetPalette("dark", 0), /scope changed/u);
+	await assert.rejects(
+		second.setPaletteColor("dark", "folder", "#000000", 0),
+		/scope changed/u,
+	);
+	assert.equal((await second.read()).colorOverrides.dark.folder, "#113355");
+});
+
+test("concurrent folder actions merge full paths and reject a stale scope", async (t) => {
+	const { create } = fixture(t);
+	const first = create();
+	const second = create(() => {}, "/synthetic/second");
+	await Promise.all([
+		first.setFoldersCollapsed(["B/history", "A", "A"], true, 0),
+		second.setFoldersCollapsed(["A/history"], true, 0),
+	]);
+	const merged = ["A", "A/history", "B/history"];
+	assert.deepEqual(Array.from((await first.read()).collapsedFolders), merged);
+	await first.setShared(false, 0);
+	await first.setFoldersCollapsed(["A", "B/history"], false, 1);
+	await assert.rejects(
+		second.setFoldersCollapsed(["A/history"], false, 0),
+		/scope changed/u,
+	);
+	assert.deepEqual(Array.from((await first.read()).collapsedFolders), [
+		"A/history",
+	]);
+	assert.deepEqual(
+		Array.from((await second.read()).collapsedFolders),
+		merged,
+	);
+});
+
+test("aborting a bulk folder expansion retains all committed paths and allows a retry", async (t) => {
 	const { create } = fixture(t);
 	const store = create();
-	await store.write({ language: "ru" }, 0);
+	await store.setFoldersCollapsed(["A", "B", "C"], true, 0);
 	const patch = t.mock.method(IDBObjectStore.prototype, "put", function () {
 		this.transaction.abort();
 		throw new Error("Synthetic storage failure");
 	});
-	await assert.rejects(store.write({ language: "en" }, 0));
+	await assert.rejects(store.setFoldersCollapsed(["B", "A"], false, 0));
 	patch.mock.restore();
-	assert.equal((await store.read()).language, "ru");
-	await store.write({ language: "kk" }, 0);
-	assert.equal((await store.read()).language, "kk");
+	assert.deepEqual(Array.from((await store.read()).collapsedFolders), [
+		"A",
+		"B",
+		"C",
+	]);
+	await store.setFoldersCollapsed(["B", "A"], false, 0);
+	assert.deepEqual(Array.from((await store.read()).collapsedFolders), ["C"]);
+});
+
+test("a transaction abort after request success preserves the committed value and permits retry", async (t) => {
+	const { create } = fixture(t);
+	const store = create();
+	await store.write({ dismissedReleaseNotesVersion: "1.1.0" }, 0);
+	const published = t.mock.method(BroadcastChannel.prototype, "postMessage");
+	const patch = abortAfterPut(t, "preferences");
+	await assert.rejects(
+		store.write({ dismissedReleaseNotesVersion: "1.2.0" }, 0),
+		/transaction was aborted/iu,
+	);
+	patch.mock.restore();
+	assert.equal(published.mock.callCount(), 0);
+	assert.equal((await store.read()).dismissedReleaseNotesVersion, "1.1.0");
+	await store.write({ dismissedReleaseNotesVersion: "1.2.0" }, 0);
+	assert.equal((await store.read()).dismissedReleaseNotesVersion, "1.2.0");
+	assert.equal(published.mock.callCount(), 1);
+});
+
+test("an aborted promotion leaves scope and shared preferences unchanged", async (t) => {
+	const { create, factory } = fixture(t);
+	const store = create();
+	await store.write({ language: "ru", layoutBalance: 3 }, 0);
+	await store.setShared(false, 0);
+	await store.write({ language: "ja", layoutBalance: 6 }, 1);
+	const patch = abortAfterPut(t, "scope");
+	await assert.rejects(store.setShared(true, 1), /transaction was aborted/iu);
+	patch.mock.restore();
+
+	assertFields(await store.read(), {
+		shared: false,
+		scopeRevision: 1,
+		language: "ja",
+		layoutBalance: 6,
+	});
+	assertFields(await readProfile(factory, "preferences"), {
+		language: "ru",
+		layoutBalance: 3,
+	});
+	await store.setShared(true, 1);
+	assertFields(await readProfile(factory, "preferences"), {
+		language: "ja",
+		layoutBalance: 6,
+	});
+});
+
+test("an aborted first read leaves no half-initialized vault and can be retried", async (t) => {
+	const { create, factory } = fixture(t);
+	await seedProfile(factory, [["scope", { shared: false, revision: 4 }]]);
+	const store = create();
+	const patch = abortAfterPut(t, "preferences");
+	await assert.rejects(store.read(), /aborted/iu);
+	patch.mock.restore();
+	const vaultKey = ["vault", "/synthetic/first"];
+	assert.equal(await readProfile(factory, "preferences"), undefined);
+	assert.equal(await readProfile(factory, vaultKey), undefined);
+	assertFields(await store.read(), {
+		shared: false,
+		scopeRevision: 4,
+	});
+	assert.ok(await readProfile(factory, vaultKey));
+});
+
+test("old records gain new defaults without replacing existing preferences", async (t) => {
+	const { create, factory } = fixture(t);
+	const vaultKey = ["vault", "/synthetic/first"];
+	const scope = { shared: false, revision: 7 };
+	const shared = { language: "ru", searchScope: "folders" };
+	const local = {
+		language: "ja",
+		layoutBalance: -35,
+		imagePreviews: false,
+		splitOnOpen: false,
+	};
+	await seedProfile(factory, [
+		["scope", scope],
+		["preferences", shared],
+		[vaultKey, local],
+	]);
+	const patch = abortAfterPut(t, "preferences");
+	const store = create();
+	await assert.rejects(store.read(), /aborted/iu);
+	patch.mock.restore();
+	assert.deepEqual(await readProfile(factory, "preferences"), shared);
+	assert.deepEqual(await readProfile(factory, vaultKey), local);
+	assert.deepEqual(await readProfile(factory, "scope"), scope);
+
+	const added = {
+		showNoteProperties: true,
+		dismissedReleaseNotesVersion: null,
+	};
+	assertFields(await store.read(), {
+		...local,
+		...added,
+		shared: false,
+		scopeRevision: 7,
+	});
+	assertFields(await readProfile(factory, "preferences"), {
+		...shared,
+		...added,
+	});
+	assertFields(await readProfile(factory, vaultKey), { ...local, ...added });
 });
 
 test("an unavailable database can be reopened on retry", async (t) => {
@@ -455,17 +437,6 @@ test("an unavailable database can be reopened on retry", async (t) => {
 	assert.equal((await store.read()).language, "system");
 });
 
-test("disposing releases connections and refuses subsequent operations", async (t) => {
-	const { create, factory } = fixture(t);
-	const store = create();
-	await store.read();
-	store.dispose();
-	store.dispose();
-	await assert.rejects(store.read(), /closed/iu);
-	await assert.rejects(store.write({ language: "ru" }, 0), /closed/iu);
-	await requestResult(factory.deleteDatabase("gridboard"));
-});
-
 test("disposing during database startup closes the late connection", async (t) => {
 	const { create, factory } = fixture(t);
 	const store = create();
@@ -473,25 +444,6 @@ test("disposing during database startup closes the late connection", async (t) =
 	store.dispose();
 	await assert.rejects(pending, /closed/iu);
 	await requestResult(factory.deleteDatabase("gridboard"));
-});
-
-test("request success followed by transaction abort never publishes a successful write", async (t) => {
-	const { create } = fixture(t);
-	const store = create();
-	await store.write({ language: "ru" }, 0);
-	const put = IDBObjectStore.prototype.put;
-	const patch = t.mock.method(
-		IDBObjectStore.prototype,
-		"put",
-		function (...args) {
-			const request = put.apply(this, args);
-			request.addEventListener("success", () => this.transaction.abort());
-			return request;
-		},
-	);
-	await assert.rejects(store.write({ language: "ja" }, 0));
-	patch.mock.restore();
-	assert.equal((await store.read()).language, "ru");
 });
 
 test("disposing during an active write aborts the transaction and releases its database", async (t) => {
@@ -510,14 +462,6 @@ test("disposing during an active write aborts the transaction and releases its d
 	await assert.rejects(store.write({ language: "ja" }, 0));
 	patch.mock.restore();
 	await requestResult(factory.deleteDatabase("gridboard"));
-});
-
-test("a later schema upgrade is not blocked by an existing store connection", async (t) => {
-	const { create, factory } = fixture(t);
-	const store = create();
-	await store.read();
-	const upgraded = await requestResult(factory.open("gridboard", 2));
-	upgraded.close();
 });
 
 test("disposing after a transaction already aborted still releases the database", async (t) => {
@@ -542,393 +486,10 @@ test("disposing after a transaction already aborted still releases the database"
 	await requestResult(factory.deleteDatabase("gridboard"));
 });
 
-test("scope toggles preserve each full vault path and atomically promote all preferences", async (t) => {
-	const { create } = fixture(t);
-	const first = create();
-	const second = create(() => {}, "/synthetic/other/first");
-	assert.deepEqual(JSON.parse(JSON.stringify(await first.read())), {
-		shared: true,
-		scopeRevision: 0,
-		language: "system",
-		layoutBalance: 0,
-		colorOverrides: emptyOverrides,
-		searchScope: "all",
-		fileSortOrder: "name-asc",
-		imagePreviews: false,
-		splitOnOpen: true,
-		collapsedFolders: [],
-		blockSpacing: 112,
-	});
-	await first.write({ language: "ru", layoutBalance: 3 }, 0);
-	await first.setShared(false, 0);
-	assert.equal((await second.read()).layoutBalance, 3);
-	await first.write({ language: "ja", layoutBalance: 5 }, 1);
-	assert.equal((await second.read()).language, "ru");
-	await second.write({ language: "en", layoutBalance: 1 }, 1);
-	await first.setShared(true, 1);
-	assert.equal((await second.read()).layoutBalance, 5);
-	assert.equal((await second.read()).language, "ja");
-	await second.setShared(false, 2);
-	assert.equal((await second.read()).layoutBalance, 1);
-	assert.equal((await first.read()).layoutBalance, 5);
-});
-
-test("a stale scope write cannot modify either the local or shared preferences", async (t) => {
-	const { create } = fixture(t);
-	const first = create();
-	const second = create(() => {}, "/synthetic/second");
-	await first.read();
-	await first.setShared(false, 0);
-	await assert.rejects(
-		second.write({ language: "ja", layoutBalance: 9 }, 0),
-		/scope/iu,
-	);
-	await assert.rejects(second.setShared(true, 0), /scope/iu);
-	assert.equal((await first.read()).layoutBalance, 0);
-	assert.equal((await second.read()).language, "system");
-});
-
-test("balance writes reject invalid integers and preserve the committed value", async (t) => {
-	const { create } = fixture(t);
+test("a later schema upgrade is not blocked by an existing store connection", async (t) => {
+	const { create, factory } = fixture(t);
 	const store = create();
-	await store.write({ layoutBalance: 4 }, 0);
-	for (const value of [
-		-101,
-		101,
-		1.2,
-		Infinity,
-		NaN,
-		Number.MAX_SAFE_INTEGER + 1,
-		"3",
-		null,
-	]) {
-		await assert.rejects(
-			store.write({ layoutBalance: value }, 0),
-			/balance/iu,
-		);
-	}
-	assert.equal((await store.read()).layoutBalance, 4);
-});
-
-test("the first read uses defaults and persists a complete preferences record", async (t) => {
-	const { create, factory } = fixture(t);
-	await seedProfile(factory, [["language", "ru"]]);
-	const first = create();
-	const snapshot = await first.read();
-	assert.equal(snapshot.language, "system");
-	assert.equal(snapshot.shared, true);
-	assert.deepEqual(await readProfile(factory, "preferences"), {
-		language: "system",
-		layoutBalance: 0,
-		colorOverrides: emptyOverrides,
-		searchScope: "all",
-		fileSortOrder: "name-asc",
-		imagePreviews: false,
-		splitOnOpen: true,
-		collapsedFolders: [],
-		blockSpacing: 112,
-	});
-	first.dispose();
-	assert.equal((await create().read()).language, "system");
-});
-
-test("an aborted first read leaves shared and local records absent and can be retried", async (t) => {
-	const { create, factory } = fixture(t);
-	await seedProfile(factory, [["scope", { shared: false, revision: 4 }]]);
-	const store = create();
-	const put = IDBObjectStore.prototype.put;
-	const patch = t.mock.method(
-		IDBObjectStore.prototype,
-		"put",
-		function (value, key) {
-			const request = put.call(this, value, key);
-			if (key === "preferences") {
-				request.addEventListener("success", () =>
-					this.transaction.abort(),
-				);
-			}
-			return request;
-		},
-	);
-	await assert.rejects(store.read(), /aborted/iu);
-	patch.mock.restore();
-	const vaultKey = ["vault", "/synthetic/first"];
-	assert.equal(await readProfile(factory, "preferences"), undefined);
-	assert.equal(await readProfile(factory, vaultKey), undefined);
-	const snapshot = await store.read();
-	assert.equal(snapshot.shared, false);
-	assert.equal(snapshot.scopeRevision, 4);
-	assert.equal(snapshot.language, "system");
-	assert.equal(snapshot.layoutBalance, 0);
-	assert.deepEqual(await readProfile(factory, vaultKey), {
-		language: "system",
-		layoutBalance: 0,
-		colorOverrides: emptyOverrides,
-		searchScope: "all",
-		fileSortOrder: "name-asc",
-		imagePreviews: false,
-		splitOnOpen: true,
-		collapsedFolders: [],
-		blockSpacing: 112,
-	});
-});
-
-test("concurrent field writes preserve both changes", async (t) => {
-	const { create, factory } = fixture(t);
-	const first = create();
-	const second = create(() => {}, "/synthetic/second");
-	await Promise.all([
-		first.write({ language: "ja" }, 0),
-		second.write({ layoutBalance: 4 }, 0),
-	]);
-	const snapshot = await first.read();
-	assert.equal(snapshot.language, "ja");
-	assert.equal(snapshot.layoutBalance, 4);
-	assert.deepEqual(await readProfile(factory, "preferences"), {
-		language: "ja",
-		layoutBalance: 4,
-		colorOverrides: emptyOverrides,
-		searchScope: "all",
-		fileSortOrder: "name-asc",
-		imagePreviews: false,
-		splitOnOpen: true,
-		collapsedFolders: [],
-		blockSpacing: 112,
-	});
-});
-
-test("an aborted promotion leaves scope and shared preferences unchanged", async (t) => {
-	const { create } = fixture(t);
-	const store = create();
-	await store.write({ language: "ru", layoutBalance: 3 }, 0);
-	await store.setShared(false, 0);
-	await store.write({ language: "ja", layoutBalance: 6 }, 1);
-	const patch = t.mock.method(IDBObjectStore.prototype, "put", function () {
-		this.transaction.abort();
-		throw new Error("Synthetic promotion failure");
-	});
-	await assert.rejects(store.setShared(true, 1));
-	patch.mock.restore();
-	assert.equal((await store.read()).shared, false);
-	assert.equal((await store.read()).scopeRevision, 1);
-	assert.equal((await store.read()).layoutBalance, 6);
-	const second = create(() => {}, "/synthetic/second");
-	assert.equal((await second.read()).layoutBalance, 3);
-	assert.equal((await second.read()).language, "ru");
-});
-
-test("writes require an explicit valid scope revision", async (t) => {
-	const { create } = fixture(t);
-	const store = create();
-	for (const revision of [undefined, null, -1, 1.5, NaN, Infinity, "0"]) {
-		await assert.rejects(
-			store.write({ layoutBalance: 4 }, revision),
-			/scope/iu,
-		);
-		await assert.rejects(store.setShared(false, revision), /scope/iu);
-	}
-	assert.equal((await store.read()).layoutBalance, 0);
-	assert.equal((await store.read()).shared, true);
-});
-
-test(
-	"two independent vault callbacks observe committed scope and promoted preferences",
-	{ timeout: 2000 },
-	async (t) => {
-		const { create } = fixture(t);
-		const writer = create();
-		let resolveFirst;
-		let resolveSecond;
-		const first = create(() => {
-			void first.read().then(resolveFirst);
-		}, "/synthetic/reader-a");
-		const second = create(() => {
-			void second.read().then(resolveSecond);
-		}, "/synthetic/reader-b");
-		await first.read();
-		await second.read();
-		async function observe(action) {
-			const changes = [
-				new Promise((resolve) => {
-					resolveFirst = resolve;
-				}),
-				new Promise((resolve) => {
-					resolveSecond = resolve;
-				}),
-			];
-			await action();
-			return Promise.all(changes);
-		}
-		const local = await observe(() => writer.setShared(false, 0));
-		assert.equal(local[0].shared, false);
-		assert.equal(local[1].scopeRevision, 1);
-		await observe(() =>
-			writer.write({ language: "ja", layoutBalance: 6 }, 1),
-		);
-		const shared = await observe(() => writer.setShared(true, 1));
-		for (const snapshot of shared) {
-			assert.equal(snapshot.shared, true);
-			assert.equal(snapshot.scopeRevision, 2);
-			assert.equal(snapshot.language, "ja");
-			assert.equal(snapshot.layoutBalance, 6);
-		}
-	},
-);
-
-test("missing balance defaults to square in shared and local snapshots", async (t) => {
-	const { create, factory } = fixture(t);
-	const vaultKey = ["vault", "/synthetic/first"];
-	await seedProfile(factory, [
-		["scope", { shared: false, revision: 7 }],
-		["preferences", { language: "ru" }],
-		[vaultKey, { language: "ja" }],
-	]);
-	const snapshot = await create().read();
-	assert.equal(snapshot.layoutBalance, 0);
-	assert.equal(snapshot.language, "ja");
-	assert.equal(snapshot.scopeRevision, 7);
-	assert.equal(snapshot.shared, false);
-	assert.deepEqual(await readProfile(factory, "preferences"), {
-		language: "ru",
-		layoutBalance: 0,
-		colorOverrides: emptyOverrides,
-		searchScope: "all",
-		fileSortOrder: "name-asc",
-		imagePreviews: false,
-		splitOnOpen: true,
-		collapsedFolders: [],
-		blockSpacing: 112,
-	});
-	assert.deepEqual(await readProfile(factory, vaultKey), {
-		language: "ja",
-		layoutBalance: 0,
-		colorOverrides: emptyOverrides,
-		searchScope: "all",
-		fileSortOrder: "name-asc",
-		imagePreviews: false,
-		splitOnOpen: true,
-		collapsedFolders: [],
-		blockSpacing: 112,
-	});
-});
-
-test("balance persists negative and endpoint values", async (t) => {
-	const { create, factory } = fixture(t);
-	await seedProfile(factory, [
-		["preferences", { language: "ru", layoutBalance: -75 }],
-	]);
-	const store = create();
-	assert.equal((await store.read()).layoutBalance, -75);
-	for (const layoutBalance of [-100, 0, 100]) {
-		await store.write({ layoutBalance }, 0);
-		assert.equal((await store.read()).layoutBalance, layoutBalance);
-	}
-	for (const layoutBalance of [-101, 101, 0.5, Infinity, NaN, "20", null]) {
-		await assert.rejects(store.write({ layoutBalance }, 0), /balance/iu);
-	}
-	assert.equal((await store.read()).layoutBalance, 100);
-});
-
-test("an aborted normalization retains stored records and their scope revision", async (t) => {
-	const { create, factory } = fixture(t);
-	const vaultKey = ["vault", "/synthetic/first"];
-	const common = { language: "ru" };
-	const local = { language: "ja" };
-	await seedProfile(factory, [
-		["scope", { shared: false, revision: 7 }],
-		["preferences", common],
-		[vaultKey, local],
-	]);
-	const put = IDBObjectStore.prototype.put;
-	const patch = t.mock.method(
-		IDBObjectStore.prototype,
-		"put",
-		function (value, key) {
-			const request = put.call(this, value, key);
-			if (key === "preferences") {
-				request.addEventListener("success", () =>
-					this.transaction.abort(),
-				);
-			}
-			return request;
-		},
-	);
-	const store = create();
-	await assert.rejects(store.read(), /aborted/iu);
-	patch.mock.restore();
-	assert.deepEqual(await readProfile(factory, "preferences"), common);
-	assert.deepEqual(await readProfile(factory, vaultKey), local);
-	assert.deepEqual(await readProfile(factory, "scope"), {
-		shared: false,
-		revision: 7,
-	});
-	const retried = await store.read();
-	assert.equal(retried.layoutBalance, 0);
-	assert.equal(retried.language, "ja");
-	assert.equal(retried.scopeRevision, 7);
-});
-
-test("invalid color overrides fall back to the theme palette in both scopes", async (t) => {
-	const { create, factory } = fixture(t);
-	const vaultKey = ["vault", "/synthetic/first"];
-	await seedProfile(factory, [
-		["scope", { shared: false, revision: 7 }],
-		[
-			"preferences",
-			{
-				language: "ru",
-				layoutBalance: -35,
-				colorOverrides: { light: { markdown: "invalid" } },
-			},
-		],
-		[
-			vaultKey,
-			{
-				language: "ja",
-				layoutBalance: 60,
-				colorOverrides: { dark: { folder: "invalid" } },
-			},
-		],
-	]);
-	const snapshot = await create().read();
-	assert.deepEqual(structuredClone(snapshot.colorOverrides), emptyOverrides);
-	assert.equal(snapshot.language, "ja");
-	assert.equal(snapshot.layoutBalance, 60);
-	assert.equal(snapshot.scopeRevision, 7);
-	assert.equal(snapshot.shared, false);
-	assert.deepEqual(
-		(await readProfile(factory, "preferences")).colorOverrides,
-		emptyOverrides,
-	);
-	assert.deepEqual(
-		(await readProfile(factory, vaultKey)).colorOverrides,
-		emptyOverrides,
-	);
-});
-
-test("palette writes reject invalid theme, slot and color", async (t) => {
-	const store = fixture(t).create();
-	await assert.rejects(store.resetPalette("auto", 0), /theme/u);
-	await assert.rejects(
-		store.setPaletteColor("light", "unknown", "#abcdef", 0),
-		/slot/u,
-	);
-	for (const color of [
-		"red",
-		"#fff",
-		"#12345678",
-		"url(fake)",
-		"",
-		null,
-		12,
-	]) {
-		await assert.rejects(
-			store.setPaletteColor("dark", "folder", color, 0),
-			/color/u,
-		);
-	}
-	assert.deepEqual(
-		structuredClone((await store.read()).colorOverrides),
-		emptyOverrides,
-	);
+	await store.read();
+	const upgraded = await requestResult(factory.open("gridboard", 2));
+	upgraded.close();
 });

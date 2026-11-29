@@ -16,6 +16,7 @@ import { GridBoardSettingsTab } from "./obsidian/settings-tab";
 import { GridBoardView, VIEW_TYPE } from "./obsidian/graph-view";
 import { GRIDBOARD_ICON_ID, GRIDBOARD_ICON_SVG } from "./obsidian/icon";
 import { VaultGraphSource } from "./obsidian/vault-graph-source";
+import releaseNotes from "./release-notes.json";
 
 export default class GridBoardPlugin extends Plugin {
 	private translate = getTranslator("system", getLanguage());
@@ -48,6 +49,12 @@ export default class GridBoardPlugin extends Plugin {
 		});
 		addIcon(GRIDBOARD_ICON_ID, GRIDBOARD_ICON_SVG);
 		this.register(() => removeIcon(GRIDBOARD_ICON_ID));
+		const notes =
+			this.manifest.version === releaseNotes.version &&
+			releaseNotes.en.length > 0 &&
+			releaseNotes.ru.length > 0
+				? releaseNotes
+				: undefined;
 		this.registerView(
 			VIEW_TYPE,
 			(leaf) =>
@@ -57,6 +64,7 @@ export default class GridBoardPlugin extends Plugin {
 					this.settings,
 					this.graphSource,
 					this.manifest.name,
+					notes,
 				),
 		);
 		this.registerHoverLinkSource(VIEW_TYPE, {
@@ -100,7 +108,14 @@ export default class GridBoardPlugin extends Plugin {
 	}
 
 	private updateSettings(): void {
+		const enabled = this.settings.showNoteProperties;
+		if (enabled) {
+			this.graphSource.setNotePropertiesEnabled(true);
+		}
 		this.forEachGraph((view) => view.updateSettings());
+		if (!enabled) {
+			this.graphSource.setNotePropertiesEnabled(false);
+		}
 		this.settingsTab?.update();
 	}
 

@@ -17,6 +17,8 @@ import {
 	DEFAULT_BLOCK_SPACING,
 	isBlockSpacing,
 	DEFAULT_SEARCH_SCOPE,
+	DEFAULT_IMAGE_PREVIEWS,
+	DEFAULT_SHOW_NOTE_PROPERTIES,
 	DEFAULT_SPLIT_ON_OPEN,
 	isLayoutBalance,
 	sameFolderPaths,
@@ -42,8 +44,10 @@ export class SettingsController {
 	searchScope = DEFAULT_SEARCH_SCOPE;
 	fileSortOrder = DEFAULT_FILE_SORT_ORDER;
 	collapsedFolders: string[] = [];
-	imagePreviews = false;
+	imagePreviews = DEFAULT_IMAGE_PREVIEWS;
+	showNoteProperties = DEFAULT_SHOW_NOTE_PROPERTIES;
 	splitOnOpen = DEFAULT_SPLIT_ON_OPEN;
+	dismissedReleaseNotesVersion?: string | null;
 	shared = true;
 	private scopeRevision = 0;
 	settingsReady = false;
@@ -267,8 +271,17 @@ export class SettingsController {
 		await this.saveSettings({ imagePreviews });
 	}
 
+	async setShowNoteProperties(showNoteProperties: boolean): Promise<void> {
+		await this.saveSettings({ showNoteProperties });
+	}
+
 	async setSplitOnOpen(splitOnOpen: boolean): Promise<void> {
 		await this.saveSettings({ splitOnOpen });
+	}
+
+	/** Record an explicit dismissal in the active settings scope. */
+	async dismissReleaseNotes(version: string): Promise<void> {
+		await this.saveSettings({ dismissedReleaseNotesVersion: version });
 	}
 
 	/** Save the explicit state of the folders targeted in the current view. */
@@ -355,7 +368,10 @@ export class SettingsController {
 		this.searchScope = snapshot.searchScope;
 		this.fileSortOrder = snapshot.fileSortOrder;
 		this.imagePreviews = snapshot.imagePreviews;
+		this.showNoteProperties = snapshot.showNoteProperties;
 		this.splitOnOpen = snapshot.splitOnOpen;
+		this.dismissedReleaseNotesVersion =
+			snapshot.dismissedReleaseNotesVersion;
 		if (
 			!sameFolderPaths(this.collapsedFolders, snapshot.collapsedFolders)
 		) {

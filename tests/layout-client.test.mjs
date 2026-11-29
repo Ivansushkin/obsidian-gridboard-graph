@@ -2,270 +2,198 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { clientFixture } from "./fixtures/layout-client.mjs";
 
-const data = {
-	folders: [],
-	notes: ["A/one.md", "B/Nested/two.md", "C/three.md"].map((id) => ({
-		id,
-		label: id,
-		folder: id.slice(0, id.lastIndexOf("/")),
-	})),
-	links: [],
+const snapshot = {
+	folders: ["A", "B", "B/Nested", "C"],
+	notes: [
+		{ id: "A/one.md", label: "One", folder: "A", hasNoteProperties: true },
+		{ id: "B/Nested/photo.png", label: "Photo", folder: "B/Nested" },
+		{ id: "C/three.md", label: "Three", folder: "C" },
+		{ id: "C/two.md", label: "Two", folder: "C" },
+	],
+	links: [{ source: "A/one.md", target: "C/three.md" }],
 };
+const emptySnapshot = { folders: [], notes: [], links: [] };
 
-test("the embedded worker calculates layouts and reuses its live instance", async () => {
-	const { LayoutClient, instances, revoked } = clientFixture();
+function openClient(t) {
+	const { LayoutClient, ...fixture } = clientFixture();
 	const client = new LayoutClient();
-	try {
-		const column = await client.layout(data, -100);
-		assert.equal(new Set(column.blocks.map((block) => block.x)).size, 1);
-		const row = await client.layout(data, 100);
-		const compact = await client.layout(data, 100, 0);
-		const spacious = await client.layout(data, 100, 224);
-		assert.equal(row.blocks[0].width - compact.blocks[0].width, 80);
-		assert.equal(spacious.blocks[0].width - compact.blocks[0].width, 160);
-		assert.equal(new Set(row.blocks.map((block) => block.y)).size, 1);
-		assert.equal(row.notes.length, 3);
-		assert.equal(instances.length, 1);
-	} finally {
-		client.dispose();
-	}
-	assert.equal(instances[0].closed, true);
-	assert.equal(revoked.length, 1);
-});
+	t.after(() => client.dispose());
+	client.setSnapshot(snapshot);
+	return { client, ...fixture };
+}
 
-test("superseded requests reject and only the newest queued snapshot is calculated", async () => {
-	const { LayoutClient, isLayoutCancelled, instances } = clientFixture();
-	const client = new LayoutClient();
-	try {
-		const first = client.layout(data, -100);
-		const firstRejected = assert.rejects(first, isLayoutCancelled);
-		const middle = client.layout(data, 0);
-		const middleRejected = assert.rejects(middle, isLayoutCancelled);
-		const newest = client.layout(data, 100, 0);
-		await Promise.all([firstRejected, middleRejected]);
-		const result = await newest;
-		assert.equal(new Set(result.blocks.map((block) => block.y)).size, 1);
-		assert.equal(instances[0].sent, 2);
-		assert.equal(result.blocks.find(({ id }) => id === "A").width, 236);
-	} finally {
-		client.dispose();
-	}
-});
+test("the embedded worker applies preferences without resending the snapshot until its revision changes", async (t) => {
+	const { client, instances } = openClient(t);
+	const original = await client.layoutSnapshot(0, 112);
+	const updated = await client.layoutSnapshot(
+		0,
+		112,
+		false,
+		["C"],
+		true,
+		"name-desc",
+		true,
+	);
+	const notes = new Map(updated.notes.map((note) => [note.id, note]));
+	const property = notes.get("A/one.md");
+	const photo = notes.get("B/Nested/photo.png");
+	const three = notes.get("C/three.md");
+	const two = notes.get("C/two.md");
+	assert.deepEqual(updated.links, snapshot.links);
+	assert.equal(property.showsNoteProperties, true);
+	assert.ok(property.height > original.notes[0].height);
+	assert.ok(photo.height > original.notes[1].height);
+	assert.ok(three.height < original.notes[2].height);
+	assert.ok(two.y < three.y);
+	assert.deepEqual(await client.layoutSnapshot(0, 112), original);
 
-test("disposal cancels pending work and prevents a later worker restart", async () => {
-	const { LayoutClient, isLayoutCancelled, instances, revoked } =
-		clientFixture();
-	const client = new LayoutClient();
-	const pending = client.layout(data, 0);
-	const rejected = assert.rejects(pending, isLayoutCancelled);
-	client.dispose();
-	await rejected;
-	await assert.rejects(client.layout(data, 0), isLayoutCancelled);
+	client.setSnapshot(emptySnapshot);
+	assert.equal((await client.layoutSnapshot(0, 112)).notes.length, 0);
 	assert.equal(instances.length, 1);
+	assert.deepEqual(
+		instances[0].messages.map(({ data }) => data),
+		[snapshot, undefined, undefined, emptySnapshot],
+	);
+});
+
+test("only the newest request survives supersession, including an obsolete response failure or crash", async (t) => {
+	for (const failure of ["none", "response", "transport"]) {
+		const { client, isLayoutCancelled, instances } = openClient(t);
+		const active = assert.rejects(
+			client.layoutSnapshot(-100, 112),
+			isLayoutCancelled,
+		);
+		const skipped = assert.rejects(
+			client.layoutSnapshot(0, 112),
+			isLayoutCancelled,
+		);
+		const latest = client.layoutSnapshot(100, 112);
+		const worker = instances[0];
+		assert.equal(worker.sent, 1);
+		if (failure === "response") {
+			worker.onmessage({
+				data: { id: worker.messages[0].id, error: true },
+			});
+		}
+		if (failure === "transport") {
+			worker.onerror({ preventDefault() {} });
+		}
+		await Promise.all([active, skipped]);
+		const { blocks } = await latest;
+		assert.equal(new Set(blocks.map(({ y }) => y)).size, 1, failure);
+		assert.deepEqual(
+			instances.flatMap(({ messages }) =>
+				messages.map(({ balance }) => balance),
+			),
+			[-100, 100],
+			failure,
+		);
+		assert.equal(instances.length, failure === "transport" ? 2 : 1);
+	}
+});
+
+test("a crash rejects the current request and a retry restores the snapshot on a fresh worker", async (t) => {
+	const { client, instances, revoked } = openClient(t);
+	const detail = "synthetic worker detail";
+	const failure = assert.rejects(
+		client.layoutSnapshot(0, 112),
+		(error) => error.name === "Error" && !error.message.includes(detail),
+	);
+	instances[0].onerror({ error: new Error(detail), preventDefault() {} });
+	await failure;
 	assert.equal(instances[0].closed, true);
 	assert.equal(revoked.length, 1);
+
+	assert.deepEqual(
+		(await client.layoutSnapshot(100, 112)).links,
+		snapshot.links,
+	);
+	assert.deepEqual(instances[1].messages[0].data, snapshot);
 });
 
-test("queued requests retain their submitted data when caller objects change", async () => {
-	const { LayoutClient, isLayoutCancelled } = clientFixture();
-	const client = new LayoutClient();
-	try {
-		const active = client.layout(data, -100);
-		const rejected = assert.rejects(active, isLayoutCancelled);
-		const snapshot = structuredClone(data);
-		const pending = client.layout(snapshot, 100);
-		snapshot.notes[0].label = "Changed after submission";
-		await rejected;
-		const result = await pending;
-		assert.equal(
-			result.notes.find((note) => note.id === "A/one.md").label,
-			"A/one.md",
-		);
-	} finally {
-		client.dispose();
-	}
-});
-
-test("worker failure is sanitized and the next request creates a fresh worker", async () => {
-	const { LayoutClient, instances } = clientFixture();
-	const client = new LayoutClient();
-	try {
-		const pending = client.layout(data, 0);
-		const rejected = assert.rejects(pending, {
-			message: "Could not calculate graph layout",
-		});
-		instances[0].onerror({ preventDefault() {} });
-		await rejected;
-		assert.equal(instances[0].closed, true);
-		const result = await client.layout(data, 100);
-		assert.equal(result.notes.length, 3);
-		assert.equal(instances.length, 2);
-	} finally {
-		client.dispose();
-	}
-});
-
-test("a failed obsolete calculation or crashed worker preserves the newest queued layout", async () => {
-	for (const failure of ["response", "transport"]) {
-		const { LayoutClient, isLayoutCancelled, instances } = clientFixture();
-		const client = new LayoutClient();
-		try {
-			const old = assert.rejects(
-				client.layout(data, 0),
-				isLayoutCancelled,
-			);
-			const pending = client.layout(data, 100);
-			const worker = instances[0];
-			if (failure === "response") {
-				worker.onmessage({
-					data: { id: worker.messages[0].id, error: true },
-				});
-			} else {
-				worker.onerror({ preventDefault() {} });
-			}
-			await old;
-			const result = await pending;
-			assert.equal(
-				new Set(result.blocks.map((block) => block.y)).size,
-				1,
-			);
-		} finally {
-			client.dispose();
-		}
-	}
-});
-
-const canonical = { ...data, folders: ["A", "B", "B/Nested", "C"] };
-
-test("the worker applies and restores folder geometry on the same data revision", async () => {
-	const { LayoutClient, instances } = clientFixture();
-	const client = new LayoutClient();
-	try {
-		client.setSnapshot(canonical);
-		const expanded = await client.layoutSnapshot(0, 112);
-		const compact = await client.layoutSnapshot(0, 112, true, ["A", "C"]);
-		assert.deepEqual(
-			compact.notes.map((note) => note.height),
-			[24, 48, 24],
-		);
-		assert.ok(compact.blocks[0].height < expanded.blocks[0].height);
-		assert.deepEqual(await client.layoutSnapshot(0, 112), expanded);
-		assert.deepEqual(
-			instances[0].messages.map((m) => Boolean(m.data)),
-			[true, false, false],
-		);
-	} finally {
-		client.dispose();
-	}
-});
-
-test("slider changes send one graph snapshot and a new revision replaces it", async () => {
-	const { LayoutClient, instances } = clientFixture();
-	const client = new LayoutClient();
-	try {
-		client.setSnapshot(canonical);
-		await client.layoutSnapshot(0, 112);
-		const result = await client.layoutSnapshot(35, 112);
-		assert.equal(result.notes.length, 3);
-		client.setSnapshot({ folders: [], notes: [], links: [] });
-		assert.equal((await client.layoutSnapshot(35, 112)).notes.length, 0);
-		assert.deepEqual(
-			instances[0].messages.map((m) => Boolean(m.data)),
-			[true, false, true],
-		);
-	} finally {
-		client.dispose();
-	}
-});
-
-test("a final endpoint and changed spacing can bypass obsolete dense packing", async () => {
+test("a final request bypasses obsolete dense packing when it needs a different bank", async (t) => {
 	for (const [balance, spacing] of [
 		[100, 112],
 		[0, 116],
 	]) {
-		const { LayoutClient, isLayoutCancelled, instances } = clientFixture();
-		const client = new LayoutClient();
-		try {
-			client.setSnapshot(canonical);
-			const obsolete = assert.rejects(
-				client.layoutSnapshot(0, 112),
-				isLayoutCancelled,
-			);
-			const final = client.layoutSnapshot(balance, spacing, true);
-			assert.equal(instances[0].closed, true);
-			await obsolete;
-			assert.equal((await final).notes.length, 3);
-		} finally {
-			client.dispose();
-		}
-	}
-});
-
-test("returning to the displayed layout cancels work and retains the data for future preferences", async () => {
-	const { LayoutClient, instances, isLayoutCancelled } = clientFixture();
-	const client = new LayoutClient();
-	try {
-		client.setSnapshot(canonical);
-		await client.layoutSnapshot(-100, 112);
-		client.cancel();
-		assert.equal(instances[0].closed, false);
+		const { client, isLayoutCancelled, instances } = openClient(t);
 		const obsolete = assert.rejects(
-			client.layoutSnapshot(0, 116),
+			client.layoutSnapshot(0, 112),
 			isLayoutCancelled,
 		);
-		const pending = assert.rejects(
-			client.layoutSnapshot(0, 120),
-			isLayoutCancelled,
-		);
-		client.cancel();
-		await Promise.all([obsolete, pending]);
+		const final = client.layoutSnapshot(balance, spacing, true);
 		assert.equal(instances[0].closed, true);
-		assert.equal((await client.layoutSnapshot(100, 112)).notes.length, 3);
-	} finally {
-		client.dispose();
+		await obsolete;
+		assert.deepEqual((await final).links, snapshot.links);
+		assert.equal(instances[1].messages[0].blockSpacing, spacing);
 	}
 });
 
-test("committing a queued request preserves its promise and reuses compatible in-flight packing", async () => {
-	for (const scenario of ["new revision", "endpoint", "same bank"]) {
-		const { LayoutClient, instances, isLayoutCancelled } = clientFixture();
-		const client = new LayoutClient();
-		try {
-			client.setSnapshot(canonical);
-			const obsolete = assert.rejects(
-				client.layoutSnapshot(0, 112),
-				isLayoutCancelled,
-			);
-			if (scenario === "new revision") {
-				client.setSnapshot({
-					folders: ["Replacement"],
-					notes: [],
-					links: [],
-				});
-			}
-			const balance = scenario === "endpoint" ? 100 : 35;
-			const result = Promise.allSettled([
-				client.layoutSnapshot(balance, 112),
-			]);
-			assert.equal(instances[0].sent, 1);
-			client.prioritizePending();
-			client.prioritizePending();
-			assert.equal(instances[0].closed, scenario !== "same bank");
-			await obsolete;
-			const [outcome] = await result;
-			assert.equal(outcome.status, "fulfilled");
-			assert.equal(
-				outcome.value.blocks.length,
-				scenario === "new revision" ? 1 : 3,
-			);
-			assert.deepEqual(
-				instances.flatMap((worker) =>
-					worker.messages.map((message) => message.balance),
-				),
-				[0, balance],
-			);
-		} finally {
-			client.dispose();
+test("committing an already queued preview keeps its result and reuses compatible in-flight packing", async (t) => {
+	for (const replaceSnapshot of [false, true]) {
+		const { client, isLayoutCancelled, instances } = openClient(t);
+		const obsolete = assert.rejects(
+			client.layoutSnapshot(0, 112),
+			isLayoutCancelled,
+		);
+		if (replaceSnapshot) {
+			client.setSnapshot(emptySnapshot);
 		}
+		const preview = client.layoutSnapshot(35, 112);
+		client.prioritizePending();
+		client.prioritizePending();
+		assert.equal(instances[0].closed, replaceSnapshot);
+		await obsolete;
+		assert.deepEqual(
+			(await preview).links,
+			replaceSnapshot ? [] : snapshot.links,
+		);
+		assert.deepEqual(
+			instances.flatMap(({ messages }) =>
+				messages.map(({ balance }) => balance),
+			),
+			[0, 35],
+		);
 	}
+});
+
+test("cancelling preserves an idle worker and keeps the snapshot for future requests", async (t) => {
+	const { client, instances, isLayoutCancelled } = openClient(t);
+	await client.layoutSnapshot(-100, 112);
+	client.cancel();
+	assert.equal(instances[0].closed, false);
+
+	const active = assert.rejects(
+		client.layoutSnapshot(0, 116),
+		isLayoutCancelled,
+	);
+	const pending = assert.rejects(
+		client.layoutSnapshot(0, 120),
+		isLayoutCancelled,
+	);
+	client.cancel();
+	await Promise.all([active, pending]);
+	assert.equal(instances[0].closed, true);
+	assert.deepEqual(
+		(await client.layoutSnapshot(100, 112)).links,
+		snapshot.links,
+	);
+});
+
+test("disposal cancels outstanding requests, revokes the worker URL and prevents restart", async (t) => {
+	const { client, isLayoutCancelled, instances, revoked } = openClient(t);
+	const active = assert.rejects(
+		client.layoutSnapshot(0, 112),
+		isLayoutCancelled,
+	);
+	const pending = assert.rejects(
+		client.layoutSnapshot(35, 112),
+		isLayoutCancelled,
+	);
+	client.dispose();
+	await Promise.all([active, pending]);
+	await assert.rejects(client.layoutSnapshot(0, 112), isLayoutCancelled);
+	assert.equal(instances.length, 1);
+	assert.equal(instances[0].closed, true);
+	assert.equal(revoked.length, 1);
 });

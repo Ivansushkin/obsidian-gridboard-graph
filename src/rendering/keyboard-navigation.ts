@@ -7,6 +7,7 @@ export interface NavigationItem {
 	kind: "file" | "folder";
 	target: FocusTarget;
 	pin?: HTMLInputElement;
+	properties?: HTMLButtonElement;
 	box: Point & { width: number; height: number };
 }
 
@@ -72,7 +73,7 @@ function neighbor(
 	return closest;
 }
 
-/** Keep a single graph entry and its optional pin in the document's Tab order. */
+/** Keep a single graph entry and its optional controls in the document's Tab order. */
 export class GraphKeyboardNavigation {
 	private items: NavigationItem[] = [];
 	private readonly byTarget = new Map<Element, NavigationItem>();
@@ -126,6 +127,9 @@ export class GraphKeyboardNavigation {
 			if (item.pin) {
 				this.byTarget.set(item.pin, item);
 			}
+			if (item.properties) {
+				this.byTarget.set(item.properties, item);
+			}
 		}
 		const surviving = this.find(previousItem);
 		this.setCurrent(surviving ?? this.find(this.current) ?? this.items[0]);
@@ -137,7 +141,9 @@ export class GraphKeyboardNavigation {
 			const target =
 				previousFocus === previousItem.pin
 					? surviving?.pin
-					: surviving?.target;
+					: previousFocus === previousItem.properties
+						? (surviving?.properties ?? surviving?.target)
+						: surviving?.target;
 			if (!target) {
 				this.browsingMatches = false;
 			}
@@ -168,16 +174,29 @@ export class GraphKeyboardNavigation {
 		return true;
 	}
 
-	/** Restore both focus and result traversal when a keyboard menu is dismissed. */
-	restoreAfterMenu(target: FocusTarget): () => void {
+	/** Restore the invoking card or control and its search traversal after a popup. */
+	restoreAfterPopup(target: FocusTarget): () => void {
+		const previous = this.itemAt(target);
 		const wasBrowsing = this.browsingMatches;
 		return () => {
-			const item = this.itemAt(target);
-			if (target.isConnected && item) {
-				this.browsingMatches =
-					wasBrowsing && this.matches.includes(item);
-				target.focus({ preventScroll: true });
+			if (!this.canvas.isConnected) {
+				return;
 			}
+			const item = this.find(previous);
+			const control =
+				target === previous?.pin
+					? item?.pin
+					: target === previous?.properties
+						? item?.properties
+						: item?.target;
+			this.browsingMatches =
+				wasBrowsing && !!item && this.matches.includes(item);
+			const fallback = item?.target.isConnected
+				? item.target
+				: this.canvas;
+			(control?.isConnected ? control : fallback).focus({
+				preventScroll: true,
+			});
 		};
 	}
 
@@ -196,7 +215,8 @@ export class GraphKeyboardNavigation {
 	private setCurrent(item: NavigationItem | undefined): void {
 		if (
 			this.current?.target === item?.target &&
-			this.current?.pin === item?.pin
+			this.current?.pin === item?.pin &&
+			this.current?.properties === item?.properties
 		) {
 			this.current = item;
 			return;
@@ -206,12 +226,18 @@ export class GraphKeyboardNavigation {
 			if (this.current.pin) {
 				this.current.pin.tabIndex = -1;
 			}
+			if (this.current.properties) {
+				this.current.properties.tabIndex = -1;
+			}
 		}
 		this.current = item;
 		if (item) {
 			item.target.tabIndex = 0;
 			if (item.pin) {
 				item.pin.tabIndex = 0;
+			}
+			if (item.properties) {
+				item.properties.tabIndex = 0;
 			}
 		}
 	}

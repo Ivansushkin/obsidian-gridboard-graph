@@ -1,4 +1,10 @@
-import { GRID, comparePaths, type BlockSpacing, type GridBlock } from "./model";
+import {
+	BLOCK,
+	GRID,
+	comparePaths,
+	type BlockSpacing,
+	type GridBlock,
+} from "./model";
 
 type PackingRect = Pick<GridBlock, "x" | "y" | "width" | "height">;
 const PACKING_EPSILON = 1e-8;
@@ -99,8 +105,8 @@ function packBlockOrder(
 	];
 	let height = 0;
 	for (const block of blocks) {
-		const paddedWidth = block.width + spacing.gap;
-		const paddedHeight = block.height + spacing.gap;
+		const paddedWidth = block.width + spacing.horizontalGap;
+		const paddedHeight = block.height + spacing.verticalGap;
 		let best: PackingRect | undefined;
 		for (const rect of free) {
 			if (
@@ -134,15 +140,16 @@ function packBlockOrder(
 	return height;
 }
 
-/** Rank visible block areas without letting the transparent arrow reserve affect size. */
+/** Keep block order stable after moving the vertical padding out of each block. */
 function compareBlockAreas(
 	a: GridBlock,
 	b: GridBlock,
 	spacing: BlockSpacing,
 ): number {
+	const verticalPadding = BLOCK.topPadding + BLOCK.bottomPadding;
 	return (
-		(b.width - spacing.edgePadding) * b.height -
-			(a.width - spacing.edgePadding) * a.height ||
+		(b.width - spacing.edgePadding) * (b.height + verticalPadding) -
+			(a.width - spacing.edgePadding) * (a.height + verticalPadding) ||
 		b.height - a.height ||
 		b.width - a.width ||
 		comparePaths(a.id, b.id)
@@ -203,7 +210,9 @@ function packEndpoint(
 				x: GRID.column + (horizontal ? offset : 0),
 				y: horizontal ? 0 : offset,
 			};
-			offset += (horizontal ? block.width : block.height) + spacing.gap;
+			offset += horizontal
+				? block.width + spacing.horizontalGap
+				: block.height + spacing.verticalGap;
 			return placed;
 		});
 	return packingCandidate(packed, 0, horizontal ? 1 : 0, spacing);
@@ -225,19 +234,21 @@ function buildPackingBank(
 	if (blocks.length === 1) {
 		return { column, row, candidates: [column] };
 	}
-	let totalWidth = -spacing.gap;
+	let totalWidth = -spacing.horizontalGap;
 	let widest = 0;
 	let maxHeight = 0;
 	let minWidth = Infinity;
 	let minHeight = Infinity;
 	let area = 0;
 	for (const block of blocks) {
-		totalWidth += block.width + spacing.gap;
+		const paddedWidth = block.width + spacing.horizontalGap;
+		const paddedHeight = block.height + spacing.verticalGap;
+		totalWidth += paddedWidth;
 		widest = Math.max(widest, block.width);
-		maxHeight = Math.max(maxHeight, block.height + spacing.gap);
-		minWidth = Math.min(minWidth, block.width + spacing.gap);
-		minHeight = Math.min(minHeight, block.height + spacing.gap);
-		area += (block.width + spacing.gap) * (block.height + spacing.gap);
+		maxHeight = Math.max(maxHeight, paddedHeight);
+		minWidth = Math.min(minWidth, paddedWidth);
+		minHeight = Math.min(minHeight, paddedHeight);
+		area += paddedWidth * paddedHeight;
 	}
 	const widths = new Set<number>();
 	for (let index = 0; index <= 16; index++) {
@@ -248,7 +259,7 @@ function buildPackingBank(
 			),
 		);
 	}
-	const squareWidth = Math.sqrt(area) - spacing.gap;
+	const squareWidth = Math.sqrt(area) - spacing.horizontalGap;
 	for (let index = -4; index <= 4; index++) {
 		widths.add(
 			Math.max(
@@ -278,7 +289,7 @@ function buildPackingBank(
 			packBlockOrder(
 				candidate,
 				{
-					width: width + spacing.gap,
+					width: width + spacing.horizontalGap,
 					height: maxHeight * (blocks.length + 1),
 					minWidth,
 					minHeight,
@@ -354,7 +365,7 @@ export class BlockPacking {
 			packing = packEndpoint(blocks, value === 100, spacing);
 		} else {
 			const geometry = JSON.stringify([
-				spacing.gap,
+				spacing,
 				blocks.map(({ id, width, height }) => [id, width, height]),
 			]);
 			if (!this.bank || this.geometry !== geometry) {

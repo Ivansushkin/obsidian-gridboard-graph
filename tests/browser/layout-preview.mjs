@@ -1,8 +1,216 @@
 import { GraphRenderer } from "../../src/renderer.ts";
 import { getTranslator } from "../../src/i18n.ts";
-import { assert, fixture, note, settle } from "./fixture.mjs";
+import { assert, fixture, note, pressKey, settle } from "./fixture.mjs";
+
+/** Hold worker messages until the test releases the actual layout or injects a failure. */
+async function withHeldLayouts(run) {
+	const post = Worker.prototype.postMessage;
+	const jobs = [];
+	Worker.prototype.postMessage = function (message) {
+		jobs.push({
+			balance: message.balance,
+			complete: () => post.call(this, message),
+			fail: () =>
+				this.dispatchEvent(
+					new ErrorEvent("error", { cancelable: true }),
+				),
+		});
+	};
+	try {
+		await run(async (balance) => {
+			const start = performance.now();
+			while (!jobs.length && performance.now() - start < 4000) {
+				await new Promise(requestAnimationFrame);
+			}
+			const job = jobs.shift();
+			assert(job?.balance === balance, `expected layout job ${balance}`);
+			return job;
+		});
+	} finally {
+		Worker.prototype.postMessage = post;
+	}
+}
+
+/** Observe the camera independently of worker acknowledgement and preview scheduling. */
+function pinCamera(host) {
+	host.querySelector('[data-folder="Empty"] .gg-folder-pin').click();
+	const canvas = host.querySelector(".gg-canvas");
+	const stage = host.querySelector(".gg-stage");
+	const fitPins = host.querySelector(".gg-fit-pins");
+	return {
+		canvas,
+		fitPins,
+		camera: () => stage.getAttribute("transform"),
+		scale: () => stage.getScreenCTM().a,
+	};
+}
 
 export async function runLayoutPreview({ check, checkGraph }) {
+	await checkGraph(
+		"Fit pins waits for the newest preview and survives confirming it",
+		async ({ graph, host }) => {
+			const { fitPins, camera, scale } = pinCamera(host);
+			const sliders = { layoutBalance: 0, blockSpacing: 112 };
+			const preview = (layoutBalance) => ({ ...sliders, layoutBalance });
+			await withHeldLayouts(async (job) => {
+				const before = camera();
+				graph.previewLayoutPreferences(preview(-100));
+				fitPins.click();
+				assert(
+					camera() === before,
+					"fit pins used the pre-preview scene",
+				);
+				const first = await job(-100);
+				graph.previewLayoutPreferences(preview(100));
+				first.complete();
+				const latest = await job(100);
+				assert(scale() <= 1, "fit pins used a superseded preview");
+				latest.complete();
+				await settle(host);
+				assert(scale() > 1, "the latest preview lost the pin fit");
+				const fitted = camera();
+				await graph.finishLayoutPreview(preview(100));
+				assert(
+					camera() === fitted,
+					"confirming the preview refitted the graph",
+				);
+			});
+		},
+	);
+	await checkGraph(
+		"Fit pins survives a superseded error and falls back after the final error",
+		async ({ graph, host }) => {
+			const { fitPins, camera, scale } = pinCamera(host);
+			const preview = (layoutBalance) => ({
+				layoutBalance,
+				blockSpacing: 112,
+			});
+			await withHeldLayouts(async (job) => {
+				graph.previewLayoutPreferences(preview(25));
+				const obsolete = await job(25);
+				graph.previewLayoutPreferences(preview(50));
+				fitPins.click();
+				obsolete.fail();
+				await job(50);
+				assert(scale() <= 1, "the obsolete error consumed the pin fit");
+				const committed = graph.finishLayoutPreview(preview(100));
+				const retained = host
+					.querySelector('[data-folder="Empty"]')
+					.getAttribute("transform");
+				(await job(100)).fail();
+				await committed;
+				assert(
+					scale() > 1 &&
+						host
+							.querySelector('[data-folder="Empty"]')
+							.getAttribute("transform") === retained,
+					"a final failure did not fit pins in the retained layout",
+				);
+				const fitted = camera();
+				const retry = graph.finishLayoutPreview(preview(100));
+				(await job(100)).complete();
+				await retry;
+				assert(
+					camera() === fitted,
+					"the fallback pin fit wasn't cleared after the error",
+				);
+			});
+		},
+	);
+	await checkGraph(
+		"keyboard fit and manual zoom or pan cancel a pending pin fit",
+		async ({ graph, host }) => {
+			const { canvas, fitPins, camera } = pinCamera(host);
+			await withHeldLayouts(async (job) => {
+				for (const [index, move] of [
+					() => pressKey(canvas, "0"),
+					() => pressKey(canvas, "+"),
+					() => pressKey(canvas, "ArrowRight", { shiftKey: true }),
+				].entries()) {
+					const noteName = `New note ${index}.md`;
+					const pending = graph.setData({
+						...fixture,
+						notes: [...fixture.notes, note(noteName)],
+					});
+					const current = await job(0);
+					fitPins.click();
+					move();
+					const manual = camera();
+					current.complete();
+					await pending;
+					assert(
+						camera() === manual,
+						"a queued pin fit replaced a newer camera action",
+					);
+				}
+			});
+		},
+	);
+	await checkGraph(
+		"clearing the last pin and retrying a failed draft preserve ordinary auto-fit",
+		async ({ graph, host }) => {
+			const { canvas, fitPins, camera } = pinCamera(host);
+			const fitGraph = host.querySelector(
+				'[aria-label="Вписать граф в окно"]',
+			);
+			const pin = host.querySelector(
+				'[data-folder="Empty"] .gg-folder-pin',
+			);
+			const desired = { layoutBalance: 100, blockSpacing: 112 };
+			pressKey(canvas, "+");
+			const zoomed = camera();
+			await withHeldLayouts(async (job) => {
+				graph.previewLayoutPreferences(desired);
+				const draft = await job(100);
+				fitPins.click();
+				pin.click();
+				draft.fail();
+				await settle(host);
+				assert(
+					camera() === zoomed,
+					"clearing the last pin left a pending fit",
+				);
+				const retry = graph.finishLayoutPreview(desired);
+				(await job(100)).complete();
+				await retry;
+				const fitted = camera();
+				fitGraph.click();
+				assert(
+					fitted !== zoomed && camera() === fitted,
+					"retrying the failed draft lost its automatic fit",
+				);
+			});
+		},
+	);
+	await checkGraph(
+		"pending pins do not suppress a preview's fit when the next preview only changes options",
+		async ({ graph, host }) => {
+			const { canvas, fitPins, scale } = pinCamera(host);
+			const committed = { layoutBalance: 0, blockSpacing: 112 };
+			const desired = { ...committed, layoutBalance: 100 };
+			pressKey(canvas, "+");
+			const zoomed = scale();
+			await withHeldLayouts(async (job) => {
+				graph.previewLayoutPreferences(desired);
+				const first = await job(100);
+				await graph.applyLayoutState(committed, desired, "preview", {
+					imagePreviews: false,
+				});
+				fitPins.click();
+				first.complete();
+				const latest = await job(100);
+				host.querySelector(
+					'[data-folder="Empty"] .gg-folder-pin',
+				).click();
+				latest.complete();
+				await settle(host);
+				assert(
+					scale() < zoomed && scale() <= 1,
+					"the pending pins replaced ordinary auto-fit",
+				);
+			});
+		},
+	);
 	await checkGraph(
 		"restoring folder density in two settings notifications submits one layout and preserves zoom",
 		async ({ graph, host }) => {
@@ -114,6 +322,40 @@ export async function runLayoutPreview({ check, checkGraph }) {
 			} finally {
 				Worker.prototype.postMessage = original;
 			}
+		},
+	);
+	await checkGraph(
+		"confirming new geometry options carries an in-flight preview fit",
+		async ({ graph, host }) => {
+			const committed = { layoutBalance: 0, blockSpacing: 112 };
+			const desired = { ...committed, layoutBalance: 100 };
+			const stage = host.querySelector(".gg-stage");
+			const camera = () => stage.getAttribute("transform");
+			pressKey(host.querySelector(".gg-canvas"), "+");
+			const zoomed = camera();
+			await withHeldLayouts(async (job) => {
+				graph.previewLayoutPreferences(desired);
+				const preview = await job(100);
+				const saved = graph.applyLayoutState(
+					committed,
+					desired,
+					"commit",
+					{
+						imagePreviews: false,
+					},
+				);
+				preview.complete();
+				(await job(100)).complete();
+				await saved;
+				const fitted = camera();
+				host.querySelector(
+					'[aria-label="Вписать граф в окно"]',
+				).click();
+				assert(
+					fitted !== zoomed && camera() === fitted,
+					"superseding the preview lost its outstanding fit",
+				);
+			});
 		},
 	);
 	await check(

@@ -1,8 +1,459 @@
 import { GraphRenderer } from "../../src/renderer.ts";
 import { getTranslator } from "../../src/i18n.ts";
-import { assert, note, settle } from "./fixture.mjs";
+import { assert, note, pressKey, settle } from "./fixture.mjs";
 
 export async function runViewport({ check, checkGraph }) {
+	await checkGraph(
+		"creation waits for layout, then fits and briefly highlights its own card",
+		async ({ host, graph }) => {
+			const old = host.querySelector('[data-note="Old.md"]');
+			old.querySelector('input[type="checkbox"]').click();
+			const stage = host.querySelector(".gg-stage");
+			const updating = graph.setData({
+				folders: ["Far/Nested"],
+				notes: [note("Old.md"), note("Far/Nested/New.md")],
+				links: [],
+			});
+			graph.captureCreationReveal()({
+				kind: "file",
+				path: "Far/Nested/New.md",
+			});
+			await updating;
+			const created = host.querySelector(
+				'[data-note="Far/Nested/New.md"]',
+			);
+			const fitted = stage.getAttribute("transform");
+			assert(
+				created.classList.contains("is-active"),
+				"created file never lit up",
+			);
+			assert(
+				!created.querySelector('input[type="checkbox"]').checked &&
+					old.querySelector('input[type="checkbox"]').checked,
+				"creation changed user pins",
+			);
+			const card = created.getBoundingClientRect();
+			const canvas = host
+				.querySelector(".gg-canvas")
+				.getBoundingClientRect();
+			assert(
+				card.left >= canvas.left &&
+					card.right <= canvas.right &&
+					card.top >= canvas.top &&
+					card.bottom <= canvas.bottom,
+				"created card was outside the viewport",
+			);
+			await new Promise((resolve) => setTimeout(resolve, 650));
+			assert(
+				created.classList.contains("is-active"),
+				"creation highlight ended early",
+			);
+			const expires = performance.now() + 1200;
+			while (
+				created.classList.contains("is-active") &&
+				performance.now() < expires
+			) {
+				await new Promise(requestAnimationFrame);
+			}
+			if (
+				matchMedia("(prefers-reduced-motion: no-preference)").matches &&
+				typeof SVGElement.prototype.moveBefore === "function"
+			) {
+				assert(
+					created.getAnimations().length > 0,
+					"created file jumped to its dimmed layer",
+				);
+			}
+			assert(
+				!created.classList.contains("is-active") &&
+					old.classList.contains("is-active"),
+				"only the creation highlight should expire",
+			);
+			assert(
+				stage.getAttribute("transform") === fitted,
+				"expiry moved the camera",
+			);
+		},
+		{ folders: [], notes: [note("Old.md")], links: [] },
+	);
+
+	await checkGraph(
+		"the latest creation fits its full folder and manual zoom cancels a waiting reveal",
+		async ({ host, graph }) => {
+			const stage = host.querySelector(".gg-stage");
+			const data = {
+				folders: ["A/Nested", "Other"],
+				notes: [
+					note("A/Nested/one.md"),
+					note("A/two.md"),
+					note("Other/three.md"),
+				],
+				links: [],
+			};
+			const updating = graph.setData(data);
+			const older = graph.captureCreationReveal();
+			graph.captureCreationReveal()({ kind: "folder", path: "A" });
+			older({ kind: "file", path: "Other/three.md" });
+			await updating;
+			const frame = host.querySelector('[data-folder-frame="A"]');
+			const child = host.querySelector('[data-folder-frame="A/Nested"]');
+			const view = host.querySelector(".gg-canvas");
+			const bounds = view.getBoundingClientRect();
+			const rect = frame.getBoundingClientRect();
+			assert(
+				frame.classList.contains("is-pin-highlighted") &&
+					child.classList.contains("is-pin-highlighted"),
+				"folder emphasis did not cover its branch",
+			);
+			assert(
+				rect.left >= bounds.left &&
+					rect.right <= bounds.right &&
+					rect.top >= bounds.top &&
+					rect.bottom <= bounds.bottom,
+				"folder fit cut off part of the frame",
+			);
+			assert(
+				!host.querySelector(".gg-note.is-active") &&
+					host.querySelector(".gg-fit-pins").hidden,
+				"an older creation or a pin remained active",
+			);
+			host.style.display = "none";
+			await new Promise((resolve) =>
+				requestAnimationFrame(() => requestAnimationFrame(resolve)),
+			);
+			assert(
+				!frame.classList.contains("is-pin-highlighted"),
+				"hiding the scene did not clear the creation",
+			);
+			host.style.display = "";
+			const slowCreation = graph.captureCreationReveal();
+			const next = graph.setData({
+				...data,
+				notes: [...data.notes, note("Later.md")],
+			});
+			graph.captureCreationReveal()({ kind: "file", path: "Later.md" });
+			host.querySelector('[aria-label="Уменьшить"]').click();
+			const manual = stage.getAttribute("transform");
+			await next;
+			slowCreation({ kind: "file", path: "Later.md" });
+			assert(
+				!host
+					.querySelector('[data-note="Later.md"]')
+					.classList.contains("is-active"),
+				"manual zoom did not cancel a waiting creation",
+			);
+			assert(
+				stage.getAttribute("transform") === manual,
+				"waiting creation overrode the manual view",
+			);
+		},
+	);
+
+	await checkGraph(
+		"Fit pins shares the Fit frame and centers a dot in the folder pin color",
+		({ host }) => {
+			host.querySelector(".gg-folder-pin").click();
+			const button = host.querySelector(".gg-fit-pins");
+			const frame = button.querySelector("svg path");
+			const dot = button.querySelector("svg circle");
+			const regularFrame =
+				button.previousElementSibling.querySelector("svg path");
+			assert(dot, "Fit pins needs a circular center");
+			assert(
+				frame.getAttribute("d") === regularFrame.getAttribute("d"),
+				"the two Fit buttons have different frames",
+			);
+			const center = (element) => {
+				const { x, y, width, height } = element.getBoundingClientRect();
+				return { x: x + width / 2, y: y + height / 2 };
+			};
+			const target = center(button);
+			for (const element of [frame, dot]) {
+				const { x, y } = center(element);
+				assert(
+					Math.abs(x - target.x) < 0.01 &&
+						Math.abs(y - target.y) < 0.01,
+					"a part of the icon is off-center",
+				);
+			}
+			const folder = host.querySelector(".gg-folder-frame");
+			for (const light of [false, true]) {
+				host.classList.toggle("theme-light", light);
+				const color = getComputedStyle(folder).stroke;
+				const { fill, stroke } = getComputedStyle(dot);
+				assert(
+					color !== "none" && fill === color && stroke === "none",
+					"the dot should use the folder pin fill in both themes",
+				);
+			}
+		},
+		{ folders: ["Empty"], notes: [], links: [] },
+	);
+
+	await checkGraph(
+		"Fit pins centers the selected cards and full folder frames",
+		async ({ host, graph }) => {
+			const fit = host.querySelector(".gg-fit-pins");
+			assert(fit && fit.hidden, "Fit pins must start hidden");
+			const fitAll = host.querySelector(
+				'[aria-label="Вписать граф в окно"]',
+			);
+			const stage = host.querySelector(".gg-stage");
+			const card = (path) => host.querySelector(`[data-note="${path}"]`);
+			const file = card("Far/preview.png");
+			const folder = host.querySelector('[data-folder="A"]');
+			const empty = host.querySelector('[data-folder="Only empty"]');
+			const folderFrame = (path) =>
+				host.querySelector(`[data-folder-frame="${path}"]`);
+			const pin = (element) =>
+				element.querySelector('input[type="checkbox"]');
+			const pinBox = (element) => pin(element).closest("foreignObject");
+			const frame = file.querySelector(".gg-note-card");
+			const preferences = { layoutBalance: 0, blockSpacing: 112 };
+			await graph.applyLayoutState(preferences, preferences, "idle", {
+				imagePreviews: true,
+			});
+			assert(
+				file.querySelector(".gg-image-preview"),
+				"fixture needs an image preview card",
+			);
+			fitAll.click();
+			const transform = () => stage.getAttribute("transform");
+			const whole = transform();
+			const assertFit = (elements, fillsViewport = false) => {
+				const axis = (edge, calc) =>
+					calc(
+						...elements.map(
+							(element) => element.getBoundingClientRect()[edge],
+						),
+					);
+				const left = axis("left", Math.min);
+				const right = axis("right", Math.max);
+				const top = axis("top", Math.min);
+				const bottom = axis("bottom", Math.max);
+				const viewport = host
+					.querySelector(".gg-canvas")
+					.getBoundingClientRect();
+				const safeRight = host
+					.querySelector(".gg-zoom-controls")
+					.getBoundingClientRect().left;
+				const safeTop = host
+					.querySelector(".gg-search-panel")
+					.getBoundingClientRect().bottom;
+				assert(
+					left >= viewport.left &&
+						right <= safeRight &&
+						top >= safeTop &&
+						bottom <= viewport.bottom &&
+						Math.abs(left + right - viewport.left - safeRight) <
+							1 &&
+						Math.abs(top + bottom - safeTop - viewport.bottom) < 1,
+					"pinned bounds were cropped or off-center",
+				);
+				if (fillsViewport) {
+					const occupancy = Math.max(
+						(right - left) / (safeRight - viewport.left),
+						(bottom - top) / (viewport.bottom - safeTop),
+					);
+					assert(
+						occupancy >= 0.899,
+						"the pinned folder left too much unused space",
+					);
+				}
+			};
+			pin(file).click();
+			assert(
+				!fit.hidden &&
+					fit.previousElementSibling === fitAll &&
+					transform() === whole,
+				"pinning should reveal the button without moving the camera",
+			);
+			fit.click();
+			assert(
+				stage.getScreenCTM().a === 1 && transform() !== whole,
+				"a single small card should fit at 100%",
+			);
+			assertFit([frame, pinBox(file)]);
+			pin(file).click();
+			pin(folder).click();
+			fit.click();
+			assertFit(
+				[folderFrame("A"), pinBox(folder), folderFrame("A/Child")],
+				true,
+			);
+			pin(folder).click();
+			pin(empty).click();
+			fit.click();
+			assertFit([folderFrame("Only empty"), pinBox(empty)], true);
+			const enlarged = stage.getScreenCTM().a;
+			assert(
+				enlarged > 2.5,
+				"the empty folder fixture should exceed the manual zoom limit",
+			);
+			host.querySelector('[aria-label="Увеличить"]').click();
+			assert(
+				stage.getScreenCTM().a === enlarged,
+				"zooming in reduced the fitted scale",
+			);
+			host.querySelector('[aria-label="Уменьшить"]').click();
+			assert(
+				Math.abs(stage.getScreenCTM().a - enlarged / 1.2) < 0.001,
+				"zooming out jumped to the manual zoom limit",
+			);
+			host.querySelector('[aria-label="Увеличить"]').click();
+			assert(
+				Math.abs(stage.getScreenCTM().a - enlarged) < 0.001,
+				"zooming back in did not restore the fitted scale",
+			);
+			const search = host.querySelector(".gg-search");
+			search.value = "unrelated";
+			search.dispatchEvent(new Event("input"));
+			pressKey(search, "Enter");
+			fitAll.click();
+			search.focus();
+			pressKey(search, "Escape");
+			host.querySelector('[aria-label="Уменьшить"]').click();
+			host.querySelector('[aria-label="Увеличить"]').click();
+			assert(
+				Math.abs(stage.getScreenCTM().a - enlarged) < 0.001,
+				"restoring the camera from search lost the fitted zoom limit",
+			);
+			pin(empty).click();
+			pin(file).click();
+			pin(folder).click();
+			search.value = "unrelated";
+			search.dispatchEvent(new Event("input"));
+			fit.click();
+			assertFit(
+				[frame, pinBox(file), folderFrame("A"), pinBox(folder)],
+				true,
+			);
+			assert(
+				pin(file).checked &&
+					pin(folder).checked &&
+					search.value === "unrelated",
+				"Fit pins changed search or pin state",
+			);
+			fitAll.click();
+			assert(
+				transform() === whole,
+				"ordinary Fit changed its whole-graph behavior",
+			);
+			host.querySelector(".gg-canvas").dispatchEvent(
+				new WheelEvent("wheel", { deltaY: -2000, cancelable: true }),
+			);
+			assert(
+				stage.getScreenCTM().a === 2.5,
+				"ordinary Fit retained the enlarged folder's zoom limit",
+			);
+			const pending = graph.setLayoutBalance(-100);
+			assert(
+				host.querySelector(".gg-canvas").getAttribute("aria-busy") ===
+					"true",
+				"fixture needs an in-flight layout",
+			);
+			fit.click();
+			await pending;
+			assertFit(
+				[frame, pinBox(file), folderFrame("A"), pinBox(folder)],
+				true,
+			);
+		},
+		{
+			folders: ["A/Child", "Only empty"],
+			notes: [
+				note("A/Child/index.md"),
+				note("Far/preview.png"),
+				note("Unrelated.md"),
+			],
+			links: [{ source: "Far/preview.png", target: "Unrelated.md" }],
+		},
+		{
+			imageResource: () =>
+				"data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7",
+		},
+	);
+
+	await checkGraph(
+		"the Fit pins button is reachable in a short pane and hides with focus recovery",
+		async ({ host, graph }) => {
+			host.style.cssText = "width:300px;height:140px";
+			const fit = host.querySelector(".gg-fit-pins");
+			const fitAll = host.querySelector(
+				'[aria-label="Вписать граф в окно"]',
+			);
+			const zoom = host.querySelector(".gg-zoom-controls");
+			const pin = host.querySelector(
+				'[data-folder="Empty"] .gg-folder-pin',
+			);
+			const visible = () => fit.getClientRects().length > 0;
+			assert(fit && !visible(), "Fit pins occupies space without pins");
+			pin.click();
+			fit.focus();
+			const fitBounds = fit.getBoundingClientRect();
+			const viewport = host
+				.querySelector(".gg-viewport")
+				.getBoundingClientRect();
+			assert(
+				visible() &&
+					document.activeElement === fit &&
+					fitBounds.top >= zoom.getBoundingClientRect().top &&
+					fitBounds.bottom <=
+						Math.min(
+							viewport.bottom,
+							zoom.getBoundingClientRect().bottom,
+						) +
+							0.5,
+				"Fit pins cannot be reached or is clipped in a short pane",
+			);
+			fit.click();
+			host.querySelector(".gg-clear-pins").click();
+			assert(
+				!visible() &&
+					document.activeElement === fitAll &&
+					fitAll.getBoundingClientRect().bottom <=
+						zoom.getBoundingClientRect().bottom + 0.5 &&
+					zoom.getBoundingClientRect().bottom <=
+						viewport.bottom + 0.5,
+				"clearing the last pin did not hide the button and restore focus",
+			);
+			pin.click();
+			fit.focus();
+			await graph.setData({ folders: ["Renamed"], notes: [], links: [] });
+			assert(
+				!visible() && document.activeElement === fitAll,
+				"deleting the last pinned path left the action visible or focus lost",
+			);
+		},
+		{ folders: ["Empty"], notes: [], links: [] },
+	);
+
+	await checkGraph(
+		"Fit pins uses the space below a settings panel in a narrow tall pane",
+		({ host }) => {
+			host.style.cssText = "width:300px;height:1400px";
+			host.querySelector(".gg-note-pin").click();
+			host.querySelector(".gg-settings-toggle").click();
+			host.querySelector(".gg-fit-pins").click();
+			const panel = host
+				.querySelector(".gg-settings-panel")
+				.getBoundingClientRect();
+			const card = host
+				.querySelector(".gg-note-card")
+				.getBoundingClientRect();
+			const canvas = host
+				.querySelector(".gg-canvas")
+				.getBoundingClientRect();
+			assert(
+				card.width > 190 &&
+					card.top > panel.bottom &&
+					card.bottom <= canvas.bottom,
+				"the camera used a sliver beside Settings instead of the open canvas below it",
+			);
+		},
+		{ folders: [], notes: [note("A.md")], links: [] },
+	);
+
 	await checkGraph(
 		"the clicked folder header stays in place when packing moves its block",
 		async ({ host, graph }) => {

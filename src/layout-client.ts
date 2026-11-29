@@ -55,6 +55,7 @@ export class LayoutClient {
 		collapsedFolders: readonly string[] = [],
 		imagePreviews = false,
 		fileSortOrder = DEFAULT_FILE_SORT_ORDER,
+		showNoteProperties = false,
 	): Promise<GridLayout> {
 		if (this.disposed) {
 			return Promise.reject(cancelled());
@@ -67,6 +68,7 @@ export class LayoutClient {
 			collapsedFolders,
 			imagePreviews,
 			fileSortOrder,
+			showNoteProperties,
 		);
 	}
 
@@ -86,6 +88,7 @@ export class LayoutClient {
 		collapsedFolders: readonly string[] = [],
 		imagePreviews = false,
 		fileSortOrder = DEFAULT_FILE_SORT_ORDER,
+		showNoteProperties = false,
 	): Promise<GridLayout> {
 		if (this.disposed) {
 			return Promise.reject(cancelled());
@@ -104,6 +107,7 @@ export class LayoutClient {
 				collapsedFolders: [...collapsedFolders],
 				imagePreviews,
 				fileSortOrder,
+				showNoteProperties,
 				resolve,
 				reject,
 			};
@@ -130,6 +134,7 @@ export class LayoutClient {
 			active.revision === pending.revision &&
 			active.blockSpacing === pending.blockSpacing &&
 			active.imagePreviews === pending.imagePreviews &&
+			active.showNoteProperties === pending.showNoteProperties &&
 			sameFolderPaths(
 				active.collapsedFolders,
 				pending.collapsedFolders,
@@ -193,6 +198,7 @@ export class LayoutClient {
 				collapsedFolders: request.collapsedFolders,
 				imagePreviews: request.imagePreviews,
 				fileSortOrder: request.fileSortOrder,
+				showNoteProperties: request.showNoteProperties,
 			};
 			if (request.revision !== this.sentRevision) {
 				message.data = request.data;

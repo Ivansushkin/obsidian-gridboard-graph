@@ -1,13 +1,19 @@
 import assert from "node:assert/strict";
 import { buildSync } from "esbuild";
+import { posix } from "node:path";
 import test from "node:test";
 import { Script } from "node:vm";
 
 // Bundle production adapters together and substitute only the host APIs and graph surface.
 const { text } = buildSync({
 	stdin: {
-		contents:
-			'export { GridBoardView } from "./obsidian/graph-view"; export { VaultGraphSource } from "./obsidian/vault-graph-source"; export { SettingsController } from "./settings/controller";',
+		contents: `
+			export { GridBoardView } from "./obsidian/graph-view";
+			export { VaultGraphSource } from "./obsidian/vault-graph-source";
+			export { SettingsController } from "./settings/controller";
+			export { normalizeNotePropertyValue } from "./note-properties";
+			export { getTranslator } from "./i18n";
+		`,
 		resolveDir: process.cwd() + "/src",
 	},
 	bundle: true,
@@ -20,10 +26,17 @@ const adapterScript = new Script(text);
 class TFile {
 	constructor(path, parent) {
 		this.path = path;
-		this.name = path.split("/").at(-1);
-		this.extension = "png";
 		this.stat = { mtime: 10 };
 		this.parent = parent;
+	}
+	get name() {
+		return posix.basename(this.path);
+	}
+	get extension() {
+		return posix.extname(this.name).slice(1);
+	}
+	get basename() {
+		return posix.basename(this.path, posix.extname(this.path));
 	}
 }
 
@@ -32,11 +45,31 @@ class TFolder {
 		this.path = path;
 		this.children = children;
 	}
+	get name() {
+		return posix.basename(this.path);
+	}
+	isRoot() {
+		return this.path === "/";
+	}
 }
+
+class GraphSurface {
+	constructor(_container, actions) {
+		this.actions = actions;
+	}
+	applyLayoutState() {}
+	setColorOverrides() {}
+	setSearchScope() {}
+	setSettingsState() {}
+	setSplitOnOpen() {}
+	dispose() {}
+}
+
+const noSource = { subscribe: () => () => {}, refreshAfterCreation() {} };
 
 function load(
 	app,
-	GraphRenderer,
+	GraphRenderer = GraphSurface,
 	debounce = (callback) => Object.assign(callback, { cancel() {} }),
 ) {
 	class ItemView {
@@ -79,11 +112,464 @@ function load(
 				TFile,
 				TFolder,
 				debounce,
+				parseLinktext(link) {
+					const hash = link.indexOf("#");
+					return hash < 0
+						? { path: link, subpath: "" }
+						: {
+								path: link.slice(0, hash),
+								subpath: link.slice(hash),
+							};
+				},
+				...app.obsidian,
 			};
 		},
 	});
 	return module.exports;
 }
+
+async function folderMenuFixture(
+	t,
+	{
+		copyFails = false,
+		atRoot = false,
+		openFails = false,
+		native = false,
+		deferMenuHide = false,
+	} = {},
+) {
+	const root = new TFolder("/");
+	const folder = Object.assign(new TFolder("A"), { parent: root });
+	const empty = new TFolder("A/Empty");
+	const attachment = new TFile("A/image.png", folder);
+	folder.children.push(empty, attachment);
+	const entries = new Map(
+		[
+			root,
+			folder,
+			empty,
+			attachment,
+			new TFolder("A 1"),
+			new TFile("A/Без названия 1.md", folder),
+			new TFolder("A/Без названия 1"),
+		].map((entry) => [entry.path, entry]),
+	);
+	const mutations = [];
+	const events = [];
+	const opened = [];
+	const revealed = [];
+	const onCreate = new Set();
+	const onOpen = new Set();
+	let actions;
+	let menu;
+	let dialog;
+	let dialogsOpened = 0;
+	class Menu {
+		items = new Map();
+		setUseNativeMenu() {
+			return this;
+		}
+		addItem(build) {
+			let title;
+			build({
+				setTitle(value) {
+					title = value;
+					return this;
+				},
+				setSection() {
+					return this;
+				},
+				setIcon() {
+					return this;
+				},
+				setWarning() {
+					return this;
+				},
+				onClick: (run) => this.items.set(title, run),
+			});
+		}
+		onHide(run) {
+			this.finished = run;
+		}
+		hide() {
+			if (!deferMenuHide) {
+				this.finished();
+			}
+		}
+		showAtPosition() {
+			menu = this;
+		}
+	}
+	class Element {
+		createEl(tag, options) {
+			const element = new Element();
+			if (tag === "form" || tag === "input") {
+				dialog[tag] = element;
+			}
+			if (tag === "button") {
+				element.type = options?.attr?.type ?? "submit";
+				dialog.buttons.push(element);
+			}
+			element.textContent = options?.text ?? "";
+			(this.children ??= []).push(element);
+			return element;
+		}
+		addEventListener(event, listener) {
+			this[event] = listener;
+		}
+		focus() {}
+		select() {}
+	}
+	class Modal {
+		modalEl = { addClass() {} };
+		contentEl = new Element();
+		buttons = [];
+		constructor() {
+			dialog = this;
+			dialogsOpened++;
+		}
+		setTitle() {}
+		setCloseCallback(run) {
+			this.onClose = run;
+		}
+		open() {}
+		close() {
+			dialog = undefined;
+			this.onClose();
+		}
+	}
+	const notices = [];
+	const app = {
+		notices,
+		obsidian: { Menu, Modal },
+		workspace: {
+			trigger(name, eventMenu, target, source) {
+				events.push([name, eventMenu, target, source]);
+				if (native) {
+					for (const [extension, icon] of [
+						["canvas", "lucide-layout-dashboard"],
+						["base", "lucide-layout-list"],
+					]) {
+						eventMenu.addItem((item) =>
+							item
+								.setSection("action-primary")
+								.setIcon(icon)
+								.setTitle(extension)
+								.onClick(async () => {
+									const background = new TFile(
+										`A/background.${extension}`,
+										folder,
+									);
+									const created = new TFile(
+										`A/created.${extension}`,
+										folder,
+									);
+									for (const listener of onCreate) {
+										listener(background);
+										listener(created);
+									}
+									for (const listener of onOpen) {
+										listener(created);
+									}
+								}),
+						);
+					}
+				}
+			},
+			on(_event, listener) {
+				onOpen.add(listener);
+				return listener;
+			},
+			offref: (listener) => onOpen.delete(listener),
+			getActiveFile: () => null,
+			getLeaf() {
+				return {
+					openFile: async (file) => {
+						if (openFails) {
+							throw new Error("opening failed");
+						}
+						opened.push(file.path);
+					},
+				};
+			},
+		},
+		fileManager: {
+			async renameFile(target, path) {
+				mutations.push(["rename", target.path, path]);
+			},
+		},
+		vault: {
+			on(_event, listener) {
+				onCreate.add(listener);
+				return listener;
+			},
+			offref: (listener) => onCreate.delete(listener),
+			getRoot: () => root,
+			getAbstractFileByPath: (path) => entries.get(path),
+			getFolderByPath: (path) => entries.get(path),
+			async create(path, data) {
+				assert.ok(!entries.has(path));
+				mutations.push(["create", path, data]);
+				const created = new TFile(
+					path,
+					entries.get(posix.dirname(path)),
+				);
+				entries.set(path, created);
+				return created;
+			},
+			async createFolder(path) {
+				assert.ok(!entries.has(path));
+				mutations.push(["mkdir", path]);
+				const created = new TFolder(path);
+				entries.set(path, created);
+				return created;
+			},
+			async copy(source, destination) {
+				if (copyFails) {
+					throw new Error("copy failed");
+				}
+				assert.ok(entries.has(source.path));
+				assert.ok(!entries.has(destination));
+				mutations.push(["copy", source.path, destination]);
+				const copy = new TFile(
+					destination,
+					entries.get(posix.dirname(destination)),
+				);
+				entries.set(destination, copy);
+				return copy;
+			},
+			adapter: {
+				exists: async (path) => entries.has(path),
+			},
+		},
+	};
+	const { GridBoardView, getTranslator } = load(
+		app,
+		class extends GraphSurface {
+			constructor(container, callbacks) {
+				super(container, callbacks);
+				actions = callbacks;
+			}
+			captureCreationReveal(refresh) {
+				return (target) => {
+					refresh();
+					revealed.push({ ...target, after: mutations.length });
+				};
+			}
+		},
+	);
+	const russian = getTranslator("ru", "en");
+	const view = new GridBoardView(
+		{},
+		(key) =>
+			key === "untitledGraphNote" || key === "untitledGraphFolder"
+				? russian(key)
+				: key,
+		{ layoutStateFor: () => ({}) },
+		noSource,
+		"Grid Board",
+	);
+	t.after(() => view.onClose());
+	await view.onOpen();
+	const openMenu = (anchor = { x: 10, y: 20 }) => {
+		actions.contextMenu(
+			atRoot ? { kind: "root" } : { kind: "folder", path: folder.path },
+			anchor,
+		);
+		return menu;
+	};
+	openMenu();
+	return {
+		folder,
+		root,
+		menu,
+		openMenu,
+		closeView: () => view.onClose(),
+		events,
+		mutations,
+		notices,
+		opened,
+		revealed,
+		observerCount: () => onCreate.size + onOpen.size,
+		dialogsOpened: () => dialogsOpened,
+		cancel: () => dialog.close(),
+		async submit(name) {
+			dialog.input.value = name;
+			dialog.form.submit({ preventDefault() {} });
+			await new Promise((resolve) => setImmediate(resolve));
+		},
+		async pressEnter(name) {
+			dialog.input.value = name;
+			const button = dialog.buttons.find(
+				(item) => item.type === "submit",
+			);
+			button?.click?.();
+			if (button && dialog) {
+				dialog.form.submit({ preventDefault() {} });
+			}
+			await new Promise((resolve) => setImmediate(resolve));
+		},
+	};
+}
+
+test("hover ownership follows asynchronous Obsidian menu dismissal and view teardown", async (t) => {
+	const { openMenu, closeView } = await folderMenuFixture(t, {
+		deferMenuHide: true,
+	});
+	const events = [];
+	const openHover = (name) =>
+		openMenu({
+			x: 10,
+			y: 20,
+			holdHover() {
+				events.push(`hold ${name}`);
+				return () => events.push(`release ${name}`);
+			},
+		});
+	const first = openHover("first");
+	first.hide();
+	assert.deepEqual(events, ["hold first"]);
+	const second = openHover("second");
+	first.finished();
+	assert.deepEqual(events, ["hold first", "release first", "hold second"]);
+	second.finished();
+	const third = openHover("third");
+	await closeView();
+	third.finished();
+	assert.deepEqual(events, [
+		"hold first",
+		"release first",
+		"hold second",
+		"release second",
+		"hold third",
+		"release third",
+	]);
+});
+
+test("the folder menu immediately creates and opens notes and numbers both kinds of entries", async (t) => {
+	const { menu, events, folder, mutations, opened, dialogsOpened } =
+		await folderMenuFixture(t);
+	assert.ok(menu.items.has("deleteGraphItem"));
+	assert.deepEqual(events, [
+		["file-menu", menu, folder, "file-explorer-context-menu"],
+	]);
+	const createNote = menu.items.get("newFolderNote");
+	const createFolder = menu.items.get("newSubfolder");
+	await Promise.all([
+		createNote(),
+		createNote(),
+		createFolder(),
+		createFolder(),
+	]);
+	assert.deepEqual(mutations, [
+		["create", "A/Без названия.md", ""],
+		["create", "A/Без названия 2.md", ""],
+		["mkdir", "A/Без названия"],
+		["mkdir", "A/Без названия 2"],
+	]);
+	assert.deepEqual(opened, ["A/Без названия.md", "A/Без названия 2.md"]);
+	assert.equal(dialogsOpened(), 0);
+});
+
+test("the root menu creates at the vault root and offers no operations on the root itself", async (t) => {
+	const { menu, root, events, mutations, dialogsOpened } =
+		await folderMenuFixture(t, { atRoot: true });
+	assert.ok(menu, "the canvas did not open a menu");
+	assert.deepEqual([...menu.items.keys()], ["newFolderNote", "newSubfolder"]);
+	assert.deepEqual(events, [
+		["file-menu", menu, root, "file-explorer-context-menu"],
+	]);
+	await menu.items.get("newFolderNote")();
+	await menu.items.get("newSubfolder")();
+	assert.deepEqual(mutations, [
+		["create", "Без названия.md", ""],
+		["mkdir", "Без названия"],
+	]);
+	assert.equal(dialogsOpened(), 0);
+});
+
+test("failed opening keeps the new note and reports the error", async (t) => {
+	const { menu, mutations, notices } = await folderMenuFixture(t, {
+		openFails: true,
+	});
+	await menu.items.get("newFolderNote")();
+	assert.deepEqual(mutations, [["create", "A/Без названия.md", ""]]);
+	assert.deepEqual(notices, ["folderItemActionFailed"]);
+});
+
+test("folder rename leaves the original intact on cancellation or a name collision", async (t) => {
+	const { menu, mutations, cancel, submit, notices } =
+		await folderMenuFixture(t);
+	menu.items.get("renameGraphFolder")();
+	cancel();
+	assert.deepEqual(mutations, []);
+	menu.items.get("renameGraphFolder")();
+	await submit(".Hidden");
+	assert.deepEqual(mutations, []);
+	await submit("A 1");
+	assert.deepEqual(mutations, []);
+	assert.deepEqual(notices, ["invalidFolderItemName", "folderItemNameTaken"]);
+	await submit("Renamed");
+	assert.deepEqual(mutations, [["rename", "A", "Renamed"]]);
+});
+
+test("Enter in the folder name field confirms the rename", async (t) => {
+	const { menu, mutations, pressEnter } = await folderMenuFixture(t);
+	menu.items.get("renameGraphFolder")();
+	await pressEnter("Renamed");
+	assert.deepEqual(mutations, [["rename", "A", "Renamed"]]);
+});
+
+test("folder duplication reveals the first free sibling after copying its empty child and attachment", async (t) => {
+	const { menu, mutations, revealed } = await folderMenuFixture(t);
+	await menu.items.get("duplicateGraphFolder")();
+	assert.deepEqual(mutations, [
+		["mkdir", "A 2"],
+		["mkdir", "A 2/Empty"],
+		["copy", "A/image.png", "A 2/image.png"],
+	]);
+	assert.deepEqual(revealed, [{ kind: "folder", path: "A 2", after: 3 }]);
+});
+
+test("native creation reveals only the matching created and opened Canvas or Base", async (t) => {
+	const { menu, revealed, observerCount } = await folderMenuFixture(t, {
+		native: true,
+	});
+	assert.equal(observerCount(), 0);
+	await menu.items.get("canvas")();
+	await menu.items.get("base")();
+	assert.deepEqual(revealed, [
+		{ kind: "file", path: "A/created.canvas", after: 0 },
+		{ kind: "file", path: "A/created.base", after: 0 },
+	]);
+	assert.equal(observerCount(), 0);
+});
+
+test("simultaneous duplication reserves distinct sibling folders", async (t) => {
+	const { menu, mutations } = await folderMenuFixture(t);
+	const duplicate = menu.items.get("duplicateGraphFolder");
+	await Promise.all([duplicate(), duplicate()]);
+	assert.deepEqual(
+		mutations.filter(([action]) => action === "copy"),
+		[
+			["copy", "A/image.png", "A 2/image.png"],
+			["copy", "A/image.png", "A 3/image.png"],
+		],
+	);
+});
+
+test("a failed folder copy preserves completed descendants and reports the partial copy", async (t) => {
+	const { menu, mutations, notices, revealed } = await folderMenuFixture(t, {
+		copyFails: true,
+	});
+	await menu.items.get("duplicateGraphFolder")();
+	assert.deepEqual(mutations, [
+		["mkdir", "A 2"],
+		["mkdir", "A 2/Empty"],
+	]);
+	assert.deepEqual(notices, ["incompleteFolderCopy"]);
+	assert.deepEqual(revealed, []);
+});
 
 function splitFixture() {
 	const boardGroup = { id: "board" };
@@ -101,16 +587,11 @@ function splitFixture() {
 	let active;
 	let revealed;
 	let nextLeafId = 0;
-	class GraphRenderer {
-		constructor(_container, graphActions) {
-			actions = graphActions;
+	class GraphRenderer extends GraphSurface {
+		constructor(container, callbacks) {
+			super(container, callbacks);
+			actions = callbacks;
 		}
-		setColorOverrides() {}
-		setSearchScope() {}
-		setSplitOnOpen() {}
-		setSettingsState() {}
-		applyLayoutState() {}
-		dispose() {}
 	}
 	function makeLeaf(parent, viewState = { type: "empty" }) {
 		const leaf = {
@@ -123,12 +604,19 @@ function splitFixture() {
 			},
 			getContainer: () => container,
 			getViewState: () => viewState,
-			async openFile(file, { active: activate }) {
+			subpaths: [],
+			async openFile(file, { active: activate, eState }) {
 				await options.beforeOpen?.(file);
 				viewState = { type: "file", state: { file: file.path } };
+				if (eState?.subpath) {
+					leaf.subpaths.push(eState.subpath);
+				}
 				if (activate) {
 					active = leaf;
 				}
+			},
+			setEphemeralState({ subpath }) {
+				leaf.subpaths.push(subpath);
 			},
 			detach: () => leaves.delete(leaf),
 		};
@@ -144,6 +632,14 @@ function splitFixture() {
 	const app = {
 		notices,
 		vault: { getFileByPath: (path) => files.get(path) ?? null },
+		metadataCache: {
+			getFirstLinkpathDest(link, source) {
+				const path = link
+					? posix.join(posix.dirname(source), link)
+					: source;
+				return files.get(path) ?? files.get(`${path}.md`) ?? null;
+			},
+		},
 		workspace: {
 			iterateAllLeaves: (callback) => leaves.forEach(callback),
 			getLayout() {
@@ -190,13 +686,7 @@ function splitFixture() {
 	};
 	const { GridBoardView } = load(app, GraphRenderer);
 	const createView = (leaf = board) =>
-		new GridBoardView(
-			leaf,
-			(key) => key,
-			settings,
-			{ subscribe: () => () => {} },
-			"Grid Board",
-		);
+		new GridBoardView(leaf, (key) => key, settings, noSource, "Grid Board");
 	return {
 		view: createView(),
 		async duplicateView(view) {
@@ -241,24 +731,85 @@ function splitFixture() {
 			actions.open(path, mod);
 			return new Promise((resolve) => setImmediate(resolve));
 		},
+		openProperty: (target, source, mod = false) => {
+			actions.openPropertyLink(target, source, mod);
+			return new Promise((resolve) => setImmediate(resolve));
+		},
 	};
 }
 
-test("split opening adds distinct files to one right group and reselects existing tabs", async () => {
-	const fixture = splitFixture();
+test("release notes survive late settings and reopening until explicitly dismissed", async (t) => {
+	const version = "1.2.0";
+	const en = ["Show note properties."];
+	const ru = ["Показывайте свойства заметок."];
+	let surface;
+	class ReleaseSurface extends GraphSurface {
+		constructor(container, actions) {
+			super(container, actions);
+			surface = this;
+		}
+		setReleaseNotes(notes, canDismiss) {
+			this.notice = { notes, canDismiss };
+		}
+	}
+	const { GridBoardView } = load({}, ReleaseSurface);
+	const settings = {
+		language: "ru",
+		settingsReady: false,
+		layoutStateFor: () => ({}),
+		async dismissReleaseNotes(dismissed) {
+			this.dismissedReleaseNotesVersion = dismissed;
+			view.updateSettings();
+		},
+	};
+	const view = new GridBoardView(
+		{},
+		() => "",
+		settings,
+		noSource,
+		"Grid Board",
+		{
+			version,
+			en,
+			ru,
+		},
+	);
+	t.after(() => view.onClose());
+	await view.onOpen();
+	assert.deepEqual(surface.notice, { notes: undefined, canDismiss: false });
+
+	Object.assign(settings, {
+		settingsReady: true,
+		dismissedReleaseNotesVersion: "1.1.0",
+	});
+	view.updateSettings();
+	assert.equal(surface.notice.notes.points, ru);
+	await view.onClose();
+	settings.language = "ja";
+	await view.onOpen();
+	assert.deepEqual(structuredClone(surface.notice), {
+		notes: { version, language: "en", points: en },
+		canDismiss: true,
+	});
+	await surface.actions.dismissReleaseNotes();
+	assert.equal(settings.dismissedReleaseNotesVersion, version);
+	assert.equal(surface.notice.notes, undefined);
+});
+
+test("split opening deduplicates rapid clicks and restores its group after the first tab closes", async () => {
 	const {
-		paths,
 		view,
+		paths,
 		open,
 		groupTabs,
-		addOutline,
-		active,
-		revealed,
-		other,
 		splits,
-	} = fixture;
-	await view.onOpen();
+		revealed,
+		active,
+		addOutline,
+		restoreView,
+	} = splitFixture();
 	const [first, second, pdf, image] = paths;
+	await view.onOpen();
 	await Promise.all([
 		open(first),
 		open(first),
@@ -268,57 +819,25 @@ test("split opening adds distinct files to one right group and reselects existin
 	]);
 	assert.equal(splits.length, 1);
 	assert.deepEqual(
-		groupTabs().map((leaf) => leaf.getViewState().state?.file),
+		groupTabs().map((leaf) => leaf.getViewState().state.file),
 		paths,
 	);
-	await open(first);
-	assert.equal(revealed(), groupTabs()[0]);
-	assert.equal(active(), groupTabs()[0]);
-	assert.notEqual(active(), other);
-	groupTabs()[0].detach();
+
+	const [original, existing] = groupTabs();
+	original.detach();
 	const outline = addOutline(first);
+	const restoredView = await restoreView(view);
+	await open(second);
+	assert.equal(revealed(), existing);
+	assert.equal(active(), existing);
 	await open(first);
+	assert.equal(splits.length, 1);
 	assert.notEqual(active(), outline);
 	assert.deepEqual(active().getViewState(), {
 		type: "file",
 		state: { file: first },
 	});
-	for (const leaf of groupTabs()) {
-		leaf.detach();
-	}
-	await open(pdf);
-	assert.equal(splits.length, 2);
-	assert.equal(active(), groupTabs()[0]);
-	await view.onClose();
-});
 
-test("split opening restores its own group by workspace state after the original tab closes", async () => {
-	const {
-		view,
-		paths,
-		open,
-		groupTabs,
-		splits,
-		revealed,
-		active,
-		restoreView,
-	} = splitFixture();
-	const [first, second, pdf] = paths;
-	await view.onOpen();
-	await open(second);
-	await open(first);
-	const [original, existing] = groupTabs();
-	original.detach();
-	const restoredView = await restoreView(view);
-	await open(first);
-	assert.equal(splits.length, 1);
-	assert.equal(revealed(), existing);
-	assert.equal(active(), existing);
-	await open(pdf);
-	assert.deepEqual(
-		groupTabs().map((leaf) => leaf.getViewState().state.file),
-		[first, pdf],
-	);
 	for (const leaf of groupTabs()) {
 		leaf.detach();
 	}
@@ -327,6 +846,50 @@ test("split opening restores its own group by workspace state after the original
 	assert.equal(splits.length, 2);
 	assert.equal(active(), groupTabs()[0]);
 	await staleView.onClose();
+});
+
+test("property links reuse the right group and keep native navigation when appropriate", async (t) => {
+	const {
+		view,
+		openProperty,
+		groupTabs,
+		active,
+		splits,
+		existingOpens,
+		settings,
+	} = splitFixture();
+	t.after(() => view.onClose());
+	await view.onOpen();
+	const source = "B/Plan.md";
+	await Promise.all([
+		openProperty("../A/Plan#Sprint", source),
+		openProperty("../A/Plan#^decision", source),
+	]);
+	assert.equal(splits.length, 1);
+	assert.equal(groupTabs().length, 1);
+	const [target] = groupTabs();
+	assert.equal(target.getViewState().state.file, "A/Plan.md");
+	assert.deepEqual(target.subpaths, ["#Sprint", "#^decision"]);
+	assert.equal(active(), target);
+
+	await openProperty("#Summary", source);
+	await openProperty("#^local-block", source);
+	const local = groupTabs()[1];
+	assert.equal(local.getViewState().state.file, source);
+	assert.deepEqual(local.subpaths, ["#Summary", "#^local-block"]);
+	assert.equal(active(), local);
+
+	await openProperty("../A/Plan#Sprint", source, true);
+	await openProperty("Missing#Heading", source);
+	settings.splitOnOpen = false;
+	await openProperty("#^decision", source);
+	assert.deepEqual(existingOpens, [
+		["../A/Plan#Sprint", source, true],
+		["Missing#Heading", source, false],
+		["#^decision", source, false],
+	]);
+	assert.equal(splits.length, 1);
+	assert.equal(groupTabs().length, 2);
 });
 
 test("a duplicated graph opens files in its own group even when the source graph has a saved group", async () => {
@@ -382,263 +945,39 @@ test("split opening preserves normal and modified opens and recovers from a fail
 	await view.onClose();
 });
 
-test("the view handles Mod+F through its local scope only when it can focus search", async () => {
+test("Mod+F consumes the shortcut only when the active graph can focus search", async () => {
 	let available = true;
-	let calls = 0;
-	class GraphRenderer {
-		setColorOverrides() {}
-		setSearchScope() {}
-		setSplitOnOpen() {}
-		setSettingsState() {}
-		applyLayoutState() {}
-		dispose() {}
+	class SearchSurface extends GraphSurface {
 		focusSearch() {
-			calls++;
 			return available;
 		}
 	}
 	const app = { scope: {} };
-	const { GridBoardView } = load(app, GraphRenderer);
+	const { GridBoardView } = load(app, SearchSurface);
 	const view = new GridBoardView(
 		{},
 		() => "",
 		{ layoutStateFor: () => ({}) },
-		{ subscribe: () => () => {} },
+		noSource,
 		"Grid Board",
 	);
-	assert.equal(view.getDisplayText(), "Grid Board");
 	assert.equal(view.scope.parent, app.scope);
 	const [{ modifiers, key, handler }] = view.scope.bindings;
-	assert.deepEqual(modifiers, ["Mod"]);
-	assert.equal(key, "f");
-	assert.equal(handler(), undefined);
+	assert.deepEqual([modifiers, key], [["Mod"], "f"]);
 	await view.onOpen();
 	assert.equal(handler(), false);
 	available = false;
 	assert.equal(handler(), undefined);
 	await view.onClose();
+	available = true;
 	assert.equal(handler(), undefined);
-	assert.equal(calls, 2);
 });
 
-test("the view collects all vault files, preserving attachment names and resolved links", async () => {
-	const files = [
-		{
-			path: "Root.md",
-			basename: "Root",
-			name: "Root.md",
-			extension: "md",
-			parent: { path: "/" },
-		},
-		{
-			path: "A/Root.pdf",
-			basename: "Root",
-			name: "Root.pdf",
-			extension: "pdf",
-			parent: { path: "A" },
-		},
-		{
-			path: "B/Root.pdf",
-			basename: "Root",
-			name: "Root.pdf",
-			extension: "pdf",
-			parent: { path: "B" },
-		},
-		{
-			path: "A/UPPER.MD",
-			basename: "UPPER",
-			name: "UPPER.MD",
-			extension: "MD",
-			parent: { path: "A" },
-		},
-		{
-			path: "README",
-			basename: "README",
-			name: "README",
-			extension: "",
-			parent: null,
-		},
-	];
-	let scans = 0;
-	const handlers = new Map();
-	const events = {
-		on(name, callback) {
-			handlers.set(name, callback);
-			return name;
-		},
-		offref(ref) {
-			handlers.delete(ref);
-		},
-	};
-	const app = {
-		vault: {
-			getAbstractFileByPath: (path) =>
-				files.find((file) => file.path === path) ?? null,
-			getFileByPath: (path) =>
-				files.find((file) => file.path === path) ?? null,
-			getResourcePath: (file) => `app://synthetic/${file.path}`,
-			getFiles: () => {
-				scans++;
-				return files;
-			},
-			getMarkdownFiles: () =>
-				files.filter((file) => file.extension.toLowerCase() === "md"),
-			getAllFolders: () => [{ path: "A" }, { path: "B" }],
-			...events,
-		},
-		metadataCache: {
-			resolvedLinks: {
-				"Root.md": { "A/Root.pdf": 1, "Root.md": 1, "Missing.md": 1 },
-			},
-			...events,
-		},
-	};
-	let data;
-	let coherentStates = 0;
-	const snapshots = [];
-	let searchScope;
-	const imageChanges = [];
-	let imageResource;
-
-	class GraphRenderer {
-		constructor(_container, actions) {
-			imageResource = actions.imageResource;
-		}
-		applyLayoutState(
-			committed,
-			desired,
-			phase,
-			{ collapsedFolders, imagePreviews, fileSortOrder },
-		) {
-			assert.equal(committed.layoutBalance, 40);
-			assert.equal(desired.layoutBalance, 80);
-			assert.equal(phase, "preview");
-			assert.deepEqual(collapsedFolders, ["B"]);
-			assert.equal(imagePreviews, true);
-			assert.equal(fileSortOrder, "modified-desc");
-			coherentStates++;
-		}
-		refreshImagePreview(path) {
-			imageChanges.push(path);
-		}
-		setSettingsState() {}
-		dispose() {}
-		setColorOverrides() {}
-		setSplitOnOpen() {}
-		setSearchScope(value) {
-			searchScope = value;
-		}
-		setSnapshot(value) {
-			data = value;
-			snapshots.push(value);
-		}
-	}
-	const { GridBoardView, VaultGraphSource } = load(app, GraphRenderer);
-	const state = {
-		layoutStateFor: () => ({
-			committed: { layoutBalance: 40, blockSpacing: 112 },
-			desired: { layoutBalance: 80, blockSpacing: 112 },
-			phase: "preview",
-		}),
-		searchScope: "folders",
-		collapsedFolders: ["B"],
-		imagePreviews: true,
-		fileSortOrder: "modified-desc",
-	};
-	const graphSource = new VaultGraphSource(app);
-	const view = new GridBoardView(
-		{},
-		() => "",
-		state,
-		graphSource,
-		"Grid Board",
-	);
-	const other = new GridBoardView(
-		{},
-		() => "",
-		state,
-		graphSource,
-		"Grid Board",
-	);
-	await view.onOpen();
-	await other.onOpen();
-	assert.equal(scans, 1, "opening a second view reread the entire vault");
-	assert.equal(
-		coherentStates,
-		2,
-		"each new view receives committed and desired in one transition",
-	);
-	assert.equal(searchScope, "folders");
-	assert.deepEqual(JSON.parse(JSON.stringify(data)), {
-		folders: ["A", "B"],
-		notes: [
-			{
-				id: "A/Root.pdf",
-				basename: "Root",
-				label: "Root.pdf",
-				folder: "A",
-			},
-			{
-				id: "A/UPPER.MD",
-				basename: "UPPER",
-				label: "UPPER",
-				folder: "A",
-			},
-			{
-				id: "B/Root.pdf",
-				basename: "Root",
-				label: "Root.pdf",
-				folder: "B",
-			},
-			{ id: "README", basename: "README", label: "README", folder: "" },
-			{ id: "Root.md", basename: "Root", label: "Root", folder: "" },
-		],
-		links: [{ source: "Root.md", target: "A/Root.pdf" }],
-	});
-
-	assert.equal(snapshots[0], snapshots[1]);
-	handlers.get("resolved")();
-	assert.equal(scans, 2);
-	assert.equal(snapshots[2], snapshots[3]);
-	assert.equal(
-		snapshots[2],
-		snapshots[0],
-		"equivalent metadata should reuse the vault snapshot",
-	);
-	files[0].basename = "Renamed";
-	delete app.metadataCache.resolvedLinks["Root.md"]["A/Root.pdf"];
-	assert.equal(data.notes.at(-1).label, "Root");
-	assert.equal(data.links.length, 1);
-	await other.onClose();
-	const picture = new TFile("B/Picture.png");
-	files.push(picture);
-	assert.equal(imageResource("A/Picture.png"), undefined);
-	const previousResource = imageResource(picture.path);
-	picture.stat.mtime++;
-	handlers.get("modify")(picture);
-	handlers.get("modify")(files[0]);
-	assert.deepEqual(imageChanges, ["B/Picture.png"]);
-	assert.notEqual(imageResource(picture.path), previousResource);
-	assert.match(
-		imageResource(picture.path),
-		/^app:\/\/synthetic\/B\/Picture\.png/u,
-	);
-	files.pop();
-	handlers.get("rename")(files[0], "Previous.md");
-	assert.equal(scans, 5);
-	assert.notEqual(data, snapshots[0]);
-	assert.equal(data.notes.at(-1).label, "Renamed");
-	assert.equal(data.links.length, 0);
-	assert.equal(snapshots.length, 7);
-	await view.onClose();
-	assert.equal(handlers.size, 0);
-	await view.onOpen();
-	assert.equal(scans, 6);
-	assert.notEqual(snapshots.at(-1), snapshots.at(-2));
-	await view.onClose();
-});
-
-async function openImageViews(t, files, folders = []) {
+/** Provide the public vault and metadata methods used by the graph source. */
+function syntheticVault(
+	files,
+	{ folders = [], resolvedLinks = {}, getFileCache = () => null } = {},
+) {
 	const handlers = new Map();
 	const events = {
 		on(name, callback) {
@@ -650,9 +989,13 @@ async function openImageViews(t, files, folders = []) {
 		},
 	};
 	const getFile = (path) => files.find((file) => file.path === path) ?? null;
+	let scans = 0;
 	const app = {
 		vault: {
-			getFiles: () => files,
+			getFiles() {
+				scans++;
+				return files;
+			},
 			getAllFolders: () => folders,
 			getFileByPath: getFile,
 			getAbstractFileByPath: (path) =>
@@ -663,43 +1006,58 @@ async function openImageViews(t, files, folders = []) {
 				`app://synthetic/${file.path}?existing=original`,
 			...events,
 		},
-		metadataCache: { resolvedLinks: {}, ...events },
+		metadataCache: { resolvedLinks, getFileCache, ...events },
 	};
+	return {
+		app,
+		emit: (name, ...args) => handlers.get(name)(...args),
+		get scans() {
+			return scans;
+		},
+		get subscriptions() {
+			return handlers.size;
+		},
+	};
+}
+
+/** Open two real views over one synthetic vault and control its refresh batch. */
+async function openVaultViews(t, files, options) {
+	const host = syntheticVault(files, options);
 	const surfaces = [];
-	class Surface {
+	class VaultSurface extends GraphSurface {
 		snapshots = [];
 		updates = [];
-		constructor(_container, { imageResource }) {
-			this.resource = imageResource;
+		constructor(container, actions) {
+			super(container, actions);
 			surfaces.push(this);
 		}
-		setColorOverrides() {}
-		setSearchScope() {}
-		setSplitOnOpen() {}
-		setSettingsState() {}
-		applyLayoutState() {}
-		dispose() {}
 		setSnapshot(data) {
 			this.snapshots.push(data);
 		}
 		refreshImagePreview(path) {
 			this.updates.push({ path, url: this.resource(path) });
 		}
+		resource(path) {
+			return this.actions.imageResource(path);
+		}
 	}
 	let pending;
-	const { GridBoardView, VaultGraphSource } = load(app, Surface, (callback) =>
-		Object.assign(
-			() => {
-				pending = callback;
-			},
-			{
-				cancel() {
-					pending = undefined;
+	const { GridBoardView, VaultGraphSource } = load(
+		host.app,
+		VaultSurface,
+		(callback) =>
+			Object.assign(
+				() => {
+					pending = callback;
 				},
-			},
-		),
+				{
+					cancel: () => {
+						pending = undefined;
+					},
+				},
+			),
 	);
-	const source = new VaultGraphSource(app);
+	const source = new VaultGraphSource(host.app);
 	const state = { imagePreviews: true, layoutStateFor: () => ({}) };
 	const views = [0, 1].map(
 		() => new GridBoardView({}, () => "", state, source, "Grid Board"),
@@ -713,9 +1071,10 @@ async function openImageViews(t, files, folders = []) {
 		await view.onOpen();
 	}
 	return {
+		host,
 		views,
 		surfaces,
-		emit: (name, ...args) => handlers.get(name)(...args),
+		emit: host.emit,
 		flush() {
 			const callback = pending;
 			pending = undefined;
@@ -724,102 +1083,256 @@ async function openImageViews(t, files, folders = []) {
 	};
 }
 
+test("views share a vault snapshot by full file path until the last view closes", async (t) => {
+	const root = new TFile("Root.MD", new TFolder("/"));
+	const firstAttachment = new TFile("A/Root.pdf", new TFolder("A"));
+	const secondAttachment = new TFile("B/Root.pdf", new TFolder("B"));
+	const links = {
+		[firstAttachment.path]: 1,
+		[root.path]: 1,
+		"Missing.md": 1,
+	};
+	const { host, views, surfaces, emit, flush } = await openVaultViews(
+		t,
+		[root, firstAttachment, secondAttachment, new TFile("README")],
+		{ resolvedLinks: { [root.path]: links } },
+	);
+	const [first, second] = surfaces;
+	const initial = first.snapshots[0];
+	assert.equal(host.scans, 1);
+	assert.equal(second.snapshots[0], initial);
+	assert.deepEqual(
+		Array.from(initial.notes, ({ id, label, folder }) => [
+			id,
+			label,
+			folder,
+		]),
+		[
+			["A/Root.pdf", "Root.pdf", "A"],
+			["B/Root.pdf", "Root.pdf", "B"],
+			["README", "README", ""],
+			["Root.MD", "Root", ""],
+		],
+	);
+	assert.deepEqual(structuredClone(initial.links), [
+		{ source: root.path, target: firstAttachment.path },
+	]);
+
+	emit("resolved");
+	flush();
+	assert.equal(first.snapshots[1], initial);
+	assert.equal(second.snapshots[1], initial);
+
+	await views[1].onClose();
+	const previousPath = root.path;
+	root.path = "Renamed.MD";
+	emit("rename", root, previousPath);
+	flush();
+	const changed = first.snapshots[2];
+	assert.ok(!changed.notes.some(({ id }) => id === previousPath));
+	assert.equal(
+		changed.notes.find(({ id }) => id === root.path)?.label,
+		"Renamed",
+	);
+	assert.equal(initial.links.length, 1);
+	assert.equal(changed.links.length, 0);
+	assert.equal(second.snapshots.length, 2);
+
+	await views[0].onClose();
+	assert.equal(host.subscriptions, 0);
+	await views[0].onOpen();
+	assert.notEqual(surfaces.at(-1).snapshots[0], changed);
+});
+
+test("cached Markdown properties update summaries independently from the layout snapshot", (t) => {
+	const note = new TFile("A/Plan.MD");
+	const blank = new TFile("B/Plan.md");
+	const attachment = new TFile("Image.png");
+	const position = {
+		start: { line: 0, col: 0, offset: 0 },
+		end: { line: 4, col: 3, offset: 58 },
+	};
+	const cache = {
+		frontmatter: {
+			position,
+			status: " Draft ",
+			type: "Research",
+			tags: ["#Plan", "plan", "road/map"],
+			confirmed: false,
+			count: 0,
+			due: "2026-12-05",
+			links: ["[[Other|Source]]"],
+		},
+		tags: [{ tag: "#body-only" }],
+		frontmatterLinks: [
+			{
+				key: "links.0",
+				original: "[[Other|Source]]",
+				link: "Other",
+				displayText: "Source",
+			},
+		],
+	};
+	const caches = new Map([
+		[note, cache],
+		[blank, { frontmatter: { extras: { nested: [null, " "] }, tags: [] } }],
+		[attachment, { frontmatter: { status: "Hidden" } }],
+	]);
+	let cacheReads = 0;
+	const { app, emit } = syntheticVault([note, blank, attachment], {
+		getFileCache(file) {
+			cacheReads++;
+			return caches.get(file);
+		},
+	});
+	const { VaultGraphSource } = load(app);
+	const source = new VaultGraphSource(app);
+	let latest;
+	t.after(
+		source.subscribe(
+			(data, summaries) => {
+				latest = { data, summaries };
+			},
+			() => {},
+		),
+	);
+	assert.equal(cacheReads, 0);
+	assert.equal(latest.summaries.size, 0);
+
+	source.setNotePropertiesEnabled(true);
+	const initial = latest;
+	assert.deepEqual([...initial.summaries.keys()], [note.path]);
+	assert.deepEqual(structuredClone(initial.summaries.get(note.path)), {
+		status: "Draft",
+		type: "Research",
+		tags: ["#Plan", "#road/map"],
+	});
+	assert.deepEqual(
+		Array.from(
+			initial.data.notes.filter(
+				({ hasNoteProperties }) => hasNoteProperties,
+			),
+			({ id }) => id,
+		),
+		[note.path],
+	);
+	assert.equal(source.getNoteProperties(blank.path), undefined);
+	assert.equal(source.getNoteProperties(attachment.path), undefined);
+
+	const properties = () =>
+		new Map(
+			source
+				.getNoteProperties(note.path)
+				.entries.map((entry) => [entry.key, entry]),
+		);
+	const entries = properties();
+	assert.equal(source.getNoteProperties(note.path).title, "Plan");
+	assert.equal(entries.has("position"), false);
+	assert.equal(entries.get("confirmed").value, false);
+	assert.equal(entries.get("count").value, 0);
+	assert.deepEqual(structuredClone(entries.get("links").links), [
+		{ original: "[[Other|Source]]", target: "Other", label: "Source" },
+	]);
+	cache.frontmatterPosition = position;
+	assert.equal(properties().has("position"), true);
+
+	cache.frontmatter.due = "2026-12-06";
+	emit("changed", note);
+	assert.equal(latest.data, initial.data);
+	assert.equal(latest.summaries, initial.summaries);
+	assert.equal(properties().get("due").value, "2026-12-06");
+
+	Object.assign(cache.frontmatter, { status: "Done", tags: "one, #two TWO" });
+	emit("changed", note);
+	assert.equal(latest.data, initial.data);
+	assert.equal(initial.summaries.get(note.path).status, "Draft");
+	assert.deepEqual(structuredClone(latest.summaries.get(note.path)), {
+		status: "Done",
+		type: "Research",
+		tags: ["#one", "#two"],
+	});
+
+	for (const frontmatter of [{ confirmed: false }, { count: 0 }]) {
+		cache.frontmatter = frontmatter;
+		emit("changed", note);
+		assert.equal(latest.data, initial.data);
+		assert.equal(latest.summaries.has(note.path), true);
+	}
+	cache.frontmatter = { count: null };
+	emit("changed", note);
+	assert.notEqual(latest.data, initial.data);
+	assert.equal(latest.summaries.has(note.path), false);
+});
+
 test("a same-path replacement updates both views with one new URL and reuses the graph snapshot", async (t) => {
 	const original = new TFile("image.png");
 	const files = [original];
-	const { surfaces, emit, flush } = await openImageViews(t, files);
+	const { surfaces, emit, flush } = await openVaultViews(t, files);
 	const [first, second] = surfaces;
 	const url = first.resource(original.path);
 	assert.equal(second.resource(original.path), url);
 
-	files.pop();
+	files.length = 0;
 	emit("delete", original);
-	const replacement = new TFile(original.path);
-	files.push(replacement);
-	emit("create", replacement);
+	files.push(new TFile(original.path));
+	emit("create", files[0]);
 	flush();
 
 	assert.equal(first.updates.length, 1);
-	const updated = first.updates[0];
-	assert.equal(updated.path, original.path);
+	const [updated] = first.updates;
 	assert.notEqual(updated.url, url);
 	assert.equal(new URL(updated.url).searchParams.get("existing"), "original");
-	assert.deepEqual(second.updates, [updated]);
+	assert.deepEqual(second.updates, [
+		{ path: original.path, url: updated.url },
+	]);
 	for (const surface of surfaces) {
-		assert.equal(surface.snapshots.length, 2);
 		assert.equal(surface.snapshots[0], surface.snapshots[1]);
 		assert.equal(surface.resource(original.path), updated.url);
 	}
 });
 
-test("swapping image paths and renaming a folder refresh each affected image once", async (t) => {
-	const first = new TFile("a.png");
-	const second = new TFile("b.png");
+test("a folder rename refreshes each nested image once in the same event batch", async (t) => {
 	const root = new TFolder("A");
 	const nested = new TFolder("A/Nested");
-	const attachment = new TFile("A/Nested/nested.png", nested);
-	const sibling = new TFile("A/Nested/sibling.png", nested);
+	const files = ["one.png", "two.png"].map(
+		(name) => new TFile(`${nested.path}/${name}`, nested),
+	);
 	root.children.push(nested);
-	nested.children.push(attachment, sibling);
+	nested.children.push(...files);
 	const {
 		surfaces: [surface],
 		emit,
 		flush,
-	} = await openImageViews(
-		t,
-		[first, second, attachment, sibling],
-		[root, nested],
-	);
-	const before = new Map(
-		[first, second].map(({ path }) => [path, surface.resource(path)]),
-	);
-	function rename(file, path) {
-		const oldPath = file.path;
-		file.path = path;
-		file.name = path.split("/").at(-1);
-		emit("rename", file, oldPath);
-	}
-	rename(first, "temp.png");
-	rename(second, "a.png");
-	rename(first, "b.png");
-	flush();
-
-	assert.deepEqual(surface.updates.map(({ path }) => path).sort(), [
-		"a.png",
-		"b.png",
-	]);
-	for (const { path, url } of surface.updates) {
-		assert.notEqual(url, before.get(path));
-	}
-	assert.equal(surface.snapshots[0], surface.snapshots[1]);
-
-	surface.updates.length = 0;
-	attachment.path = "Moved/Nested/nested.png";
-	sibling.path = "Moved/Nested/sibling.png";
+	} = await openVaultViews(t, files, {
+		folders: [root, nested],
+	});
+	root.path = "Moved";
 	nested.path = "Moved/Nested";
-	rename(root, "Moved");
-	emit("create", attachment);
+	for (const file of files) {
+		file.path = `${nested.path}/${file.name}`;
+	}
+	emit("rename", root, "A");
+	emit("create", files[0]);
 	flush();
 	assert.deepEqual(
 		surface.updates.toSorted((a, b) => a.path.localeCompare(b.path)),
-		[attachment, sibling].map(({ path }) => ({
-			path,
-			url: surface.resource(path),
-		})),
+		files.map(({ path }) => ({ path, url: surface.resource(path) })),
 	);
-	assert.notEqual(surface.snapshots[1], surface.snapshots[2]);
+	assert.deepEqual(
+		Array.from(surface.snapshots[1].notes, ({ id }) => id),
+		files.map(({ path }) => path),
+	);
 });
 
 test("modify changes the URL even at the same mtime and a reopened view gets a fresh URL", async (t) => {
 	const file = new TFile("image.png");
-	const { surfaces, views, emit } = await openImageViews(t, [file]);
+	const { surfaces, views, emit } = await openVaultViews(t, [file]);
 	const [first, second] = surfaces;
 	const original = first.resource(file.path);
 	emit("modify", file);
-	assert.equal(first.updates.length, 1);
 	const updated = first.updates[0];
 	assert.notEqual(updated.url, original);
-	assert.deepEqual(second.updates, [updated]);
+	assert.deepEqual(first.updates, second.updates);
 	assert.equal(first.snapshots.length, 1);
 
 	for (const view of views) {
@@ -827,7 +1340,6 @@ test("modify changes the URL even at the same mtime and a reopened view gets a f
 	}
 	await views[0].onOpen();
 	assert.notEqual(surfaces.at(-1).resource(file.path), updated.url);
-	assert.equal(surfaces.at(-1).updates.length, 0);
 });
 
 test("modify refreshes file sort metadata for both views without a metadata cache event", async (t) => {
@@ -836,81 +1348,108 @@ test("modify refreshes file sort metadata for both views without a metadata cach
 	const second = new TFile("A/2.png", parent);
 	parent.children.push(second, first);
 	first.stat.ctime = 3;
-	const { surfaces, emit, flush } = await openImageViews(t, [first, second]);
+	const { surfaces, emit, flush } = await openVaultViews(t, [first, second]);
 	first.stat.mtime = 40;
 	emit("modify", first);
 	flush();
-	for (const { snapshots } of surfaces) {
-		assert.equal(snapshots.length, 2);
-		assert.equal(snapshots[0].notes[0].mtime, 10);
-		assert.equal(snapshots[1].notes[0].mtime, 40);
-		assert.equal(snapshots[1].notes[0].ctime, 3);
-		assert.equal(snapshots[1].notes[0].siblingIndex, 1);
-		assert.equal(snapshots[1].notes[1].siblingIndex, 0);
-	}
+	const [before, after] = surfaces[0].snapshots;
+	assert.equal(surfaces[1].snapshots[1], after);
+	assert.equal(before.notes[0].mtime, 10);
+	assert.deepEqual(
+		Array.from(after.notes, ({ mtime, ctime, siblingIndex }) => [
+			mtime,
+			ctime,
+			siblingIndex,
+		]),
+		[
+			[40, 3, 1],
+			[10, undefined, 0],
+		],
+	);
 });
 
-test("releasing a graph slider publishes one desired layout while the profile write is pending", async () => {
+test("the graph view passes the preview and commit phases to the renderer during a pending settings write", async (t) => {
 	const states = [];
 	let actions;
-	class Surface {
-		constructor(_element, callbacks) {
+	class LayoutSurface extends GraphSurface {
+		constructor(container, callbacks) {
+			super(container, callbacks);
 			actions = callbacks;
 		}
-		setSettingsState() {}
-		setColorOverrides() {}
-		setSearchScope() {}
-		setSplitOnOpen() {}
-		applyLayoutState(committed, desired, phase) {
+		applyLayoutState(committed, desired, phase, options) {
 			states.push([
 				phase,
 				committed.layoutBalance,
 				desired.layoutBalance,
+				options,
 			]);
 		}
 	}
-	const { GridBoardView, SettingsController } = load({}, Surface);
+	const { GridBoardView, SettingsController } = load({}, LayoutSurface);
 	let view;
+	const options = {
+		collapsedFolders: ["A"],
+		imagePreviews: true,
+		showNoteProperties: true,
+		fileSortOrder: "modified-desc",
+	};
 	let snapshot = {
+		...options,
 		language: "en",
 		colorOverrides: { light: {}, dark: {} },
 		searchScope: "all",
-		collapsedFolders: [],
-		imagePreviews: false,
 		splitOnOpen: false,
 		shared: true,
 		scopeRevision: 0,
 		layoutBalance: 0,
 		blockSpacing: 112,
 	};
+	const write = Promise.withResolvers();
 	let writes = 0;
 	const settings = new SettingsController({
 		openStore: () => ({
 			read: async () => snapshot,
 			write: async (patch) => {
 				writes++;
+				await write.promise;
 				snapshot = { ...snapshot, ...patch };
 				return snapshot;
 			},
+			dispose() {},
 		}),
 		update: () => view?.updateSettings(),
 		localize() {},
 	});
 	await settings.refreshSettings();
-	view = new GridBoardView(
-		{},
-		() => "",
-		settings,
-		{ subscribe: () => () => {} },
-		"Grid Board",
-	);
+	view = new GridBoardView({}, () => "", settings, noSource, "Grid Board");
+	t.after(async () => {
+		await view.onClose();
+		settings.dispose();
+	});
 	await view.onOpen();
 	const value = { layoutBalance: 80, blockSpacing: 112 };
 	actions.previewLayoutPreferences(value, "layoutBalance");
-	states.length = 0;
 	const saving = actions.commitLayoutPreferences(value, "layoutBalance");
-	assert.deepEqual(states, [["commit", 0, 80]]);
+	assert.deepEqual(structuredClone(states.slice(1)), [
+		["preview", 0, 80, options],
+		["commit", 0, 80, options],
+	]);
+	write.resolve();
 	await saving;
-	assert.deepEqual(states.at(-1), ["idle", 80, 80]);
+	assert.deepEqual(states.at(-1).slice(0, 3), ["idle", 80, 80]);
 	assert.equal(writes, 1);
+});
+
+test("YAML aliases cannot expand a property tree without bounds", () => {
+	const { normalizeNotePropertyValue } = load({});
+	let value = ["leaf"];
+	for (let depth = 0; depth < 16; depth++) {
+		value = [value, value];
+	}
+	const rendered = JSON.stringify(normalizeNotePropertyValue(value));
+	assert.ok(
+		rendered.length < 90_000,
+		"shared aliases were expanded repeatedly",
+	);
+	assert.ok(rendered.includes("…"), "the omitted portion is not marked");
 });

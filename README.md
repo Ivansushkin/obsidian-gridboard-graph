@@ -14,16 +14,15 @@ need, and follow its links to related material.
 
 ## Installation
 
-1. Build Grid Board from a local copy of this repository with Node.js 22 and npm.
+Requires Obsidian Desktop 1.15.0 or later.
 
-   ```sh
-   npm ci
-   npm run build -- --no-install
-   ```
+1. Open **Settings → Community plugins → Browse** and search for **Grid Board**.
+2. Select **Install**, then **Enable**.
 
-2. Create `.obsidian/plugins/gridboard/` inside your vault. Copy
-   `main.js`, `manifest.json`, and `styles.css` from `build/release/` into that folder.
-3. Restart Obsidian and enable **Grid Board** in **Settings → Community plugins**.
+If **Browse** is unavailable, select **Turn on community plugins** first.
+
+You can also open the [Grid Board listing](https://community.obsidian.md/plugins/gridboard)
+and select **Add to Obsidian**.
 
 ## Getting started
 
@@ -37,6 +36,8 @@ need, and follow its links to related material.
 3. Click a card to open the file. Drag the background to pan. Scroll or use the
    zoom buttons below the settings button on the right to change the scale.
    Use **Fit graph to window** below the zoom buttons to see the whole graph.
+   **Fit pins to window** appears when you pin a card or folder and frames all
+   pinned cards and entire pinned folders.
 
 Hover over a card to highlight linked files. Here, **Trip plan** has eight
 highlighted links, including one to the `Ridge.png` image.
@@ -47,7 +48,11 @@ Click the pin at the card's top-left corner to keep its connections
 highlighted. The outline pin appears on hover or keyboard focus. You can pin
 several cards and use **Clear all pins** in the quick actions toolbar to reset
 them. Pins last until you close the graph tab. Right-click a file or folder to
-open its Obsidian context menu.
+open its Obsidian context menu. Right-click empty canvas space to open the vault
+root menu. **New note** and **New folder** create an item immediately with the
+first available untitled name.
+Press `Escape` on a focused card or folder to focus the canvas. During search
+navigation, `Escape` returns to the search field.
 
 ## Open files beside the graph
 
@@ -64,7 +69,7 @@ To turn this off, go to **Behavior** in the graph settings or in
 | `Tab` and `Shift+Tab`                          | Enter the graph at the last focused item or leave the graph. The current file has a separate stop for its pin.               |
 | Arrow keys, `Home`, and `End`                  | Focus a neighboring item or jump to the first or last item. After pressing `Enter` in search, these keys move among matches. |
 | `Enter` on a card, `Space` on its pin          | Open the file or toggle its pin.                                                                                             |
-| `Shift+F10` or the context menu key            | Open the menu for the focused file or folder. `Escape` closes the menu and returns focus.                                    |
+| `Shift+F10` or the context menu key            | Open the menu for the focused file, folder or canvas. `Escape` closes the menu and returns focus.                            |
 | `Escape` from a search result                  | Return to search. Press it again to clear the query and restore the previous view and zoom.                                  |
 | `Shift` with the arrow keys, `+`, `−`, and `0` | Pan, change the zoom, or fit the graph to the window.                                                                        |
 
@@ -81,8 +86,10 @@ To turn this off, go to **Behavior** in the graph settings or in
   somewhere in between. Adjust **Block spacing** to change the gaps between them.
 - Customize folder and file type colors for the current Obsidian theme.
   **Reset colors for current theme** restores the colors inherited from Obsidian.
-- Turn on **Show image previews** to see thumbnails in expanded folders and at
-  the vault root.
+- **Show image previews** is on by default. Thumbnails appear in expanded
+  folders and at the vault root.
+- **Show note properties** is on by default. Expanded Markdown cards show
+  status, type, and tags. The info icon opens all properties in a read-only dialog.
 
 ## Language and vault settings
 
@@ -104,8 +111,20 @@ locally, works offline, and collects no telemetry.
 
 ## Demo and development
 
+Build Grid Board from a local copy of this repository with Node.js 22 and npm.
+
+```sh
+npm ci
+npm run build -- --no-install
+```
+
 After building, open `build/index.html` in a browser to try the graph with sample
-notes. See [user scenarios (in Russian)](docs/user-scenarios.md) for workflows
+notes. To install the local build, copy `main.js`, `manifest.json`, and
+`styles.css` from `build/release/` into `.obsidian/plugins/gridboard/` in a test
+vault. Restart Obsidian and enable **Grid Board** under
+**Settings → Community plugins**.
+
+See [user scenarios (in Russian)](docs/user-scenarios.md) for workflows
 in Obsidian and [technical documentation (in Russian)](docs/development.md)
 for implementation details.
 

@@ -1,6 +1,126 @@
 import { assert, fixture, note, sceneChanges, settle } from "./fixture.mjs";
 
 export async function runScene({ checkGraph }) {
+	const hoverNotes = Array.from({ length: 183 }, (_, index) =>
+		note(`Graph/Note-${String(index).padStart(3, "0")}.md`),
+	);
+	await checkGraph(
+		"hover fades the background in two transitions and keeps the outgoing highlight bright",
+		async ({ host }) => {
+			const stage = host.querySelector(".gg-stage");
+			const [first, related, background] =
+				host.querySelectorAll(".gg-note");
+			const edge = host.querySelectorAll(".gg-edge")[1];
+			const frame = () => new Promise(requestAnimationFrame);
+			const move = (type, card = first) =>
+				card.dispatchEvent(new PointerEvent(type, { bubbles: true }));
+			const opacityTransitions = () =>
+				stage
+					.getAnimations({ subtree: true })
+					.filter(({ effect }) =>
+						effect
+							.getKeyframes()
+							.some(({ opacity }) => opacity !== undefined),
+					);
+			await frame();
+			await frame();
+			move("pointerover");
+			if (typeof stage.moveBefore !== "function") {
+				assert(
+					first.classList.contains("is-active") &&
+						related.classList.contains("is-related"),
+					"flat rendering lost hover highlighting",
+				);
+				return;
+			}
+			const enter = opacityTransitions();
+			const prefersMotion = matchMedia(
+				"(prefers-reduced-motion: no-preference)",
+			).matches;
+			assert(
+				enter.length === (prefersMotion ? 2 : 0) &&
+					enter.every(
+						({ effect }) =>
+							effect.target.localName === "g" &&
+							!effect.target.matches(".gg-note"),
+					),
+				`expected only group opacity transitions, got ${enter.length}`,
+			);
+			await Promise.all(enter.map(({ finished }) => finished));
+			assert(
+				getComputedStyle(background.parentElement).opacity === "0.2" &&
+					getComputedStyle(edge.parentElement).opacity === "0.12" &&
+					first.parentElement === related.parentElement &&
+					getComputedStyle(first.parentElement).opacity === "1",
+				"hover did not preserve both dimming levels and the bright neighborhood",
+			);
+			move("pointerout");
+			assert(
+				getComputedStyle(first.parentElement).opacity === "1",
+				"the outgoing highlight darkened during the fade back",
+			);
+			move("pointerover", background);
+			assert(
+				getComputedStyle(background.parentElement).opacity === "1" &&
+					first.parentElement !== background.parentElement &&
+					opacityTransitions().length <= 2,
+				"interrupted fade retained a stale bright card or animated individual cards",
+			);
+			const search = host.querySelector(".gg-search");
+			move("pointerout", background);
+			await Promise.all(
+				opacityTransitions().map(({ finished }) => finished),
+			);
+			move("pointerover", background);
+			const hoverFade = opacityTransitions().find(({ effect }) =>
+				effect.target.matches(".gg-notes-background"),
+			);
+			const unrelated = host.querySelector(
+				'[data-note="Graph/Note-182.md"]',
+			);
+			const readOpacity = () =>
+				Number(getComputedStyle(unrelated).opacity) *
+				Number(getComputedStyle(unrelated.parentElement).opacity);
+			if (hoverFade) {
+				hoverFade.pause();
+				hoverFade.currentTime = 90;
+			}
+			const previousOpacity = readOpacity();
+			search.value = "Note-002";
+			search.dispatchEvent(new Event("input"));
+			assert(
+				Math.abs(readOpacity() - previousOpacity) < 0.02,
+				"search jumped to dim opacity during a background hover fade",
+			);
+			hoverFade?.play();
+			await Promise.all(
+				stage
+					.getAnimations({ subtree: true })
+					.map(({ finished }) => finished),
+			);
+			move("pointerout", background);
+			await Promise.all(
+				opacityTransitions().map(({ finished }) => finished),
+			);
+			move("pointerover");
+			assert(
+				opacityTransitions().length <= 2 &&
+					opacityTransitions().every(
+						({ effect }) => !effect.target.matches(".gg-note"),
+					),
+				"hovering with an established search animated individual cards",
+			);
+		},
+		{
+			folders: ["Graph"],
+			notes: hoverNotes,
+			links: hoverNotes.slice(1).map(({ id }, index) => ({
+				source: hoverNotes[index].id,
+				target: id,
+			})),
+		},
+	);
+
 	await checkGraph(
 		"folder-only graphs show every folder, fit their frames and hide the empty hint",
 		async ({ host, graph }) => {
@@ -35,7 +155,7 @@ export async function runScene({ checkGraph }) {
 	);
 
 	await checkGraph(
-		"folder buttons paint above links while nonblocking backdrops stay behind them",
+		"folder buttons paint above links while backdrops stay behind them",
 		async ({ host }) => {
 			const layers = [...host.querySelector(".gg-stage").children].map(
 				(element) => element.classList.value,
@@ -50,7 +170,7 @@ export async function runScene({ checkGraph }) {
 				host.querySelector(
 					'.gg-folder-frames > [data-folder-frame="A/B"]',
 				) &&
-					host.querySelector(".gg-edges > .gg-edge") &&
+					host.querySelector(".gg-edges .gg-edge") &&
 					folder.closest(".gg-folders") &&
 					folder.querySelector(".gg-folder-toggle"),
 				"folder frame, link or interactive header is in the wrong paint layer",
@@ -62,12 +182,6 @@ export async function runScene({ checkGraph }) {
 			assert(
 				folder.querySelector("title").textContent === "A/B",
 				"missing full path tooltip",
-			);
-			assert(
-				getComputedStyle(
-					host.querySelector('[data-folder-frame="A/B"]'),
-				).pointerEvents === "none",
-				"frame intercepts input",
 			);
 			const style = getComputedStyle(
 				host.querySelector('[data-folder-frame="A/B"]'),
@@ -121,8 +235,9 @@ export async function runScene({ checkGraph }) {
 	);
 
 	const contextTargets = [];
+	let menuHover;
 	await checkGraph(
-		"right-click targets the file or innermost folder at the pointer",
+		"right-click targets the file, innermost folder or free canvas at the pointer",
 		async ({ host, opened }) => {
 			host.scrollIntoView({ block: "center" });
 			const canvas = host.querySelector(".gg-canvas");
@@ -187,8 +302,8 @@ export async function runScene({ checkGraph }) {
 				"empty folder menu did not open",
 			);
 			assert(
-				!rightClick(canvas, (rect) => [rect.left + 2, rect.top + 2]),
-				"free background menu was intercepted",
+				rightClick(canvas, (rect) => [rect.left + 2, rect.top + 2]),
+				"free canvas did not open the root menu",
 			);
 			assert(
 				!rightClick(card("A/one.md"), undefined, 0),
@@ -213,12 +328,185 @@ export async function runScene({ checkGraph }) {
 			);
 			assert(
 				contextTargets.join() ===
-					"file:A/one.md,folder:A/B,folder:A/B,folder:A/B,folder:Empty,file:A/B/file.pdf",
+					"file:A/one.md,folder:A/B,folder:A/B,folder:A/B,folder:Empty,root:/,file:A/B/file.pdf",
 				`wrong context menu targets: ${contextTargets.join()}`,
 			);
 		},
 		{ ...fixture, notes: [...fixture.notes, note("A/B/file.pdf")] },
-		{ contextMenu: (kind, path) => contextTargets.push(`${kind}:${path}`) },
+		{
+			contextMenu: (target) =>
+				contextTargets.push(
+					target.kind === "root"
+						? "root:/"
+						: `${target.kind}:${target.path}`,
+				),
+		},
+	);
+
+	await checkGraph(
+		"entity menus preserve hovered cards, links and folders until dismissal",
+		async ({ host }) => {
+			host.scrollIntoView({ block: "center" });
+			const svg = host.querySelector(".gg-canvas");
+			const source = host.querySelector('[data-note="A/one.md"]');
+			const other = host.querySelector('[data-note="A/B/two.md"]');
+			const folder = host.querySelector('[data-folder="A/B"]');
+			const heading = folder.querySelector(".gg-folder-label");
+			const edge = host.querySelector(".gg-edge");
+			const position = (element) => {
+				const { x, y, width, height } = element.getBoundingClientRect();
+				return { clientX: x + width / 2, clientY: y + height / 2 };
+			};
+			const pointer = (
+				target,
+				type,
+				coordinates = position(target),
+				relatedTarget,
+			) =>
+				target.dispatchEvent(
+					new PointerEvent(type, {
+						...coordinates,
+						bubbles: true,
+						relatedTarget,
+						pointerType: "mouse",
+					}),
+				);
+			const open = (target, coordinates = position(target)) =>
+				target.dispatchEvent(
+					new MouseEvent("contextmenu", {
+						...coordinates,
+						bubbles: true,
+						cancelable: true,
+						button: 2,
+					}),
+				);
+			const overlay = host.appendChild(document.createElement("div"));
+			pointer(
+				source,
+				"pointerover",
+				position(source.querySelector(".gg-note-label")),
+			);
+			heading.dispatchEvent(
+				new KeyboardEvent("keydown", {
+					key: "ContextMenu",
+					bubbles: true,
+					cancelable: true,
+				}),
+			);
+			assert(
+				!menuHover,
+				"keyboard menu for a different entity held the note hover",
+			);
+			source.querySelector(".gg-note-link").dispatchEvent(
+				new KeyboardEvent("keydown", {
+					key: "ContextMenu",
+					bubbles: true,
+					cancelable: true,
+				}),
+			);
+			assert(
+				menuHover,
+				"keyboard menu did not hold the already hovered note",
+			);
+			menuHover();
+			assert(
+				source.classList.contains("is-active"),
+				"stationary pointer lost hover after keyboard menu closed",
+			);
+			open(source);
+			assert(menuHover, "the hovered note did not acquire a hold");
+			const stage = host.querySelector(".gg-stage");
+			assert(
+				stage.classList.contains("is-hover-held"),
+				"native pin hover remained enabled during the hold",
+			);
+			pointer(source, "pointerout", position(other), overlay);
+			pointer(svg, "pointerleave", position(other), overlay);
+			pointer(
+				overlay,
+				"pointermove",
+				position(other.querySelector(".gg-note-label")),
+			);
+			pointer(other, "pointerover", position(other), overlay);
+			assert(
+				source.classList.contains("is-active") &&
+					source.classList.contains("is-hovered") &&
+					edge.classList.contains("is-active"),
+				"the note or its links lost hover before hide",
+			);
+			assert(
+				!other.classList.contains("is-active"),
+				"the menu allowed a second note to become hovered",
+			);
+			menuHover();
+			assert(
+				!stage.classList.contains("is-hover-held"),
+				"native pin hover did not resume on close",
+			);
+			assert(
+				!source.classList.contains("is-active") &&
+					other.classList.contains("is-active"),
+				"closing the menu did not hit-test the new pointer position",
+			);
+			pointer(other, "pointerout", position(heading), heading);
+			pointer(heading, "pointerover");
+			open(heading);
+			assert(menuHover, "the hovered folder did not acquire a hold");
+			pointer(overlay, "pointermove", position(heading));
+			menuHover();
+			assert(
+				folder.classList.contains("is-hovered"),
+				"hover did not persist under the pointer after hide",
+			);
+			open(heading);
+			document.documentElement.dispatchEvent(
+				new PointerEvent("pointerleave", { pointerType: "mouse" }),
+			);
+			pointer(svg, "pointerleave", position(heading), overlay);
+			assert(
+				folder.classList.contains("is-hovered"),
+				"folder lost hover before hide",
+			);
+			menuHover();
+			assert(
+				!folder.classList.contains("is-hovered"),
+				"pointer outside the window left a stale folder hover",
+			);
+			open(svg);
+			assert(!menuHover, "a root menu acquired a hover hold");
+		},
+		undefined,
+		{
+			contextMenu: (_target, anchor) => {
+				menuHover = anchor.holdHover?.();
+			},
+		},
+	);
+
+	await checkGraph(
+		"the empty hint passes right-clicks through to the vault root",
+		async ({ host, graph }) => {
+			await graph.setData({ folders: [], notes: [], links: [] });
+			host.scrollIntoView({ block: "center" });
+			const hint = host.querySelector(".gg-empty");
+			const { x, y, width, height } = hint.getBoundingClientRect();
+			const clientX = x + width / 2;
+			const clientY = y + height / 2;
+			const event = new MouseEvent("contextmenu", {
+				bubbles: true,
+				cancelable: true,
+				button: 2,
+				clientX,
+				clientY,
+			});
+			document.elementFromPoint(clientX, clientY).dispatchEvent(event);
+			assert(
+				event.defaultPrevented && contextTargets.at(-1) === "root",
+				"empty hint blocked the root menu",
+			);
+		},
+		undefined,
+		{ contextMenu: (target) => contextTargets.push(target.kind) },
 	);
 
 	await checkGraph(
@@ -470,8 +758,20 @@ export async function runScene({ checkGraph }) {
 					card.getBoundingClientRect().top -
 					heading.getBoundingClientRect().bottom;
 				assert(
-					Math.abs(gap / scale - 16) < 0.01,
+					Math.abs(gap / scale - 12) < 0.01,
 					`wrong heading gap in ${folder}`,
+				);
+				const button =
+					heading.parentElement.querySelector(".gg-folder-toggle");
+				const frame = host.querySelector(
+					`[data-folder-frame="${folder}"]`,
+				);
+				const topGap =
+					button.getBoundingClientRect().top -
+					frame.getBoundingClientRect().top;
+				assert(
+					Math.abs(topGap / scale - 4) < 0.01,
+					`wrong gap above the density button in ${folder}`,
 				);
 			}
 			const first = node("A/B/first.svg");

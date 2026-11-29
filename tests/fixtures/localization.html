@@ -85,9 +85,11 @@
 						bubbles: true,
 					}),
 				);
-				const cards = [...host.querySelectorAll(".gg-note")];
-				const focused = cards[0].querySelector(".gg-note-link");
+				const focused = host.querySelector(
+					'[data-note="Root.md"] .gg-note-link',
+				);
 				focused.focus();
+				const cards = [...host.querySelectorAll(".gg-note")];
 				const stage = host.querySelector(".gg-stage");
 				const transform = stage.getAttribute("transform");
 				const positions = cards
@@ -451,7 +453,6 @@
 					"demo includes five image files",
 				);
 				const frame = imageCards[0].querySelector(".gg-note-card");
-				const plainHeight = Number(frame.getAttribute("height"));
 				const previews = previewDoc.querySelector(
 					".gg-image-previews-toggle",
 				);
@@ -465,6 +466,11 @@
 						await new Promise((resolve) => setTimeout(resolve, 25));
 					}
 				}
+				if (previews.getAttribute("aria-checked") === "true") {
+					previews.click();
+					await settlePreview();
+				}
+				const plainHeight = Number(frame.getAttribute("height"));
 				previews.click();
 				await settlePreview();
 				assert(

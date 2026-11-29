@@ -16,6 +16,7 @@ import { getFileType } from "../file-types";
 import { compareFiles, type FileSortOrder } from "./file-sort";
 
 const NESTED_COLUMN_STEP = 280;
+const NOTE_PROPERTIES_HEIGHT = 92;
 // Move some of the folder's vertical padding from below the cards to above them.
 const FOLDER_FIRST_CARD_OFFSET = FOLDER.header + 8;
 
@@ -29,6 +30,7 @@ interface FolderBranch {
 function measureFolder(
 	branch: FolderBranch,
 	imagePreviews: boolean,
+	showNoteProperties: boolean,
 	compare: (a: GraphNote, b: GraphNote) => number,
 ): void {
 	const folder = branch.folder;
@@ -37,6 +39,7 @@ function measureFolder(
 		branch.notes,
 		folder.collapsed,
 		imagePreviews,
+		showNoteProperties,
 		compare,
 	);
 	let childrenHeight = FOLDER.gap;
@@ -50,39 +53,47 @@ function measureFolder(
 	folder.height = Math.max(FOLDER.header + notesHeight, childrenHeight);
 }
 
-/** Assign the row span and return the height of the column, including its end padding. */
+/** Measure card positions using their actual heights and a constant gap. */
 function measureNotes(
 	notes: GridNote[],
 	collapsed: boolean,
 	imagePreviews: boolean,
+	showNoteProperties: boolean,
 	compare: (a: GraphNote, b: GraphNote) => number,
 ): number {
 	const rows = collapsed ? COMPACT : GRID;
+	const gap = rows.row - rows.height;
 	let row = 0;
+	let offset = 0;
 	notes.sort(compare);
 	for (const note of notes) {
-		const span =
-			imagePreviews && !collapsed && getFileType(note.id).id === "image"
-				? 2
-				: 1;
+		const fileType =
+			!collapsed &&
+			(imagePreviews || (showNoteProperties && note.hasNoteProperties))
+				? getFileType(note.id).id
+				: undefined;
+		const hasPreview = imagePreviews && fileType === "image";
+		const hasProperties =
+			showNoteProperties &&
+			note.hasNoteProperties &&
+			fileType === "markdown";
 		note.row = row;
-		note.height = rows.height + (span - 1) * rows.row;
-		row += span;
+		note.y = offset;
+		note.height = rows.height + (hasPreview ? rows.row : 0);
+		if (hasProperties) {
+			note.showsNoteProperties = true;
+			note.height = NOTE_PROPERTIES_HEIGHT;
+		}
+		row += hasPreview || hasProperties ? 2 : 1;
+		offset += note.height + gap;
 	}
-	return row
-		? (row - 1) * rows.row + rows.height + NOTE_BOTTOM_PADDING
-		: FOLDER.padding;
+	return notes.length ? offset - gap + NOTE_BOTTOM_PADDING : FOLDER.padding;
 }
 
-/** Place measured rows within their local column. */
-function positionNotes(
-	notes: GridNote[],
-	top: number,
-	collapsed = false,
-): void {
-	const step = (collapsed ? COMPACT : GRID).row;
+/** Translate measured positions to the column's origin. */
+function positionNotes(notes: GridNote[], top: number): void {
 	for (const note of notes) {
-		note.y = top + note.row * step;
+		note.y += top;
 	}
 }
 
@@ -93,6 +104,7 @@ export function buildLayout(
 	collapsedFolders: ReadonlySet<string>,
 	imagePreviews: boolean,
 	fileSortOrder: FileSortOrder,
+	showNoteProperties: boolean,
 	placeBlocks: (blocks: GridBlock[]) => void,
 ): GridLayout {
 	const { notes, links, folders: folderPaths } = data;
@@ -155,19 +167,12 @@ export function buildLayout(
 		branch.folder.collapsed =
 			branch.folder.hasDirectFiles &&
 			collapsedFolders.has(branch.folder.id);
-		measureFolder(branch, imagePreviews, compare);
-	}
-	for (const branch of roots) {
-		branch.folder.y = GRID.top - FOLDER.header;
+		measureFolder(branch, imagePreviews, showNoteProperties, compare);
 	}
 	const pending = [...roots];
 	for (let index = 0; index < pending.length; index++) {
 		const branch = pending[index]!;
-		positionNotes(
-			branch.notes,
-			branch.folder.y + FOLDER_FIRST_CARD_OFFSET,
-			branch.folder.collapsed,
-		);
+		positionNotes(branch.notes, branch.folder.y + FOLDER_FIRST_CARD_OFFSET);
 		let childY = branch.folder.y + FOLDER.gap;
 		for (const child of branch.children) {
 			child.folder.y = childY;
@@ -181,16 +186,25 @@ export function buildLayout(
 		x: 0,
 		y: 0,
 		width: folder.width + spacing.edgePadding,
-		height: folder.y + folder.height + FOLDER.gap,
+		height: folder.height,
 	}));
 	placeBlocks(blocks);
+	for (const block of blocks) {
+		block.y += BLOCK.topPadding;
+	}
 	const blockById = new Map(blocks.map((block) => [block.id, block]));
 	for (const folder of folders) {
 		const block = blockById.get(folder.id.split("/")[0]!)!;
 		folder.x += block.x;
 		folder.y += block.y;
 	}
-	const rootHeight = measureNotes(rootNotes, false, imagePreviews, compare);
+	const rootHeight = measureNotes(
+		rootNotes,
+		false,
+		imagePreviews,
+		showNoteProperties,
+		compare,
+	);
 	positionNotes(rootNotes, GRID.top);
 	const positioned = [
 		...rootNotes,
@@ -221,7 +235,8 @@ export function buildLayout(
 			rootNotes.length > 0 ? GRID.width + BLOCK.edgePadding : 0,
 		),
 		height: blocks.reduce(
-			(height, block) => Math.max(height, block.y + block.height),
+			(height, block) =>
+				Math.max(height, block.y + block.height + BLOCK.bottomPadding),
 			rootNotes.length > 0 ? GRID.top + rootHeight : 0,
 		),
 	};

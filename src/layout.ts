@@ -41,6 +41,7 @@ export class LayoutEngine {
 		collapsedFolders: readonly string[] = [],
 		imagePreviews = false,
 		fileSortOrder = DEFAULT_FILE_SORT_ORDER,
+		showNoteProperties = false,
 	): GridLayout {
 		return this.layoutSnapshot(
 			normalizeGraphData(data),
@@ -49,6 +50,7 @@ export class LayoutEngine {
 			collapsedFolders,
 			imagePreviews,
 			fileSortOrder,
+			showNoteProperties,
 		);
 	}
 
@@ -60,13 +62,16 @@ export class LayoutEngine {
 		collapsedFolders: readonly string[] = [],
 		imagePreviews = false,
 		fileSortOrder = DEFAULT_FILE_SORT_ORDER,
+		showNoteProperties = false,
 	): GridLayout {
 		const distance = isBlockSpacing(blockSpacing)
 			? blockSpacing
 			: DEFAULT_BLOCK_SPACING;
+		const edgePadding = (distance * 5) / 7;
 		const spacing = {
-			gap: (distance * 2) / 7,
-			edgePadding: (distance * 5) / 7,
+			horizontalGap: distance - edgePadding,
+			verticalGap: distance,
+			edgePadding,
 		};
 		const value = isLayoutBalance(balance)
 			? balance
@@ -77,6 +82,7 @@ export class LayoutEngine {
 			new Set(collapsedFolders),
 			imagePreviews,
 			fileSortOrder,
+			showNoteProperties,
 			(blocks) => this.packing.place(blocks, value, spacing),
 		);
 	}
@@ -91,6 +97,7 @@ export function layoutGraph(
 		collapsedFolders?: readonly string[];
 		imagePreviews?: boolean;
 		fileSortOrder?: FileSortOrder;
+		showNoteProperties?: boolean;
 	} = {},
 ): GridLayout {
 	return new LayoutEngine().layout(
@@ -100,5 +107,6 @@ export function layoutGraph(
 		options.collapsedFolders,
 		options.imagePreviews,
 		options.fileSortOrder,
+		options.showNoteProperties,
 	);
 }

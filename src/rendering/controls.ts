@@ -14,6 +14,7 @@ import {
 import type { GraphDom } from "./dom";
 import { FileSortMenu } from "./file-sort-menu";
 import { PaletteControls } from "./palette-controls";
+import { ReleaseNotesPanel, type LocalizedReleaseNotes } from "./release-notes";
 import type { PaletteSlot, PaletteTheme } from "../settings/palette";
 
 interface ControlActions {
@@ -21,7 +22,9 @@ interface ControlActions {
 	submitSearch(): boolean;
 	scope(value: SearchScope): void;
 	imagePreviews: (enabled: boolean) => void;
+	showNoteProperties: (enabled: boolean) => void;
 	splitOnOpen?: (enabled: boolean) => void;
+	dismissReleaseNotes?: () => Promise<void> | void;
 	fileSortOrder(value: FileSortOrder): void;
 	setPaletteColor(
 		theme: PaletteTheme,
@@ -35,6 +38,7 @@ interface ControlActions {
 	change(key: LayoutSliderKey, value: number): void;
 	zoom(factor: number): void;
 	fit(): void;
+	fitPins(): void;
 	clearPins(): void;
 }
 
@@ -56,8 +60,10 @@ export class GraphControls {
 	>();
 	private readonly settingsToggle: HTMLButtonElement;
 	private readonly settingsPanel: HTMLElement;
+	private readonly releaseNotes?: ReleaseNotesPanel;
 	private readonly buttons: HTMLElement;
 	private readonly imagePreviewsToggle: HTMLButtonElement;
+	private readonly notePropertiesToggle: HTMLButtonElement;
 	private readonly splitOnOpenToggle?: HTMLButtonElement;
 	private readonly fileSortMenu: FileSortMenu;
 	private readonly searchScopeButtons = new Map<
@@ -66,6 +72,8 @@ export class GraphControls {
 	>();
 	private readonly densityToggle: HTMLButtonElement;
 	private readonly clearPins: HTMLButtonElement;
+	private readonly fit: HTMLButtonElement;
+	private readonly fitPins: HTMLButtonElement;
 	private readonly updateDensityIcon: (collapsed: boolean) => void;
 	private densityAction: "collapseAll" | "expandAll" | undefined;
 	private editable = true;
@@ -117,7 +125,6 @@ export class GraphControls {
 			}
 		});
 		this.clearPins.classList.add("gg-clear-pins");
-		this.setHasPins(false);
 		const clearPinsIcon = this.dom.strokeIcon(1.8);
 		clearPinsIcon.append(
 			this.dom.vector("path", {
@@ -153,20 +160,31 @@ export class GraphControls {
 		this.button(zoom, "+", "zoomIn", () => this.actions.zoom(1.2));
 		this.zoomLabel = this.dom.html("span", "gg-zoom-label", zoom);
 		this.button(zoom, "−", "zoomOut", () => this.actions.zoom(1 / 1.2));
-		const fit = this.button(zoom, "", "fitDescription", () => {
+		this.fit = this.button(zoom, "", "fitDescription", () => {
 			this.actions.fit();
 		});
-		const fitIcon = this.dom.strokeIcon(1.6);
-		fitIcon.append(
-			this.dom.vector("path", {
-				d: "M9 4H4v5m11-5h5v5m0 6v5h-5m-6 0H4v-5",
-			}),
-		);
-		fit.append(fitIcon);
+		this.addFitIcon(this.fit, false);
+		this.fitPins = this.button(zoom, "", "fitPinsDescription", () => {
+			this.actions.fitPins();
+		});
+		this.fitPins.classList.add("gg-fit-pins");
+		this.addFitIcon(this.fitPins, true);
+		this.setHasPins(false);
+		const panels = this.dom.html("div", "gg-right-panels", buttons);
+		if (actions.dismissReleaseNotes) {
+			this.releaseNotes = new ReleaseNotesPanel(
+				this.dom,
+				panels,
+				markerId,
+				this.t,
+				actions.dismissReleaseNotes,
+				this.signal,
+			);
+		}
 		this.settingsPanel = this.dom.html(
 			"section",
 			"gg-settings-panel",
-			buttons,
+			panels,
 		);
 		this.settingsPanel.id = `${markerId}-settings`;
 		this.settingsPanel.hidden = true;
@@ -213,6 +231,17 @@ export class GraphControls {
 		this.label(
 			this.imagePreviewsToggle,
 			"imagePreviewsDescription",
+			"title",
+		);
+		this.notePropertiesToggle = this.addSwitch(
+			displaySettings,
+			"showNoteProperties",
+			"gg-note-properties-toggle",
+			actions.showNoteProperties,
+		);
+		this.label(
+			this.notePropertiesToggle,
+			"showNotePropertiesDescription",
 			"title",
 		);
 		if (actions.splitOnOpen) {
@@ -401,7 +430,7 @@ export class GraphControls {
 	/** Keep a switch focusable while saving and flip only its confirmed value. */
 	private addSwitch(
 		parent: HTMLElement,
-		key: "imagePreviews" | "splitOnOpen",
+		key: "imagePreviews" | "showNoteProperties" | "splitOnOpen",
 		className: string,
 		change: (enabled: boolean) => void,
 	): HTMLButtonElement {
@@ -499,6 +528,7 @@ export class GraphControls {
 
 	localize(): void {
 		this.labelPanelToggle();
+		this.releaseNotes?.localize();
 		this.updateDensityToggle();
 		this.fileSortMenu.localize();
 		this.palette.localize();
@@ -506,6 +536,13 @@ export class GraphControls {
 		for (const update of this.labels) {
 			update();
 		}
+	}
+
+	setReleaseNotes(
+		notes: LocalizedReleaseNotes | undefined,
+		canDismiss: boolean,
+	): void {
+		this.releaseNotes?.update(notes, canDismiss, this.settingsToggle);
 	}
 
 	/** Keep the live region mounted and announce only a changed status. */
@@ -548,9 +585,38 @@ export class GraphControls {
 		this.empty.hidden = !empty;
 	}
 
-	/** Keep keyboard focus on the clear action after it becomes inactive. */
+	/** Keep focus on a visible control when the last pin is cleared. */
 	setHasPins(hasPins: boolean): void {
 		this.clearPins.setAttribute("aria-disabled", String(!hasPins));
+		if (
+			!hasPins &&
+			this.fitPins.ownerDocument.activeElement === this.fitPins
+		) {
+			this.fit.focus();
+		}
+		this.fitPins.hidden = !hasPins;
+	}
+
+	/** Use the same frame for both actions, with a centered dot for pinned items. */
+	private addFitIcon(button: HTMLButtonElement, pinned: boolean): void {
+		const icon = this.dom.strokeIcon(1.6);
+		icon.append(
+			this.dom.vector("path", {
+				d: "M9 4H4v5m11-5h5v5m0 6v5h-5m-6 0H4v-5",
+			}),
+		);
+		if (pinned) {
+			icon.append(
+				this.dom.vector("circle", {
+					cx: "12",
+					cy: "12",
+					r: "4",
+					fill: "var(--gg-folder-pin-color)",
+					stroke: "none",
+				}),
+			);
+		}
+		button.append(icon);
 	}
 
 	setScope(scope: SearchScope): void {
@@ -561,6 +627,10 @@ export class GraphControls {
 
 	setImagePreviews(enabled: boolean): void {
 		this.imagePreviewsToggle.setAttribute("aria-checked", String(enabled));
+	}
+
+	setShowNoteProperties(enabled: boolean): void {
+		this.notePropertiesToggle.setAttribute("aria-checked", String(enabled));
 	}
 
 	setSplitOnOpen(enabled: boolean): void {
@@ -576,6 +646,10 @@ export class GraphControls {
 		this.fileSortMenu.setEditable(editable);
 		this.updateDensityToggle();
 		this.imagePreviewsToggle.setAttribute(
+			"aria-disabled",
+			String(!editable),
+		);
+		this.notePropertiesToggle.setAttribute(
 			"aria-disabled",
 			String(!editable),
 		);

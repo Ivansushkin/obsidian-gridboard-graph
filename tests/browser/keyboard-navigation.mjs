@@ -205,7 +205,7 @@ export async function runKeyboardNavigation({ checkGraph }) {
 
 	const menus = [];
 	await checkGraph(
-		"keyboard context menu targets a file and an empty folder",
+		"keyboard context menu targets a file, an empty folder and the canvas",
 		({ host }) => {
 			const file = host.querySelector(
 				'[data-note="A/one.md"] .gg-note-link',
@@ -238,19 +238,38 @@ export async function runKeyboardNavigation({ checkGraph }) {
 					press(folder, "ContextMenu"),
 				"empty folder cannot open its menu",
 			);
+			const canvas = host.querySelector(".gg-canvas");
 			assert(
-				menus.length === 2 &&
+				press(folder, "Escape") && document.activeElement === canvas,
+				"folder focus cannot return to the canvas",
+			);
+			assert(
+				press(canvas, "ContextMenu"),
+				"canvas cannot open the root menu",
+			);
+			const rootPopup = host.appendChild(
+				document.createElement("button"),
+			);
+			rootPopup.focus();
+			menus[2].anchor.keyboard.restore();
+			rootPopup.remove();
+			assert(
+				document.activeElement === canvas,
+				"root menu did not restore canvas focus",
+			);
+			assert(
+				menus.length === 3 &&
 					menus[0].kind === "file" &&
 					menus[0].path === "A/one.md" &&
 					menus[1].kind === "folder" &&
-					menus[1].path === "Empty",
+					menus[1].path === "Empty" &&
+					menus[2].kind === "root",
 				"keyboard menu received the wrong targets",
 			);
 		},
 		undefined,
 		{
-			contextMenu: (kind, path, anchor) =>
-				menus.push({ kind, path, anchor }),
+			contextMenu: (target, anchor) => menus.push({ ...target, anchor }),
 		},
 	);
 }

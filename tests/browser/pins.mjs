@@ -1,4 +1,4 @@
-import { assert, note, withGraph } from "./fixture.mjs";
+import { assert, note, pressKey, settle, withGraph } from "./fixture.mjs";
 
 const first = "One/topic.md";
 const second = "Two/topic.md";
@@ -16,7 +16,377 @@ const graphData = {
 	],
 };
 
+const folderData = {
+	folders: ["Projects/Archive/Empty", "Other/Archive", "Projects backup"],
+	notes: [note("Projects/index.md"), note("Other/index.md")],
+	links: [{ source: "Projects/index.md", target: "Other/index.md" }],
+};
+
 export async function runPins({ checkGraph }) {
+	await checkGraph(
+		"hovering the folder body and its cards reveals the innermost folder pin",
+		({ host }) => {
+			host.scrollIntoView({ block: "center" });
+			const stage = host.querySelector(".gg-stage");
+			const canvas = host.querySelector(".gg-canvas");
+			const scale = stage.getScreenCTM().a;
+			const hit = (selector, bottomInset) => {
+				const box = host
+					.querySelector(selector)
+					.getBoundingClientRect();
+				return document.elementFromPoint(
+					box.left + box.width / 2,
+					bottomInset === undefined
+						? box.top + box.height / 2
+						: box.bottom - bottomInset * scale,
+				);
+			};
+			const visible = () =>
+				[...host.querySelectorAll(".gg-folder-pin-box")]
+					.filter((box) => getComputedStyle(box).opacity === "1")
+					.map((box) => box.closest("[data-folder]").dataset.folder)
+					.join("|");
+			let previous = null;
+			const hover = (element) => {
+				element.dispatchEvent(
+					new PointerEvent("pointerover", {
+						bubbles: true,
+						pointerType: "mouse",
+						relatedTarget: previous,
+					}),
+				);
+				previous = element;
+			};
+			hover(hit('[data-folder-frame="Projects"]', 4));
+			assert(
+				visible() === "Projects",
+				"the folder backdrop did not reveal its pin",
+			);
+			hover(hit('[data-note="Projects/index.md"] .gg-note-card'));
+			assert(
+				visible() === "Projects",
+				"the pin disappeared over its own card",
+			);
+			hover(hit('[data-folder="Projects"] .gg-folder-pin-box'));
+			assert(
+				visible() === "Projects",
+				"the pin hid while moving onto it",
+			);
+			hover(hit('[data-note="Projects/Archive/index.md"] .gg-note-card'));
+			assert(
+				visible() === "Projects/Archive",
+				"a nested card revealed the wrong folder pin",
+			);
+			hover(hit('[data-folder-frame="Projects/Archive/Empty"]', 4));
+			assert(
+				visible() === "Projects/Archive/Empty",
+				"an empty nested folder revealed the wrong pin",
+			);
+			hover(hit('[data-note="Root.md"] .gg-note-card'));
+			assert(
+				visible() === "",
+				"the pin stayed visible over a root-level card",
+			);
+			hover(hit('[data-folder-frame="Projects"]', 4));
+			canvas.dispatchEvent(
+				new PointerEvent("pointerleave", { pointerType: "mouse" }),
+			);
+			assert(
+				visible() === "",
+				"the pin stayed visible after leaving the graph",
+			);
+		},
+		{
+			...folderData,
+			notes: [
+				...folderData.notes,
+				note("Projects/Archive/index.md"),
+				note("Root.md"),
+			],
+		},
+	);
+
+	await checkGraph(
+		"folder pins highlight branches by full path and overlap independently",
+		({ host }) => {
+			const parent = folderPin(host, "Projects");
+			const child = folderPin(host, "Projects/Archive");
+			const empty = folderPin(host, "Projects/Archive/Empty");
+			const clear = host.querySelector(".gg-clear-pins");
+			const highlighted = () =>
+				[
+					...host.querySelectorAll(
+						"[data-folder-frame].is-pin-highlighted",
+					),
+				]
+					.map((frame) => frame.dataset.folderFrame)
+					.join("|");
+			const geometry = () =>
+				[
+					...host.querySelectorAll(
+						".gg-stage, [data-folder], [data-note]",
+					),
+				]
+					.map((element) => element.getAttribute("transform"))
+					.join("|");
+			const before = geometry();
+			const branch = "Projects|Projects/Archive|Projects/Archive/Empty";
+			assert(
+				parent && child && empty,
+				"folders need their own checkboxes",
+			);
+			parent.closest("label").click();
+			assert(
+				parent.checked &&
+					!child.checked &&
+					!empty.checked &&
+					highlighted() === branch &&
+					clear.getAttribute("aria-disabled") === "false" &&
+					!host.querySelector(
+						".gg-note.is-active, .gg-edge.is-active",
+					),
+				"pinning the parent changed a file or missed part of its branch",
+			);
+			child.click();
+			child.click();
+			assert(
+				highlighted() === branch,
+				"unpinning a child lost its inherited highlight",
+			);
+			child.click();
+			parent.click();
+			assert(
+				highlighted() === "Projects/Archive|Projects/Archive/Empty",
+				"unpinning the parent lost the child's explicit pin",
+			);
+			child.click();
+			assert(
+				highlighted() === "" &&
+					clear.getAttribute("aria-disabled") === "true" &&
+					geometry() === before,
+				"unpinning the last folder left highlighting or moved the graph",
+			);
+		},
+		folderData,
+	);
+
+	await checkGraph(
+		"folder pin colors stay visible across search changes in both themes",
+		({ host, graph }) => {
+			const parent = folderPin(host, "Projects");
+			assert(parent, "folder pin is missing");
+			const file = host.querySelector(".gg-note-pin");
+			const clear = host.querySelector(".gg-clear-pins");
+			const search = host.querySelector(".gg-search");
+			const status = host.querySelector(
+				'.gg-search-panel [role="status"]',
+			);
+			const frame = host.querySelector('[data-folder-frame="Projects"]');
+			const outline = frame.previousElementSibling;
+			const query = (value) => {
+				search.value = value;
+				search.dispatchEvent(new Event("input"));
+			};
+			for (const light of [false, true]) {
+				host.classList.toggle("theme-light", light);
+				graph.setSearchScope("folders");
+				query("backup");
+				const other = host.querySelector(
+					'[data-folder-frame="Projects backup"]',
+				);
+				const green = getComputedStyle(other).stroke;
+				assert(green !== "none", "the fixture has no search highlight");
+				const matches = status.textContent;
+				parent.click();
+				const amber = getComputedStyle(frame).stroke;
+				const amberFill = getComputedStyle(frame).fill;
+				assert(
+					amber !== "none" &&
+						amber !== green &&
+						getComputedStyle(frame).strokeWidth === "3px" &&
+						getComputedStyle(frame).opacity === "1" &&
+						status.textContent === matches,
+					"search dimmed a pinned folder or counted it as a result",
+				);
+				query("projects");
+				assert(
+					getComputedStyle(frame).stroke === green &&
+						getComputedStyle(frame).fill === amberFill &&
+						getComputedStyle(outline).stroke === amber &&
+						getComputedStyle(outline).display !== "none" &&
+						parseFloat(getComputedStyle(outline).strokeWidth) > 3,
+					"search replaced the amber tint or one of the two outlines",
+				);
+				graph.setSearchScope("notes");
+				assert(
+					parent.checked && getComputedStyle(frame).stroke === amber,
+					"changing search scope lost the pin",
+				);
+				query("");
+				assert(
+					parent.checked && getComputedStyle(frame).stroke === amber,
+					"clearing the query lost the pin",
+				);
+				graph.setSearchScope("folders");
+				query("projects");
+				file.click();
+				clear.click();
+				assert(
+					!parent.checked &&
+						!file.checked &&
+						clear.getAttribute("aria-disabled") === "true" &&
+						search.value === "projects" &&
+						getComputedStyle(frame).stroke === green &&
+						getComputedStyle(outline).display === "none",
+					"clearing mixed pins cleared the query or left a pin outline",
+				);
+			}
+		},
+		folderData,
+	);
+
+	await checkGraph(
+		"folder pin is a native focus stop and survives layout only while its path exists",
+		async ({ host, graph }) => {
+			const folder = host.querySelector('[data-folder="Projects"]');
+			const heading = folder.querySelector(".gg-folder-toggle");
+			const pin = folderPin(host, "Projects");
+			assert(pin, "folder pin is missing");
+			const box = pin.closest("foreignObject");
+			const visible = () => getComputedStyle(box).opacity === "1";
+			const clear = host.querySelector(".gg-clear-pins");
+			assert(
+				pin.getAttribute("aria-label") ===
+					"Закрепить папку — Projects" &&
+					box.x.baseVal.value < 0 &&
+					box.y.baseVal.value < 0 &&
+					!visible(),
+				"the idle pin needs a name and a placement over the upper-left corner",
+			);
+			host.scrollIntoView({ block: "center" });
+			const corner = box.getBoundingClientRect();
+			assert(
+				folder.contains(
+					document.elementFromPoint(
+						corner.left + corner.width / 2,
+						corner.top + corner.height / 2,
+					),
+				),
+				"the folder heading has no hit area beneath the idle corner pin",
+			);
+			heading.focus({ focusVisible: true });
+			const stops = [
+				...host.querySelectorAll('.gg-canvas [tabindex="0"]'),
+			];
+			assert(
+				stops.length === 2 &&
+					stops[0] === heading &&
+					stops[1] === pin &&
+					visible(),
+				"Tab order or focus visibility is wrong",
+			);
+			pin.focus({ focusVisible: true });
+			assert(!pressKey(pin, " "), "the native Space action was canceled");
+			assert(
+				getComputedStyle(pin.nextElementSibling).outlineStyle ===
+					"solid",
+				"the focused checkbox has no visible outline",
+			);
+			pin.dispatchEvent(
+				new PointerEvent("pointerdown", {
+					bubbles: true,
+					button: 0,
+					pointerId: 1,
+				}),
+			);
+			pin.click();
+			assert(
+				!host.querySelector(".gg-canvas.is-dragging") &&
+					heading.getAttribute("aria-expanded") === "true",
+				"using the pin started a drag or changed folder density",
+			);
+			const layout = { layoutBalance: 0, blockSpacing: 112 };
+			await graph.applyLayoutState(layout, layout, "idle", {
+				collapsedFolders: ["Projects"],
+				fileSortOrder: "name-desc",
+				imagePreviews: false,
+			});
+			assert(
+				pin === folderPin(host, "Projects") &&
+					pin.checked &&
+					document.activeElement === pin,
+				"layout updates replaced the pin or lost its state and focus",
+			);
+			await withGraph(({ host: secondHost }) => {
+				assert(
+					!folderPin(secondHost, "Projects").checked,
+					"a new graph inherited a folder pin",
+				);
+			}, folderData);
+			pin.focus({ preventScroll: true });
+			await graph.setData({ folders: ["Renamed"], notes: [], links: [] });
+			assert(
+				!folderPin(host, "Renamed").checked &&
+					document.activeElement ===
+						host.querySelector(".gg-canvas") &&
+					clear.getAttribute("aria-disabled") === "true",
+				"the old pin survived removal or lost the canvas focus fallback",
+			);
+		},
+		folderData,
+	);
+
+	await checkGraph(
+		"a pinned compact card's top hit area stays clickable below a hovered card",
+		async ({ host, opened }) => {
+			host.scrollIntoView({ block: "center" });
+			const [upper, lower] = host.querySelectorAll(".gg-note");
+			const toggle = host.querySelector(".gg-folder-toggle");
+			const pin = lower.querySelector(".gg-note-pin");
+			const box = pin.closest("foreignObject");
+			const checkPin = () => {
+				pin.click();
+				upper.dispatchEvent(
+					new PointerEvent("pointerover", { bubbles: true }),
+				);
+				const { left, top, width, height } =
+					pin.getBoundingClientRect();
+				const hit = document.elementFromPoint(
+					left + width * 0.7,
+					top + height * 0.14,
+				);
+				assert(hit === pin, "the hovered card intercepted the pin hit");
+				hit.click();
+				assert(!pin.checked && !opened.path, "the click opened a file");
+				upper.dispatchEvent(
+					new PointerEvent("pointerout", { bubbles: true }),
+				);
+			};
+			toggle.click();
+			await settle(host);
+			assert(
+				lower.classList.contains("is-compact"),
+				"folder stayed expanded",
+			);
+			const compactTop = box.y.baseVal.value;
+			checkPin();
+			toggle.click();
+			await settle(host);
+			assert(
+				box.y.baseVal.value < compactTop,
+				"expanding did not restore the corner pin position",
+			);
+			toggle.click();
+			await settle(host);
+			checkPin();
+		},
+		{
+			folders: ["Compact"],
+			notes: [note("Compact/one.md"), note("Compact/two.md")],
+			links: [],
+		},
+	);
+
 	await checkGraph(
 		"corner pins keep the full label width and reveal on keyboard focus or when checked",
 		({ host, opened }) => {
@@ -176,7 +546,13 @@ export async function runPins({ checkGraph }) {
 				host.querySelectorAll(".gg-edge.is-active").length;
 			const snapshot = () =>
 				[...host.querySelectorAll(".gg-stage, [data-note]")]
-					.map((element) => element.getAttribute("transform"))
+					.map((element) =>
+						[
+							element.dataset.note,
+							element.getAttribute("transform"),
+						].join("="),
+					)
+					.sort()
 					.join("|");
 			const geometry = snapshot();
 			const hitTarget = pin(first).closest("label");
@@ -372,4 +748,8 @@ export async function runPins({ checkGraph }) {
 		},
 		graphData,
 	);
+}
+
+function folderPin(host, path) {
+	return host.querySelector(`[data-folder="${path}"] .gg-folder-pin`);
 }

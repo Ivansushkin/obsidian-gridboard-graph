@@ -26,7 +26,9 @@ export interface GraphPreferences {
 	fileSortOrder: FileSortOrder;
 	collapsedFolders: string[];
 	imagePreviews: boolean;
+	showNoteProperties: boolean;
 	splitOnOpen: boolean;
+	dismissedReleaseNotesVersion: string | null;
 }
 
 export type LayoutPreferences = Pick<
@@ -36,7 +38,7 @@ export type LayoutPreferences = Pick<
 
 export type LayoutOptions = Pick<
 	GraphPreferences,
-	"imagePreviews" | "fileSortOrder"
+	"imagePreviews" | "fileSortOrder" | "showNoteProperties"
 > & {
 	collapsedFolders: readonly string[];
 };
@@ -52,6 +54,8 @@ export const BLOCK_SPACING_MIN = 0;
 export const BLOCK_SPACING_MAX = 500;
 export const BLOCK_SPACING_STEP = 4;
 export const DEFAULT_SEARCH_SCOPE: SearchScope = "all";
+export const DEFAULT_IMAGE_PREVIEWS = true;
+export const DEFAULT_SHOW_NOTE_PROPERTIES = true;
 export const DEFAULT_SPLIT_ON_OPEN = true;
 export const LAYOUT_BALANCE_MIN = -100;
 export const LAYOUT_BALANCE_MAX = 100;
@@ -165,12 +169,24 @@ const preferenceDefinitions: {
 		isValid: isFileSortOrder,
 	},
 	imagePreviews: {
-		defaultValue: false,
+		defaultValue: DEFAULT_IMAGE_PREVIEWS,
+		isValid: (value): value is boolean => typeof value === "boolean",
+	},
+	showNoteProperties: {
+		defaultValue: DEFAULT_SHOW_NOTE_PROPERTIES,
 		isValid: (value): value is boolean => typeof value === "boolean",
 	},
 	splitOnOpen: {
 		defaultValue: DEFAULT_SPLIT_ON_OPEN,
 		isValid: (value): value is boolean => typeof value === "boolean",
+	},
+	dismissedReleaseNotesVersion: {
+		defaultValue: null,
+		isValid: (value): value is string | null =>
+			value === null ||
+			(typeof value === "string" &&
+				value.length > 0 &&
+				value.trim() === value),
 	},
 	collapsedFolders: {
 		get defaultValue() {

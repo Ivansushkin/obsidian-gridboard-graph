@@ -2,6 +2,10 @@ import { GraphRenderer } from "./renderer";
 import { GraphDom } from "./rendering/dom";
 import type { GraphData } from "./layout";
 import {
+	summarizeNoteProperties,
+	type NoteProperties,
+} from "./note-properties";
+import {
 	getTranslator,
 	resolveLanguage,
 	type LanguagePreference,
@@ -80,7 +84,71 @@ function demoImageResource(
 	return resource;
 }
 
+const propertiesDemoPath =
+	"Проекты/Проверка размеров кухонной ниши перед заказом столешницы и техники.md";
+const longTagDemoPath = "Проекты/План ремонта на декабрь.md";
+const demoProperties = new Map<string, NoteProperties>([
+	[
+		propertiesDemoPath,
+		{
+			title: "Проверка размеров кухонной ниши перед заказом столешницы и техники",
+			entries: [
+				{ key: "status", value: "Ожидает повторного согласования" },
+				{ key: "type", value: "Техническая документация" },
+				{
+					key: "tags",
+					value: [
+						"ремонт",
+						"кухня",
+						"замеры",
+						"столешница",
+						"техника",
+						"материалы",
+						"согласование",
+						"заказ",
+						"проверить-перед-заказом",
+					],
+				},
+				{ key: "deadline", value: "2026-12-05" },
+				{ key: "Проверено", value: false },
+				{
+					key: "Описание",
+					value: "Перед заказом сверить глубину ниши у стены и в проходе, положение розеток и зазоры для встраиваемой техники.",
+				},
+			],
+		},
+	],
+	[
+		longTagDemoPath,
+		{
+			title: "План ремонта на декабрь",
+			entries: [
+				{ key: "status", value: "В работе" },
+				{ key: "type", value: "Список задач" },
+				{
+					key: "tags",
+					value: [
+						"ремонт/кухня/согласование-столешницы-после-повторных-замеров",
+						"ремонт",
+						"кухня",
+						"план",
+						"декабрь",
+					],
+				},
+			],
+		},
+	],
+]);
+const demoSummaries = new Map(
+	[...demoProperties].map(([path, note]) => [
+		path,
+		summarizeNoteProperties(note.entries),
+	]),
+);
+
 const paths = [
+	propertiesDemoPath,
+	longTagDemoPath,
 	"Исследования/Обзор.md",
 	...Array.from({ length: 9 }, (_, index) => `Архив/Запись ${index + 1}.md`),
 	"Поездки/Маршрут.md",
@@ -109,6 +177,7 @@ const notes: GraphData["notes"] = paths.map((id, index) => {
 	const separator = id.lastIndexOf("/");
 	return {
 		id,
+		hasNoteProperties: demoProperties.has(id),
 		label: /\.md$/i.test(id)
 			? id.slice(separator + 1, -3)
 			: id.slice(separator + 1),
@@ -153,6 +222,7 @@ const graph = new GraphRenderer(
 	container,
 	{
 		imageResource: (path) => demoImageResource(path, container),
+		getNoteProperties: (path) => demoProperties.get(path),
 		open: (id) => {
 			openedPath = id;
 			updateStatus();
@@ -183,7 +253,7 @@ function localize(): void {
 }
 
 localize();
-void graph.setData({ folders, notes, links });
+void graph.setData({ folders, notes, links }, demoSummaries);
 const observer = new ResizeObserver(() => graph.resize());
 observer.observe(container);
 window.addEventListener(

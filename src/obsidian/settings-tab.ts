@@ -165,6 +165,11 @@ export class GridBoardSettingsTab extends PluginSettingTab {
 						(value) => this.state.setImagePreviews(value),
 						"imagePreviewsDescription",
 					),
+					this.toggleSetting(
+						"showNoteProperties",
+						(value) => this.state.setShowNoteProperties(value),
+						"showNotePropertiesDescription",
+					),
 				],
 			},
 			{
@@ -205,7 +210,7 @@ export class GridBoardSettingsTab extends PluginSettingTab {
 
 	/** Bind a switch to committed state and discard events from old renders. */
 	private toggleSetting(
-		key: "imagePreviews" | "splitOnOpen",
+		key: "imagePreviews" | "showNoteProperties" | "splitOnOpen",
 		save: (value: boolean) => Promise<void>,
 		description?: keyof Messages,
 	): SettingDefinitionRender {

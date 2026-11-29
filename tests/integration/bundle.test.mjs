@@ -26,7 +26,7 @@ test("the installable assets and version metadata match the source", () => {
 	const versions = JSON.parse(readFileSync("versions.json", "utf8"));
 	assert.equal(manifest.id, "gridboard");
 	assert.equal(manifest.name, "Grid Board");
-	assert.equal(manifest.version, "1.1.0");
+	assert.equal(manifest.version, "1.2.0");
 	assert.equal(versions[manifest.version], manifest.minAppVersion);
 	assert.equal(pkg.name, "obsidian-gridboard-graph");
 	assert.equal(pkg.version, manifest.version);
@@ -39,4 +39,19 @@ test("the installable assets and version metadata match the source", () => {
 			readFileSync(file),
 		);
 	}
+});
+
+test("release notes have complete translations for the packaged version", () => {
+	const manifest = JSON.parse(
+		readFileSync("build/release/manifest.json", "utf8"),
+	);
+	const notes = JSON.parse(readFileSync("src/release-notes.json", "utf8"));
+	assert.equal(notes.version, manifest.version);
+	for (const points of [notes.en, notes.ru]) {
+		assert.ok(Array.isArray(points));
+		assert.ok(
+			points.every((point) => typeof point === "string" && point.trim()),
+		);
+	}
+	assert.equal(notes.en.length > 0, notes.ru.length > 0);
 });

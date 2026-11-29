@@ -138,6 +138,11 @@ export async function runControls({ check, checkGraph }) {
 			const card = host.querySelector('[data-note="A/item 2.png"]');
 			const readOrder = () =>
 				[...host.querySelectorAll("[data-note]")]
+					.sort(
+						(first, second) =>
+							first.getBoundingClientRect().top -
+							second.getBoundingClientRect().top,
+					)
 					.map((card) => card.getAttribute("data-note"))
 					.join(",");
 			assert(
@@ -811,7 +816,27 @@ export async function runControls({ check, checkGraph }) {
 					input.value === "112",
 				"spacing slider limits or default are wrong",
 			);
-			await graph.setLayoutBalance(100);
+			await graph.setLayoutBalance(-100);
+			const assertFrameGap = (expected) => {
+				const frames = [...host.querySelectorAll(".gg-folder-frame")]
+					.filter((frame) => !frame.dataset.folderFrame.includes("/"))
+					.map((frame) => ({
+						top: frame.transform.baseVal.getItem(0).matrix.f,
+						height: Number(frame.getAttribute("height")),
+					}))
+					.sort((a, b) => a.top - b.top);
+				assert(frames.length > 1, "fixture needs stacked frames");
+				for (let index = 1; index < frames.length; index++) {
+					const previous = frames[index - 1];
+					const gap =
+						frames[index].top - previous.top - previous.height;
+					assert(
+						Math.abs(gap - expected) < 0.01,
+						`expected a vertical gap of ${expected}, got ${gap}`,
+					);
+				}
+			};
+			assertFrameGap(112);
 			const card = host.querySelector('[data-note="A/one.md"]');
 			const link = card.querySelector(".gg-note-link");
 			link.focus();
@@ -828,12 +853,14 @@ export async function runControls({ check, checkGraph }) {
 			);
 			await new Promise(requestAnimationFrame);
 			await settle(host);
+			assertFrameGap(500);
 			assert(
 				folder.getAttribute("transform") !== before,
 				"input did not recalculate layout before commit",
 			);
 			input.dispatchEvent(new Event("change"));
 			await settle(host);
+			assertFrameGap(500);
 			assert(
 				folder.getAttribute("transform") !== before &&
 					input.value === "500",
@@ -852,7 +879,7 @@ export async function runControls({ check, checkGraph }) {
 			graph.setSettingsState(true, false);
 			assert(!input.disabled, "spacing stayed disabled");
 			await graph.setLayoutPreferences(0, 0);
-			await graph.setLayoutPreferences(100, 500);
+			await graph.setLayoutPreferences(-100, 500);
 			await graph.setBlockSpacing(112);
 			assert(
 				folder.getAttribute("transform") === before,

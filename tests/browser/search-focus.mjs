@@ -275,6 +275,144 @@ export async function runSearchFocus({ check, checkGraph }) {
 	);
 
 	await checkGraph(
+		"leaving a mouse-focused card clears its neighborhood while retaining DOM focus",
+		({ host }) => {
+			const card = host.querySelector('[data-note="A/one.md"]');
+			const link = card.querySelector(".gg-note-link");
+			const edge = host.querySelector(".gg-edge");
+			const canvas = host.querySelector(".gg-canvas");
+
+			link.dispatchEvent(
+				new PointerEvent("pointerover", { bubbles: true }),
+			);
+			link.focus({ preventScroll: true, focusVisible: false });
+			assert(
+				document.activeElement === link &&
+					!link.matches(":focus-visible"),
+				"the card needs DOM focus without visible focus",
+			);
+			assert(
+				card.classList.contains("is-active") &&
+					edge.classList.contains("is-active"),
+				"hover did not highlight the card and its link",
+			);
+			link.dispatchEvent(
+				new PointerEvent("pointerout", {
+					bubbles: true,
+					relatedTarget: canvas,
+				}),
+			);
+			assert(
+				document.activeElement === link,
+				"hover exit moved DOM focus",
+			);
+			assert(
+				!card.classList.contains("is-active") &&
+					!edge.classList.contains("is-active"),
+				"mouse focus kept the card or link highlighted after hover exit",
+			);
+		},
+	);
+
+	await checkGraph(
+		"query fades a pinned neighbor and link, and reverses from the current opacity",
+		async ({ host, graph }) => {
+			const stage = host.querySelector(".gg-stage");
+			const [pinned, neighbor] = host.querySelectorAll(".gg-note");
+			const edge = host.querySelector(".gg-edge");
+			const search = host.querySelector(".gg-search");
+			const motion = matchMedia(
+				"(prefers-reduced-motion: no-preference)",
+			).matches;
+			const opacity = (element) =>
+				Number(getComputedStyle(element).opacity) *
+				Number(getComputedStyle(element.parentElement).opacity);
+			const query = (value) => {
+				search.value = value;
+				search.dispatchEvent(new Event("input"));
+			};
+			const frame = () => new Promise(requestAnimationFrame);
+			const neighborFade = () =>
+				stage
+					.getAnimations({ subtree: true })
+					.find(
+						({ effect }) =>
+							effect.target === neighbor &&
+							effect
+								.getKeyframes()
+								.some(({ opacity }) => opacity !== undefined),
+					);
+			const settleAnimations = async () => {
+				await Promise.all(
+					stage
+						.getAnimations({ subtree: true })
+						.map(({ finished }) => finished),
+				);
+				await frame();
+			};
+			const pin = pinned.querySelector(".gg-note-pin");
+			pin.click();
+			await frame();
+			await settleAnimations();
+			query("one.md");
+			if (motion) {
+				const fade = neighborFade();
+				assert(fade, "search skipped the neighbor's fade");
+				fade.pause();
+				fade.currentTime = 90;
+				const intermediate = opacity(neighbor);
+				assert(
+					intermediate > 0.2 && intermediate < 1,
+					"neighbor skipped intermediate opacity",
+				);
+				query("");
+				assert(
+					Math.abs(opacity(neighbor) - intermediate) < 0.02,
+					"reversing search jumped to an endpoint",
+				);
+				await settleAnimations();
+				assert(
+					opacity(neighbor) === 1,
+					"clearing search left the neighbor dim",
+				);
+				query("one.md");
+				assert(
+					opacity(edge) > 0.12,
+					"search dimmed the highlighted edge immediately",
+				);
+			}
+			await settleAnimations();
+			assert(
+				opacity(neighbor) === 0.2 && opacity(edge) === 0.12,
+				"search did not dim the neighbor and its edge",
+			);
+			query("two.md");
+			await settleAnimations();
+			graph.setSearchScope("files");
+			assert(
+				motion ? neighborFade() : opacity(neighbor) === 0.2,
+				"changing the search filter did not dim the neighbor",
+			);
+			const link = neighbor.querySelector(".gg-note-link");
+			link.focus({ preventScroll: true, focusVisible: true });
+			await settleAnimations();
+			assert(
+				document.activeElement === link && opacity(neighbor) === 1,
+				"visible focus did not keep the neighbor bright",
+			);
+			query("");
+			if (motion) {
+				assert(
+					opacity(edge) < 1,
+					"clearing search brightened the edge immediately",
+				);
+			}
+			await settleAnimations();
+			assert(opacity(edge) === 1, "clearing search left the edge dim");
+		},
+	);
+
+	await checkGraph(
 		"moving between cards preserves search and restores keyboard focus after hover",
 		async ({ graph, host }) => {
 			const ids = ["A.md", "B.md", "C.md", "D.pdf"];
@@ -294,7 +432,7 @@ export async function runSearchFocus({ check, checkGraph }) {
 			search.value = ".md";
 			search.dispatchEvent(new Event("input"));
 			const link = c.querySelector(".gg-note-link");
-			link.focus();
+			link.focus({ preventScroll: true, focusVisible: true });
 			a.dispatchEvent(new PointerEvent("pointerover", { bubbles: true }));
 			a.dispatchEvent(
 				new PointerEvent("pointerout", {
@@ -320,11 +458,14 @@ export async function runSearchFocus({ check, checkGraph }) {
 				"hover replaced search matches",
 			);
 			await Promise.all(
-				[a, b, c, d].flatMap((card) =>
-					card.getAnimations().map((animation) => animation.finished),
-				),
+				host
+					.querySelector(".gg-stage")
+					.getAnimations({ subtree: true })
+					.map((animation) => animation.finished),
 			);
-			const opacity = (card) => Number(getComputedStyle(card).opacity);
+			const opacity = (card) =>
+				Number(getComputedStyle(card).opacity) *
+				Number(getComputedStyle(card.parentElement).opacity);
 			assert(
 				opacity(a) < opacity(b) && opacity(d) < opacity(c),
 				"cards outside the active neighborhood should be visibly dimmed",
@@ -866,7 +1007,13 @@ export async function runSearchFocus({ check, checkGraph }) {
 		async ({ host, graph, opened }) => {
 			const geometry = () =>
 				[...host.querySelectorAll("[data-note], [data-folder]")]
-					.map((element) => element.getAttribute("transform"))
+					.map((element) =>
+						[
+							element.dataset.note ?? element.dataset.folder,
+							element.getAttribute("transform"),
+						].join("="),
+					)
+					.sort()
 					.join();
 			const before = geometry();
 			const search = host.querySelector("input");

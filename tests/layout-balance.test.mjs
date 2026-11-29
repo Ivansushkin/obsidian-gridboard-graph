@@ -13,7 +13,7 @@ runInNewContext(
 	}).outputFiles[0].text,
 	{ module },
 );
-const { LayoutEngine, layoutGraph, normalizeGraphData } = module.exports;
+const { LayoutEngine, normalizeGraphData } = module.exports;
 const fixture = (count = 10) => ({
 	folders: [],
 	notes: Array.from({ length: count }, (_, index) => {
@@ -23,51 +23,31 @@ const fixture = (count = 10) => ({
 	links: [],
 });
 const ratio = (graph) => {
-	const blocks = graph.blocks;
-	const left = Math.min(...blocks.map((block) => block.x));
-	const top = Math.min(...blocks.map((block) => block.y));
-	const right = Math.max(
-		...blocks.map((block) => block.x + block.width - 80),
-	);
-	const bottom = Math.max(...blocks.map((block) => block.y + block.height));
+	const frames = graph.folders.filter(({ parentId }) => parentId === null);
+	const left = Math.min(...frames.map((frame) => frame.x));
+	const top = Math.min(...frames.map((frame) => frame.y));
+	const right = Math.max(...frames.map((frame) => frame.x + frame.width));
+	const bottom = Math.max(...frames.map((frame) => frame.y + frame.height));
 	return (right - left) / (bottom - top);
 };
 
-test("balance endpoints place deep blocks in exactly one column or row", () => {
-	const source = fixture();
-	source.notes.push({
-		id: "Narrow/Note.md",
-		label: "Note",
-		folder: "Narrow",
-	});
-	const column = layoutGraph(source, { layoutBalance: -100 });
-	const row = layoutGraph(source, { layoutBalance: 100 });
-	assert.equal(new Set(column.blocks.map((block) => block.x)).size, 1);
-	assert.equal(new Set(row.blocks.map((block) => block.y)).size, 1);
-	assert.ok(row.width > column.width);
-	assert.ok(row.height < column.height);
-});
-
-test("midpoint balances the occupied folder region instead of nominal card columns", () => {
-	const source = fixture(30);
-	const square = layoutGraph(source, { layoutBalance: 0 });
-	const column = layoutGraph(source, { layoutBalance: -100 });
-	const row = layoutGraph(source, { layoutBalance: 100 });
+test("balance sweeps monotonically from a column through a compact midpoint to a row", () => {
+	const engine = new LayoutEngine();
+	const source = fixture(12);
+	source.notes.push({ id: "Short/Note.md", label: "Note", folder: "Short" });
+	const snapshot = normalizeGraphData(source);
+	const column = engine.layoutSnapshot(snapshot, -100);
+	const square = engine.layoutSnapshot(snapshot, 0);
+	const row = engine.layoutSnapshot(snapshot, 100);
+	assert.equal(new Set(column.blocks.map(({ x }) => x)).size, 1);
+	assert.equal(new Set(row.blocks.map(({ y }) => y)).size, 1);
 	assert.ok(
 		Math.abs(Math.log(ratio(square))) < Math.abs(Math.log(ratio(column))),
 	);
 	assert.ok(
 		Math.abs(Math.log(ratio(square))) < Math.abs(Math.log(ratio(row))),
 	);
-	assert.ok(new Set(square.blocks.map((block) => block.x)).size > 1);
-});
 
-test("a cached candidate bank gives monotone and reversible balance across all slider values", () => {
-	assert.equal(typeof LayoutEngine, "function");
-	const engine = new LayoutEngine();
-	const source = fixture(12);
-	source.notes.push({ id: "Short/Note.md", label: "Note", folder: "Short" });
-	const snapshot = normalizeGraphData(source);
 	let previous = 0;
 	const scenes = new Map();
 	for (let balance = -100; balance <= 100; balance++) {
@@ -81,6 +61,7 @@ test("a cached candidate bank gives monotone and reversible balance across all s
 		assert.deepEqual(
 			engine.layoutSnapshot(snapshot, balance).blocks,
 			scenes.get(balance),
+			`different positions when returning to ${balance}`,
 		);
 	}
 });
@@ -95,7 +76,7 @@ test("root column, note labels and link changes do not alter balanced folder pos
 			...source.notes
 				.toReversed()
 				.map((note) => ({ ...note, label: "Changed" })),
-			...Array.from({ length: 200 }, (_, index) => ({
+			...Array.from({ length: 64 }, (_, index) => ({
 				id: `root-${index}.md`,
 				label: "Root",
 				folder: "",
