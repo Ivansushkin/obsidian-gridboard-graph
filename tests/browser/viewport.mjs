@@ -429,26 +429,24 @@ export async function runViewport({ check, checkGraph }) {
 	);
 
 	await checkGraph(
-		"Fit pins uses the space below a settings panel in a narrow tall pane",
+		"Fit pins dismisses settings and uses the canvas in a narrow tall pane",
 		({ host }) => {
 			host.style.cssText = "width:300px;height:1400px";
 			host.querySelector(".gg-note-pin").click();
+			const fit = host.querySelector(".gg-fit-pins");
+			const panel = host.querySelector(".gg-settings-panel");
+			const stage = host.querySelector(".gg-stage");
+			fit.click();
+			const expected = stage.getAttribute("transform");
 			host.querySelector(".gg-settings-toggle").click();
-			host.querySelector(".gg-fit-pins").click();
-			const panel = host
-				.querySelector(".gg-settings-panel")
-				.getBoundingClientRect();
-			const card = host
-				.querySelector(".gg-note-card")
-				.getBoundingClientRect();
-			const canvas = host
-				.querySelector(".gg-canvas")
-				.getBoundingClientRect();
+			fit.click();
 			assert(
-				card.width > 190 &&
-					card.top > panel.bottom &&
-					card.bottom <= canvas.bottom,
-				"the camera used a sliver beside Settings instead of the open canvas below it",
+				panel.hidden,
+				"the outside Fit pins click left settings open",
+			);
+			assert(
+				stage.getAttribute("transform") === expected,
+				"the fit was calculated while the settings panel took up space",
 			);
 		},
 		{ folders: [], notes: [note("A.md")], links: [] },

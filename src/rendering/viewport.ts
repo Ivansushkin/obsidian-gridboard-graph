@@ -8,6 +8,7 @@ import {
 	type Size,
 } from "../camera";
 import type { GridFolder } from "../layout";
+import { isGridEnabled, type GridPreferences } from "../settings/model";
 import type { GraphControls } from "./controls";
 import { arrowDirection } from "./keyboard-navigation";
 import type { GraphEntityTarget, GraphScene } from "./svg-scene";
@@ -19,7 +20,11 @@ export class GraphViewport {
 	private offset = { x: 48, y: 40 };
 	private drag: { id: number; x: number; y: number } | undefined;
 	private fitPending = true;
-	private folderAnchor?: { before: GridFolder; collapsed: boolean };
+	private folderAnchor?: {
+		before: GridFolder;
+		field: "collapsed" | "grid";
+		value: boolean;
+	};
 	private searchOrigin?: CameraState & { maximumScale: number };
 	constructor(
 		private readonly scene: GraphScene,
@@ -41,13 +46,17 @@ export class GraphViewport {
 	}
 
 	/** Remember the clicked header until its new density reaches this view. */
-	anchorFolder(path: string | undefined, collapsed: boolean): () => void {
+	anchorFolder(
+		path: string | undefined,
+		value: boolean,
+		field: "collapsed" | "grid" = "collapsed",
+	): () => void {
 		const before =
 			path &&
 			this.scene.layout.folders.find((folder) => folder.id === path);
 		const anchor =
-			before && before.collapsed !== collapsed
-				? { before, collapsed }
+			before && before[field] !== value
+				? { before, field, value }
 				: undefined;
 		this.folderAnchor = anchor;
 		return () => {
@@ -64,20 +73,37 @@ export class GraphViewport {
 	): void {
 		const anchor = this.folderAnchor;
 		if (
-			anchor &&
-			previous.includes(anchor.before.id) === anchor.collapsed &&
-			current.includes(anchor.before.id) !== anchor.collapsed
+			anchor?.field === "collapsed" &&
+			previous.includes(anchor.before.id) === anchor.value &&
+			current.includes(anchor.before.id) !== anchor.value
+		) {
+			this.folderAnchor = undefined;
+		}
+	}
+
+	/** Cancel a local grid anchor if a newer settings update supersedes it. */
+	gridChanged(previous: GridPreferences, current: GridPreferences): void {
+		const anchor = this.folderAnchor;
+		if (
+			anchor?.field === "grid" &&
+			isGridEnabled(previous, anchor.before.id) === anchor.value &&
+			isGridEnabled(current, anchor.before.id) !== anchor.value
 		) {
 			this.folderAnchor = undefined;
 		}
 	}
 
 	/** A failed calculation must not carry its camera correction into a later retry. */
-	layoutFailed(collapsedFolders: readonly string[]): void {
+	layoutFailed(
+		collapsedFolders: readonly string[],
+		grid: GridPreferences,
+	): void {
 		const anchor = this.folderAnchor;
 		if (
 			anchor &&
-			collapsedFolders.includes(anchor.before.id) === anchor.collapsed
+			(anchor.field === "grid"
+				? isGridEnabled(grid, anchor.before.id)
+				: collapsedFolders.includes(anchor.before.id)) === anchor.value
 		) {
 			this.folderAnchor = undefined;
 		}
@@ -97,7 +123,7 @@ export class GraphViewport {
 			);
 			if (!after?.hasDirectFiles) {
 				this.folderAnchor = undefined;
-			} else if (after.collapsed === anchor.collapsed) {
+			} else if (after[anchor.field] === anchor.value) {
 				this.offset.x += (anchor.before.x - after.x) * this.scale;
 				this.offset.y += (anchor.before.y - after.y) * this.scale;
 				this.transform();
@@ -429,7 +455,7 @@ export class GraphViewport {
 				if (
 					event.button !== 0 ||
 					target.closest(
-						".gg-note, .gg-folder-toggle, .gg-folder-pin-box",
+						".gg-note, .gg-folder-toggle, .gg-folder-grid-toggle, .gg-folder-pin-box",
 					)
 				) {
 					return;

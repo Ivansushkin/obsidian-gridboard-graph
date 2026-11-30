@@ -289,7 +289,8 @@ test("a mixed tree keeps root and nested notes in their folder columns and frame
 });
 
 test("empty folders keep a visible, compact band for every ancestor", () => {
-	const graph = layoutGraph(data([], [], ["A/B/C", "Other"]));
+	const source = data([], [], ["A/B/C", "Other"]);
+	const graph = layoutGraph(source);
 	assert.deepEqual(
 		Array.from(graph.folders, ({ id }) => id),
 		["A", "A/B", "A/B/C", "Other"],
@@ -302,6 +303,30 @@ test("empty folders keep a visible, compact band for every ancestor", () => {
 			folder.height >= 40,
 			"empty folder label is clipped vertically",
 		);
+	}
+	const square = layoutGraph(source, {
+		grid: { enabled: true, exceptions: [], rootCollapsed: false },
+		gridColumns: 9,
+	});
+	const listById = new Map(
+		graph.folders.map((folder) => [folder.id, folder]),
+	);
+	const squareById = new Map(
+		square.folders.map((folder) => [folder.id, folder]),
+	);
+	assert.equal(squareById.get("A/B/C").contentWidth, 188);
+	for (const folder of square.folders) {
+		const listFolder = listById.get(folder.id);
+		assert.ok(folder.width < listFolder.width, folder.id);
+		assert.equal(folder.height, listFolder.height, folder.id);
+		if (folder.parentId) {
+			const parent = squareById.get(folder.parentId);
+			assert.ok(contains(parent, folder), folder.id);
+			assert.ok(
+				folder.x - parent.x <
+					listFolder.x - listById.get(folder.parentId).x,
+			);
+		}
 	}
 });
 
@@ -344,6 +369,19 @@ test("collapsing a folder compacts its direct files independently of descendants
 		folders.get("A").height <
 			expanded.folders.find((f) => f.id === "A").height,
 	);
+});
+
+test("saved root density compacts list cards and removes their previews", () => {
+	const graph = layoutGraph(data(["photo.png", "A/photo.png"], []), {
+		grid: { enabled: false, exceptions: [], rootCollapsed: true },
+		imagePreviews: true,
+	});
+	const root = graph.notes.find(({ id }) => id === "photo.png");
+	const nested = graph.notes.find(({ id }) => id === "A/photo.png");
+	assert.equal(root.mode, "compact-list");
+	assert.equal(root.height, 24);
+	assert.equal(nested.mode, "list");
+	assert.ok(nested.height > GRID.height);
 });
 
 test("image previews reserve two rows in the root and expanded folders", () => {
@@ -516,4 +554,193 @@ test("fractional heights do not skip the leftmost equally high packing space", (
 	);
 	assert.ok(left.x < right.x && Math.abs(below(left) - below(right)) < 1e-8);
 	assert.ok(Math.abs(last.y - below(left)) < 1e-8);
+});
+
+test("square layouts sort across rows and size expanded and compact cards independently", () => {
+	const ids = Array.from({ length: 9 }, (_, index) => `A/${index + 1}.md`);
+	const source = data([...ids, "B/1.md", "1.md", "A/Nested/1.md"], [], []);
+	const grid = {
+		enabled: true,
+		exceptions: ["B", "A/Nested"].sort(),
+		rootCollapsed: true,
+	};
+	const graph = layoutGraph(source, { grid, fileSortOrder: "name-desc" });
+	const cards = graph.notes.filter(({ folder }) => folder === "A");
+	assert.deepEqual(
+		Array.from(cards, ({ id }) => id),
+		ids.toReversed(),
+	);
+	assert.deepEqual(
+		Array.from(cards, ({ x, y }) => [x - cards[0].x, y - cards[0].y]),
+		[
+			[0, 0],
+			[100, 0],
+			[200, 0],
+			[0, 100],
+			[100, 100],
+			[200, 100],
+			[0, 200],
+			[100, 200],
+			[200, 200],
+		],
+	);
+	assert.ok(
+		cards.every(
+			({ width, height, mode }) =>
+				width === 88 && height === 88 && mode === "grid",
+		),
+	);
+	assert.equal(graph.notes.find(({ folder }) => !folder).width, 63);
+	assert.equal(graph.notes.find(({ folder }) => folder === "B").width, 204);
+	const parent = graph.folders.find(({ id }) => id === "A");
+	const child = graph.folders.find(({ id }) => id === "A/Nested");
+	assert.equal(child.x - parent.x, 364);
+	const compact = layoutGraph(source, {
+		grid,
+		collapsedFolders: ["A"],
+		showNoteProperties: true,
+		imagePreviews: true,
+	});
+	const tiles = compact.notes.filter(({ folder }) => folder === "A");
+	assert.ok(
+		tiles.every(
+			({ width, height, mode }) =>
+				width === 63 && height === 63 && mode === "compact-grid",
+		),
+	);
+	assert.deepEqual(
+		Array.from(tiles, ({ x, y }) => [x - tiles[0].x, y - tiles[0].y]),
+		[
+			[0, 0],
+			[75, 0],
+			[150, 0],
+			[0, 75],
+			[75, 75],
+			[150, 75],
+			[0, 150],
+			[75, 150],
+			[150, 150],
+		],
+	);
+	assert.equal(
+		compact.folders.find(({ id }) => id === "A").width,
+		parent.width - 75,
+	);
+});
+
+test("root spacing adds 20 px to the slider value after the last occupied column", () => {
+	const folders = ["A/note.md", "B/Nested/other.md"];
+	const list = { enabled: false, exceptions: [], rootCollapsed: false };
+	const grid = { ...list, enabled: true };
+	const fixtures = [
+		{ grid: list, count: 1, right: 204 },
+		{ grid, count: 1, right: 88 },
+		{ grid, count: 4, right: 288 },
+		{ grid: { ...grid, rootCollapsed: true }, count: 2, right: 138 },
+		{ grid: { ...grid, rootCollapsed: true }, count: 5, right: 213 },
+	];
+	for (const config of fixtures) {
+		const root = Array.from(
+			{ length: config.count },
+			(_, index) => `root-${index}.md`,
+		);
+		for (const blockSpacing of [0, 24, 112, 500]) {
+			for (const layoutBalance of [-100, 0, 100]) {
+				const graph = layoutGraph(data([...root, ...folders], []), {
+					grid: config.grid,
+					blockSpacing,
+					layoutBalance,
+				});
+				const right = Math.max(
+					...graph.notes
+						.filter(({ folder }) => !folder)
+						.map(({ x, width }) => x + width),
+				);
+				const left = Math.min(...graph.blocks.map(({ x }) => x));
+				assert.equal(right, config.right);
+				assert.equal(left - right, 20 + blockSpacing);
+			}
+		}
+	}
+	const foldersOnly = layoutGraph(data(folders, []), { grid });
+	assert.equal(Math.min(...foldersOnly.blocks.map(({ x }) => x)), 0);
+	const rootOnly = layoutGraph(data(["root.md"], []), {
+		grid,
+		blockSpacing: 112,
+	});
+	assert.equal(rootOnly.width, 88 + 80);
+});
+
+test("sparse grids leave room for two cards and bring nested folders closer in both densities", () => {
+	const source = data(["A/one.md", "A/two.md", "A/B/three.md"], []);
+	const grid = { enabled: true, exceptions: [], rootCollapsed: false };
+	for (const [collapsed, width] of [
+		[false, 188],
+		[true, 138],
+	]) {
+		const options = {
+			grid,
+			collapsedFolders: collapsed ? ["A", "A/B"] : [],
+		};
+		const graph = layoutGraph(source, { ...options, gridColumns: 9 });
+		const parent = graph.folders.find(({ id }) => id === "A");
+		const child = graph.folders.find(({ id }) => id === "A/B");
+		const own = graph.notes.filter(({ folder }) => folder === "A");
+		assert.equal(parent.contentWidth, width);
+		assert.equal(child.contentWidth, width);
+		assert.equal(own[1].x + own[1].width - own[0].x, width);
+		assert.equal(child.x - parent.x, collapsed ? 214 : 264);
+		assert.ok(contains(parent, child));
+		assert.deepEqual(
+			graph,
+			layoutGraph(source, { ...options, gridColumns: 3 }),
+		);
+	}
+});
+
+test("the same column limit caps grid width and sets row breaks in both densities", () => {
+	const ids = Array.from({ length: 10 }, (_, i) => `A/${i + 1}.md`);
+	const source = data([...ids, "B/1.md", "root.md"], []);
+	const grid = { enabled: true, exceptions: ["B"], rootCollapsed: false };
+	for (const gridColumns of [3, 6, 9]) {
+		for (const collapsed of [false, true]) {
+			const size = collapsed ? 63 : 88;
+			const graph = layoutGraph(source, {
+				grid,
+				gridColumns,
+				collapsedFolders: collapsed ? ["A"] : [],
+			});
+			const folder = graph.folders.find(({ id }) => id === "A");
+			const cards = graph.notes.filter(({ folder }) => folder === "A");
+			assert.equal(folder.contentWidth, gridColumns * (size + 12) - 12);
+			assert.equal(folder.width, folder.contentWidth + 32);
+			assert.deepEqual(
+				Array.from(cards, ({ row, x, y }, index) => {
+					assert.equal(
+						x,
+						cards[0].x + (index % gridColumns) * (size + 12),
+					);
+					assert.equal(
+						y,
+						cards[0].y +
+							Math.floor(index / gridColumns) * (size + 12),
+					);
+					return row;
+				}),
+				ids.map((_, index) => Math.floor(index / gridColumns)),
+			);
+			assert.equal(
+				graph.notes.find(({ folder }) => folder === "B").width,
+				204,
+			);
+			assert.equal(
+				Math.min(...graph.blocks.map(({ x }) => x)),
+				88 + 20 + 112,
+			);
+		}
+	}
+	assert.deepEqual(
+		layoutGraph(source, { grid, gridColumns: 10 }),
+		layoutGraph(source, { grid }),
+	);
 });

@@ -52,6 +52,25 @@ export class GraphDom {
 		return GraphDom.mount(parent, tag, className);
 	}
 
+	/** Draw the glyphs for the two actions available on a layout toggle. */
+	addGridIcon(button: HTMLButtonElement, size: number): void {
+		const icon = this.strokeIcon(2, {
+			width: String(size),
+			height: String(size),
+		});
+		icon.append(
+			this.vector("path", {
+				class: "gg-layout-icon-grid",
+				d: "M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z",
+			}),
+			this.vector("path", {
+				class: "gg-layout-icon-list",
+				d: "M4 6h16 M4 12h16 M4 18h16",
+			}),
+		);
+		button.append(icon);
+	}
+
 	/** Mount one reusable glyph and update its arrows to indicate the next density action. */
 	addDensityIcon(
 		button: HTMLButtonElement,

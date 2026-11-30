@@ -4,6 +4,7 @@ import {
 	FOLDER,
 	GRID,
 	NOTE_BOTTOM_PADDING,
+	SQUARE_GRID,
 	type BlockSpacing,
 	type GraphData,
 	type GraphNote,
@@ -12,11 +13,14 @@ import {
 	type GridFolder,
 	type GridLayout,
 } from "./model";
+import type { GridPreferences } from "../settings/model";
 import { getFileType } from "../file-types";
 import { compareFiles, type FileSortOrder } from "./file-sort";
 
-const NESTED_COLUMN_STEP = 280;
+const DEPTH_GAP = 44;
+const ROOT_FOLDER_GAP = 20;
 const NOTE_PROPERTIES_HEIGHT = 92;
+const GRID_FOLDER_MIN_COLUMNS = 2;
 // Move some of the folder's vertical padding from below the cards to above them.
 const FOLDER_FIRST_CARD_OFFSET = FOLDER.header + 8;
 
@@ -29,15 +33,18 @@ interface FolderBranch {
 /** Measure each frame from the rows occupied by its cards and child frames. */
 function measureFolder(
 	branch: FolderBranch,
+	gridColumns: number,
 	imagePreviews: boolean,
 	showNoteProperties: boolean,
 	compare: (a: GraphNote, b: GraphNote) => number,
 ): void {
 	const folder = branch.folder;
-	folder.width = GRID.width + 2 * FOLDER.padding;
+	folder.width = folder.contentWidth + 2 * FOLDER.padding;
 	const notesHeight = measureNotes(
 		branch.notes,
+		folder.grid,
 		folder.collapsed,
+		gridColumns,
 		imagePreviews,
 		showNoteProperties,
 		compare,
@@ -46,7 +53,7 @@ function measureFolder(
 	for (const child of branch.children) {
 		folder.width = Math.max(
 			folder.width,
-			NESTED_COLUMN_STEP + child.folder.width + FOLDER.gap,
+			child.folder.x - folder.x + child.folder.width + FOLDER.gap,
 		);
 		childrenHeight += child.folder.height + FOLDER.gap;
 	}
@@ -56,17 +63,36 @@ function measureFolder(
 /** Measure card positions using their actual heights and a constant gap. */
 function measureNotes(
 	notes: GridNote[],
+	grid: boolean,
 	collapsed: boolean,
+	columns: number,
 	imagePreviews: boolean,
 	showNoteProperties: boolean,
 	compare: (a: GraphNote, b: GraphNote) => number,
 ): number {
+	notes.sort(compare);
+	if (grid && notes.length) {
+		const size = collapsed ? SQUARE_GRID.collapsed : SQUARE_GRID.expanded;
+		for (const [index, note] of notes.entries()) {
+			note.mode = collapsed ? "compact-grid" : "grid";
+			note.width = size;
+			note.height = size;
+			note.row = Math.floor(index / columns);
+			note.x += (index % columns) * (size + SQUARE_GRID.gap);
+			note.y = note.row * (size + SQUARE_GRID.gap);
+		}
+		return (
+			(Math.ceil(notes.length / columns) - 1) * (size + SQUARE_GRID.gap) +
+			size +
+			NOTE_BOTTOM_PADDING
+		);
+	}
 	const rows = collapsed ? COMPACT : GRID;
 	const gap = rows.row - rows.height;
 	let row = 0;
 	let offset = 0;
-	notes.sort(compare);
 	for (const note of notes) {
+		note.mode = collapsed ? "compact-list" : "list";
 		const fileType =
 			!collapsed &&
 			(imagePreviews || (showNoteProperties && note.hasNoteProperties))
@@ -91,8 +117,9 @@ function measureNotes(
 }
 
 /** Translate measured positions to the column's origin. */
-function positionNotes(notes: GridNote[], top: number): void {
+function positionNotes(notes: GridNote[], top: number, left = 0): void {
 	for (const note of notes) {
+		note.x += left;
 		note.y += top;
 	}
 }
@@ -106,9 +133,12 @@ export function buildLayout(
 	fileSortOrder: FileSortOrder,
 	showNoteProperties: boolean,
 	placeBlocks: (blocks: GridBlock[]) => void,
+	grid: GridPreferences,
+	gridColumns: number,
 ): GridLayout {
 	const { notes, links, folders: folderPaths } = data;
 	const compare = compareFiles(fileSortOrder);
+	const exceptions = new Set(grid.exceptions);
 	const folders = folderPaths.map((id): GridFolder => {
 		const separator = id.lastIndexOf("/");
 		const level = id.split("/").length;
@@ -119,7 +149,9 @@ export function buildLayout(
 			level,
 			hasDirectFiles: false,
 			collapsed: false,
-			x: (level - 1) * NESTED_COLUMN_STEP,
+			grid: grid.enabled !== exceptions.has(id),
+			contentWidth: GRID.width,
+			x: 0,
 			y: 0,
 			width: 0,
 			height: 0,
@@ -153,26 +185,68 @@ export function buildLayout(
 			level,
 			blockId: branch ? note.folder.split("/")[0]! : null,
 			row: 0,
-			x: branch ? branch.folder.x + FOLDER.padding : 0,
+			x: 0,
 			y: GRID.top,
 			height: GRID.height,
+			width: GRID.width,
+			mode: "list",
 		});
 	}
 	const byDepth = [...branches.values()].sort(
 		(a, b) => b.folder.level - a.folder.level,
 	);
 
+	const depthWidths = new Map<string, number[]>();
+	for (const { folder, notes } of branches.values()) {
+		folder.hasDirectFiles = notes.length > 0;
+		folder.collapsed =
+			folder.hasDirectFiles && collapsedFolders.has(folder.id);
+		if (folder.grid) {
+			const size = folder.collapsed
+				? SQUARE_GRID.collapsed
+				: SQUARE_GRID.expanded;
+			const columns = Math.max(
+				GRID_FOLDER_MIN_COLUMNS,
+				Math.min(notes.length, gridColumns),
+			);
+			folder.contentWidth =
+				columns * (size + SQUARE_GRID.gap) - SQUARE_GRID.gap;
+		}
+		const block = folder.id.split("/")[0]!;
+		const depth = folder.level - 1;
+		const widths = depthWidths.get(block) ?? [];
+		widths[depth] = Math.max(widths[depth] ?? 0, folder.contentWidth);
+		depthWidths.set(block, widths);
+	}
+	for (const widths of depthWidths.values()) {
+		let offset = 0;
+		for (const [depth, width] of widths.entries()) {
+			widths[depth] = offset;
+			offset += width + 2 * FOLDER.padding + DEPTH_GAP;
+		}
+	}
 	for (const branch of byDepth) {
-		branch.folder.hasDirectFiles = branch.notes.length > 0;
-		branch.folder.collapsed =
-			branch.folder.hasDirectFiles &&
-			collapsedFolders.has(branch.folder.id);
-		measureFolder(branch, imagePreviews, showNoteProperties, compare);
+		const { folder } = branch;
+		folder.x = depthWidths.get(folder.id.split("/")[0]!)![
+			folder.level - 1
+		]!;
+		// Child positions were computed earlier in this bottom-up pass.
+		measureFolder(
+			branch,
+			gridColumns,
+			imagePreviews,
+			showNoteProperties,
+			compare,
+		);
 	}
 	const pending = [...roots];
 	for (let index = 0; index < pending.length; index++) {
 		const branch = pending[index]!;
-		positionNotes(branch.notes, branch.folder.y + FOLDER_FIRST_CARD_OFFSET);
+		positionNotes(
+			branch.notes,
+			branch.folder.y + FOLDER_FIRST_CARD_OFFSET,
+			branch.folder.x + FOLDER.padding,
+		);
 		let childY = branch.folder.y + FOLDER.gap;
 		for (const child of branch.children) {
 			child.folder.y = childY;
@@ -180,6 +254,22 @@ export function buildLayout(
 			pending.push(child);
 		}
 	}
+	const rootHeight = measureNotes(
+		rootNotes,
+		grid.enabled,
+		grid.rootCollapsed,
+		gridColumns,
+		imagePreviews,
+		showNoteProperties,
+		compare,
+	);
+	positionNotes(rootNotes, GRID.top);
+	const rootRight = rootNotes.reduce(
+		(right, note) => Math.max(right, note.x + note.width),
+		0,
+	);
+	const folderOffset =
+		rootRight > 0 ? rootRight + ROOT_FOLDER_GAP + spacing.verticalGap : 0;
 	const blocks: GridBlock[] = roots.map(({ folder }) => ({
 		id: folder.id,
 		label: folder.label,
@@ -191,6 +281,7 @@ export function buildLayout(
 	placeBlocks(blocks);
 	for (const block of blocks) {
 		block.y += BLOCK.topPadding;
+		block.x += folderOffset;
 	}
 	const blockById = new Map(blocks.map((block) => [block.id, block]));
 	for (const folder of folders) {
@@ -198,14 +289,6 @@ export function buildLayout(
 		folder.x += block.x;
 		folder.y += block.y;
 	}
-	const rootHeight = measureNotes(
-		rootNotes,
-		false,
-		imagePreviews,
-		showNoteProperties,
-		compare,
-	);
-	positionNotes(rootNotes, GRID.top);
 	const positioned = [
 		...rootNotes,
 		...Array.from(branches.values()).flatMap((branch) => branch.notes),
@@ -225,6 +308,7 @@ export function buildLayout(
 	}
 
 	return {
+		hasRootFiles: rootNotes.length > 0,
 		folders,
 		notes: positioned,
 		links,
@@ -232,7 +316,7 @@ export function buildLayout(
 		blocks,
 		width: blocks.reduce(
 			(width, block) => Math.max(width, block.x + block.width),
-			rootNotes.length > 0 ? GRID.width + BLOCK.edgePadding : 0,
+			rootRight > 0 ? rootRight + BLOCK.edgePadding : 0,
 		),
 		height: blocks.reduce(
 			(height, block) =>

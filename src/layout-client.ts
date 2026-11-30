@@ -1,4 +1,10 @@
-import { DEFAULT_BLOCK_SPACING, sameFolderPaths } from "./settings/model";
+import {
+	DEFAULT_BLOCK_SPACING,
+	DEFAULT_GRID_PREFERENCES,
+	DEFAULT_GRID_COLUMNS,
+	sameFolderPaths,
+	sameGridPreferences,
+} from "./settings/model";
 import { DEFAULT_FILE_SORT_ORDER } from "./layout/file-sort";
 import {
 	normalizeGraphData,
@@ -56,6 +62,8 @@ export class LayoutClient {
 		imagePreviews = false,
 		fileSortOrder = DEFAULT_FILE_SORT_ORDER,
 		showNoteProperties = false,
+		grid = DEFAULT_GRID_PREFERENCES,
+		gridColumns = DEFAULT_GRID_COLUMNS,
 	): Promise<GridLayout> {
 		if (this.disposed) {
 			return Promise.reject(cancelled());
@@ -69,6 +77,8 @@ export class LayoutClient {
 			imagePreviews,
 			fileSortOrder,
 			showNoteProperties,
+			grid,
+			gridColumns,
 		);
 	}
 
@@ -89,6 +99,8 @@ export class LayoutClient {
 		imagePreviews = false,
 		fileSortOrder = DEFAULT_FILE_SORT_ORDER,
 		showNoteProperties = false,
+		grid = DEFAULT_GRID_PREFERENCES,
+		gridColumns = DEFAULT_GRID_COLUMNS,
 	): Promise<GridLayout> {
 		if (this.disposed) {
 			return Promise.reject(cancelled());
@@ -104,7 +116,9 @@ export class LayoutClient {
 				data,
 				balance,
 				blockSpacing,
+				gridColumns,
 				collapsedFolders: [...collapsedFolders],
+				grid: { ...grid, exceptions: [...grid.exceptions] },
 				imagePreviews,
 				fileSortOrder,
 				showNoteProperties,
@@ -133,8 +147,10 @@ export class LayoutClient {
 		const canReuseBank =
 			active.revision === pending.revision &&
 			active.blockSpacing === pending.blockSpacing &&
+			active.gridColumns === pending.gridColumns &&
 			active.imagePreviews === pending.imagePreviews &&
 			active.showNoteProperties === pending.showNoteProperties &&
+			sameGridPreferences(active.grid, pending.grid) &&
 			sameFolderPaths(
 				active.collapsedFolders,
 				pending.collapsedFolders,
@@ -195,7 +211,9 @@ export class LayoutClient {
 				revision: request.revision,
 				balance: request.balance,
 				blockSpacing: request.blockSpacing,
+				gridColumns: request.gridColumns,
 				collapsedFolders: request.collapsedFolders,
+				grid: request.grid,
 				imagePreviews: request.imagePreviews,
 				fileSortOrder: request.fileSortOrder,
 				showNoteProperties: request.showNoteProperties,

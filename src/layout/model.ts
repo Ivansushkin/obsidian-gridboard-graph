@@ -22,7 +22,21 @@ export interface GraphData {
 	links: GraphLink[];
 }
 
+export type CardMode = "list" | "compact-list" | "grid" | "compact-grid";
+
+export function isGridCard(mode: CardMode): boolean {
+	return mode === "grid" || mode === "compact-grid";
+}
+
+export const SQUARE_GRID = {
+	gap: 12,
+	expanded: 88,
+	collapsed: 63,
+};
+
 export interface GridNote extends GraphNote {
+	width: number;
+	mode: CardMode;
 	height: number;
 	showsNoteProperties?: boolean;
 	level: number;
@@ -42,6 +56,7 @@ export interface GridBlock {
 }
 
 export interface GridLayout {
+	hasRootFiles: boolean;
 	blocks: GridBlock[];
 	folders: GridFolder[];
 	notes: GridNote[];
@@ -57,6 +72,8 @@ export interface GridFolder {
 	parentId: string | null;
 	level: number;
 	hasDirectFiles: boolean;
+	grid: boolean;
+	contentWidth: number;
 	collapsed: boolean;
 	x: number;
 	y: number;
@@ -70,7 +87,6 @@ export const NOTE_BOTTOM_PADDING = 25.6;
 export const GRID = {
 	width: 204,
 	height: NOTE_HEIGHT,
-	column: 316,
 	row: NOTE_HEIGHT + NOTE_GAP,
 	top: 80,
 };

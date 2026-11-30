@@ -1389,6 +1389,7 @@ test("the graph view passes the preview and commit phases to the renderer during
 	let view;
 	const options = {
 		collapsedFolders: ["A"],
+		grid: { enabled: false, exceptions: [], rootCollapsed: false },
 		imagePreviews: true,
 		showNoteProperties: true,
 		fileSortOrder: "modified-desc",
@@ -1403,6 +1404,7 @@ test("the graph view passes the preview and commit phases to the renderer during
 		scopeRevision: 0,
 		layoutBalance: 0,
 		blockSpacing: 112,
+		gridColumns: 3,
 	};
 	const write = Promise.withResolvers();
 	let writes = 0;
@@ -1427,7 +1429,7 @@ test("the graph view passes the preview and commit phases to the renderer during
 		settings.dispose();
 	});
 	await view.onOpen();
-	const value = { layoutBalance: 80, blockSpacing: 112 };
+	const value = { layoutBalance: 80, blockSpacing: 112, gridColumns: 3 };
 	actions.previewLayoutPreferences(value, "layoutBalance");
 	const saving = actions.commitLayoutPreferences(value, "layoutBalance");
 	assert.deepEqual(structuredClone(states.slice(1)), [

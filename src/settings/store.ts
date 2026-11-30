@@ -1,6 +1,7 @@
 import {
 	normalizePreferences,
 	updateCollapsedFolders,
+	updateGridMode,
 	validatePreferencesPatch,
 	type GraphPreferences,
 	type SettingsSnapshot,
@@ -100,13 +101,28 @@ export class SettingsStore {
 		paths: readonly string[],
 		collapsed: boolean,
 		expectedScopeRevision: number,
+		rootCollapsed?: boolean,
 	): Promise<SettingsSnapshot> {
 		return this.transact(expectedScopeRevision, (current) => ({
+			...(rootCollapsed === undefined
+				? {}
+				: { grid: { ...current.grid, rootCollapsed } }),
 			collapsedFolders: updateCollapsedFolders(
 				current.collapsedFolders,
 				paths,
 				collapsed,
 			),
+		}));
+	}
+
+	/** Merge a folder grid override with the committed settings in the active scope. */
+	async setGridMode(
+		enabled: boolean,
+		path: string | undefined,
+		expectedScopeRevision: number,
+	): Promise<SettingsSnapshot> {
+		return this.transact(expectedScopeRevision, (current) => ({
+			grid: updateGridMode(current.grid, enabled, path),
 		}));
 	}
 

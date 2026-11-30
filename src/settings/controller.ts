@@ -15,9 +15,13 @@ import {
 	BLOCK_SPACING_STEP,
 	DEFAULT_LAYOUT_BALANCE,
 	DEFAULT_BLOCK_SPACING,
+	DEFAULT_GRID_COLUMNS,
+	isGridColumns,
 	isBlockSpacing,
 	DEFAULT_SEARCH_SCOPE,
 	DEFAULT_IMAGE_PREVIEWS,
+	DEFAULT_GRID_PREFERENCES,
+	sameGridPreferences,
 	DEFAULT_SHOW_NOTE_PROPERTIES,
 	DEFAULT_SPLIT_ON_OPEN,
 	isLayoutBalance,
@@ -25,6 +29,7 @@ import {
 	type SettingsSnapshot,
 	type GraphPreferences,
 	type LayoutPreferences,
+	type LayoutPreferenceInput,
 	type SearchScope,
 } from "./model";
 
@@ -40,10 +45,12 @@ export class SettingsController {
 	language: LanguagePreference = "system";
 	layoutBalance = DEFAULT_LAYOUT_BALANCE;
 	blockSpacing = DEFAULT_BLOCK_SPACING;
+	gridColumns = DEFAULT_GRID_COLUMNS;
 	colorOverrides = EMPTY_COLOR_OVERRIDES;
 	searchScope = DEFAULT_SEARCH_SCOPE;
 	fileSortOrder = DEFAULT_FILE_SORT_ORDER;
 	collapsedFolders: string[] = [];
+	grid = DEFAULT_GRID_PREFERENCES;
 	imagePreviews = DEFAULT_IMAGE_PREVIEWS;
 	showNoteProperties = DEFAULT_SHOW_NOTE_PROPERTIES;
 	splitOnOpen = DEFAULT_SPLIT_ON_OPEN;
@@ -85,6 +92,7 @@ export class SettingsController {
 		return {
 			layoutBalance: this.layoutBalance,
 			blockSpacing: this.blockSpacing,
+			gridColumns: this.gridColumns,
 		};
 	}
 
@@ -118,7 +126,8 @@ export class SettingsController {
 		const value = { ...this.layoutPreferencesFor(document), ...patch };
 		if (
 			!isLayoutBalance(value.layoutBalance) ||
-			!isBlockSpacing(value.blockSpacing)
+			!isBlockSpacing(value.blockSpacing) ||
+			!isGridColumns(value.gridColumns)
 		) {
 			return;
 		}
@@ -143,17 +152,22 @@ export class SettingsController {
 
 	/** Only the current input may publish a window-local draft; programmatic writes have no owner. */
 	async commitLayoutPreferences(
-		value: LayoutPreferences,
+		input: LayoutPreferenceInput,
 		owner?: object,
 		document?: Document,
 		edit?: number,
 	): Promise<void> {
+		const value = {
+			...input,
+			gridColumns: input.gridColumns ?? this.gridColumns,
+		};
 		if (
 			this.disposed ||
 			!this.settingsReady ||
 			this.settingsBusy ||
 			!isLayoutBalance(value.layoutBalance) ||
-			!isBlockSpacing(value.blockSpacing)
+			!isBlockSpacing(value.blockSpacing) ||
+			!isGridColumns(value.gridColumns)
 		) {
 			return;
 		}
@@ -242,6 +256,21 @@ export class SettingsController {
 		});
 	}
 
+	/** Save the common column count for both square grid densities. */
+	async setGridColumns(gridColumns: number): Promise<void> {
+		if (!isGridColumns(gridColumns)) {
+			if (!this.disposed) {
+				this.host.notice("gridColumnsDescription");
+				this.host.update();
+			}
+			return;
+		}
+		await this.commitLayoutPreferences({
+			...this.committedLayout,
+			gridColumns,
+		});
+	}
+
 	async setPaletteColor(
 		theme: PaletteTheme,
 		slot: PaletteSlot,
@@ -288,9 +317,21 @@ export class SettingsController {
 	async setFoldersCollapsed(
 		paths: readonly string[],
 		collapsed: boolean,
+		rootCollapsed?: boolean,
 	): Promise<void> {
 		await this.persist((store, revision) =>
-			store.setFoldersCollapsed(paths, collapsed, revision),
+			store.setFoldersCollapsed(
+				paths,
+				collapsed,
+				revision,
+				rootCollapsed,
+			),
+		);
+	}
+
+	async setGridMode(enabled: boolean, path?: string): Promise<void> {
+		await this.persist((store, revision) =>
+			store.setGridMode(enabled, path, revision),
 		);
 	}
 
@@ -305,7 +346,9 @@ export class SettingsController {
 	private saveSettings(patch: Partial<GraphPreferences>): Promise<void> {
 		return this.persist(
 			(store, revision) => store.write(patch, revision),
-			"layoutBalance" in patch || "blockSpacing" in patch,
+			"layoutBalance" in patch ||
+				"blockSpacing" in patch ||
+				"gridColumns" in patch,
 		);
 	}
 
@@ -356,7 +399,8 @@ export class SettingsController {
 			snapshot.scopeRevision !== this.scopeRevision;
 		const layoutChanged =
 			snapshot.layoutBalance !== this.layoutBalance ||
-			snapshot.blockSpacing !== this.blockSpacing;
+			snapshot.blockSpacing !== this.blockSpacing ||
+			snapshot.gridColumns !== this.gridColumns;
 		if (scopeChanged || layoutChanged) {
 			this.draft = undefined;
 		}
@@ -364,6 +408,7 @@ export class SettingsController {
 		this.language = snapshot.language;
 		this.layoutBalance = snapshot.layoutBalance;
 		this.blockSpacing = snapshot.blockSpacing;
+		this.gridColumns = snapshot.gridColumns;
 		this.colorOverrides = snapshot.colorOverrides;
 		this.searchScope = snapshot.searchScope;
 		this.fileSortOrder = snapshot.fileSortOrder;
@@ -376,6 +421,9 @@ export class SettingsController {
 			!sameFolderPaths(this.collapsedFolders, snapshot.collapsedFolders)
 		) {
 			this.collapsedFolders = snapshot.collapsedFolders;
+		}
+		if (!sameGridPreferences(this.grid, snapshot.grid)) {
+			this.grid = snapshot.grid;
 		}
 		this.shared = snapshot.shared;
 		this.scopeRevision = snapshot.scopeRevision;

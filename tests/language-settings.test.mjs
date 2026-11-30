@@ -33,9 +33,11 @@ function fixture(
 		language: initial,
 		layoutBalance: 0,
 		blockSpacing: 112,
+		gridColumns: 3,
 		colorOverrides: { light: {}, dark: {} },
 		searchScope: "all",
 		collapsedFolders: [],
+		grid: { enabled: false, exceptions: [], rootCollapsed: false },
 		imagePreviews: false,
 		showNoteProperties: false,
 		splitOnOpen: false,
@@ -390,7 +392,9 @@ test("a failed save reconciles a concurrent scope and preference change", async 
 	setRead(async () => ({
 		language: "ja",
 		layoutBalance: 7,
+		gridColumns: 3,
 		collapsedFolders: [],
+		grid: { enabled: false, exceptions: [], rootCollapsed: false },
 		shared: false,
 		scopeRevision: 1,
 	}));
@@ -453,7 +457,7 @@ test("the native note-properties switch shows committed state and ignores replac
 	assert.equal(render().value, true);
 });
 
-test("native slider input stays in its document and change saves the pair once", async (t) => {
+test("native slider input stays in its document and change saves the layout once", async (t) => {
 	const { plugin, setWrite } = fixture(t);
 	await plugin.onload();
 	const document = {};
@@ -472,6 +476,7 @@ test("native slider input stays in its document and change saves the pair once",
 		{
 			layoutBalance: 45,
 			blockSpacing: 0,
+			gridColumns: 3,
 		},
 	);
 	assert.deepEqual(
@@ -479,12 +484,15 @@ test("native slider input stays in its document and change saves the pair once",
 		{
 			layoutBalance: 0,
 			blockSpacing: 112,
+			gridColumns: 3,
 		},
 	);
 
 	spacing.sliderEl.dispatchEvent(new Event("change"));
 	await new Promise((resolve) => setImmediate(resolve));
-	assert.deepEqual(writes, [{ layoutBalance: 45, blockSpacing: 0 }]);
+	assert.deepEqual(writes, [
+		{ layoutBalance: 45, blockSpacing: 0, gridColumns: 3 },
+	]);
 	assert.equal(plugin.settings.layoutBalance, 45);
 	assert.equal(plugin.settings.blockSpacing, 0);
 	assert.equal(plugin.settings.hasLayoutPreview, false);
@@ -494,8 +502,8 @@ test("native slider input stays in its document and change saves the pair once",
 	nextBalance.sliderEl.dispatchEvent(new Event("change"));
 	await new Promise((resolve) => setImmediate(resolve));
 	assert.deepEqual(writes, [
-		{ layoutBalance: 45, blockSpacing: 0 },
-		{ layoutBalance: -45, blockSpacing: 0 },
+		{ layoutBalance: 45, blockSpacing: 0, gridColumns: 3 },
+		{ layoutBalance: -45, blockSpacing: 0, gridColumns: 3 },
 	]);
 	assert.equal(plugin.settings.layoutBalance, -45);
 });
@@ -593,6 +601,7 @@ test("changing windows preserves the new draft and ignores a late native change"
 		{
 			layoutBalance: 0,
 			blockSpacing: 0,
+			gridColumns: 3,
 		},
 	);
 	assert.deepEqual(writes, []);

@@ -493,3 +493,55 @@ test("a later schema upgrade is not blocked by an existing store connection", as
 	const upgraded = await requestResult(factory.open("gridboard", 2));
 	upgraded.close();
 });
+
+test("grid settings seed old profiles, merge folder changes, and follow the active scope", async (t) => {
+	const { create, factory } = fixture(t);
+	await seedProfile(factory, [
+		["preferences", { collapsedFolders: ["Existing"] }],
+	]);
+	const first = create();
+	const second = create(() => {}, "/synthetic/second");
+	const initial = await first.read();
+	assert.equal(initial.grid.enabled, false);
+	assert.equal(initial.grid.rootCollapsed, false);
+	assert.equal(initial.gridColumns, 3);
+	for (const gridColumns of [2, 3.5, 10, "6"]) {
+		await assert.rejects(
+			first.write({ gridColumns }, initial.scopeRevision),
+			/Invalid gridColumns/u,
+		);
+	}
+	await first.write({ gridColumns: 9 }, initial.scopeRevision);
+	assert.equal((await second.read()).gridColumns, 9);
+	await first.setGridMode(true, undefined, initial.scopeRevision);
+	await Promise.all([
+		first.setGridMode(false, "A", initial.scopeRevision),
+		second.setGridMode(false, "B/Nested", initial.scopeRevision),
+	]);
+	await first.setFoldersCollapsed(["A"], true, initial.scopeRevision, true);
+	assert.deepEqual(Array.from((await second.read()).grid.exceptions), [
+		"A",
+		"B/Nested",
+	]);
+	assert.equal((await second.read()).grid.rootCollapsed, true);
+	assert.deepEqual(Array.from((await first.read()).collapsedFolders), [
+		"A",
+		"Existing",
+	]);
+	const local = await first.setShared(false, initial.scopeRevision);
+	await first.setGridMode(false, undefined, local.scopeRevision);
+	await first.write({ gridColumns: 6 }, local.scopeRevision);
+	assert.equal((await first.read()).gridColumns, 6);
+	assert.equal((await second.read()).gridColumns, 9);
+	assert.deepEqual(Array.from((await first.read()).grid.exceptions), []);
+	assert.equal((await first.read()).grid.rootCollapsed, true);
+	assert.equal((await second.read()).grid.enabled, true);
+	await assert.rejects(
+		second.setGridMode(false, "C", initial.scopeRevision),
+		/scope changed/u,
+	);
+	const promoted = await first.setShared(true, local.scopeRevision);
+	assert.equal(promoted.grid.enabled, false);
+	assert.equal((await second.read()).gridColumns, 6);
+	assert.deepEqual(Array.from((await second.read()).grid.exceptions), []);
+});

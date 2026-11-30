@@ -154,6 +154,7 @@ export class GridBoardSettingsTab extends PluginSettingTab {
 				items: [
 					this.layoutSetting("layoutBalance"),
 					this.layoutSetting("blockSpacing"),
+					this.layoutSetting("gridColumns"),
 				],
 			},
 			{
@@ -308,7 +309,7 @@ export class GridBoardSettingsTab extends PluginSettingTab {
 		};
 	}
 
-	/** Render both layout sliders with the same commit and availability behavior. */
+	/** Render layout sliders with the same commit and availability behavior. */
 	private layoutSetting(key: LayoutSliderKey): SettingDefinitionRender {
 		const definition = layoutSliders[key];
 		return {
@@ -408,6 +409,8 @@ export class GridBoardSettingsTab extends PluginSettingTab {
 				return this.state.blockSpacing;
 			case "layoutBalance":
 				return this.state.layoutBalance;
+			case "gridColumns":
+				return this.state.gridColumns;
 			default:
 				return undefined;
 		}
@@ -418,11 +421,17 @@ export class GridBoardSettingsTab extends PluginSettingTab {
 			await this.state.setLanguage(value);
 		} else if (key === "shared" && typeof value === "boolean") {
 			await this.state.setShared(value);
-		} else if (key === "layoutBalance" || key === "blockSpacing") {
+		} else if (
+			key === "layoutBalance" ||
+			key === "blockSpacing" ||
+			key === "gridColumns"
+		) {
 			const save =
 				key === "blockSpacing"
 					? this.state.setBlockSpacing.bind(this.state)
-					: this.state.setLayoutBalance.bind(this.state);
+					: key === "gridColumns"
+						? this.state.setGridColumns.bind(this.state)
+						: this.state.setLayoutBalance.bind(this.state);
 			await save(
 				typeof value === "string" && value.trim()
 					? Number(value)

@@ -5,6 +5,8 @@ import {
 	BLOCK_SPACING_STEP,
 	LAYOUT_BALANCE_MAX,
 	LAYOUT_BALANCE_MIN,
+	GRID_COLUMNS_MIN,
+	GRID_COLUMNS_MAX,
 	formatLayoutBalance,
 	type LayoutPreferences,
 } from "./model";
@@ -19,7 +21,7 @@ interface LayoutSlider {
 	format: (value: number, t: Translate) => string;
 }
 
-/** Describe the same two controls in the graph toolbar and the Obsidian settings tab. */
+/** Describe the same layout controls in the graph toolbar and the Obsidian settings tab. */
 export const layoutSliders = {
 	layoutBalance: {
 		min: LAYOUT_BALANCE_MIN,
@@ -27,6 +29,13 @@ export const layoutSliders = {
 		step: 1,
 		description: "layoutBalanceDescription",
 		format: formatLayoutBalance,
+	},
+	gridColumns: {
+		min: GRID_COLUMNS_MIN,
+		max: GRID_COLUMNS_MAX,
+		step: 1,
+		description: "gridColumnsDescription",
+		format: String,
 	},
 	blockSpacing: {
 		min: BLOCK_SPACING_MIN,

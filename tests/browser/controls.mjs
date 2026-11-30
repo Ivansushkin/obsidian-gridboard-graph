@@ -252,11 +252,11 @@ export async function runControls({ check, checkGraph }) {
 			const settingsToggle = host.querySelector(".gg-settings-toggle");
 			settingsToggle.click();
 			menuButton.click();
-			pressKey(document.activeElement, "Escape");
 			assert(
-				settingsToggle.getAttribute("aria-expanded") === "true",
-				"Escape in the sort menu also closed graph settings",
+				settingsToggle.getAttribute("aria-expanded") === "false",
+				"the sort button did not dismiss graph settings",
 			);
+			pressKey(document.activeElement, "Escape");
 			assert(
 				!menu.matches(":popover-open") &&
 					document.activeElement === menuButton,
@@ -264,12 +264,11 @@ export async function runControls({ check, checkGraph }) {
 			);
 			pressKey(menuButton, "Escape", { repeat: true });
 			assert(
-				settingsToggle.getAttribute("aria-expanded") === "true" &&
+				settingsToggle.getAttribute("aria-expanded") === "false" &&
 					document.activeElement === menuButton,
-				"holding Escape closed both the menu and settings",
+				"holding Escape changed focus or reopened settings",
 			);
 
-			settingsToggle.click();
 			await graph.setData(changedDate(40));
 			menuButton.click();
 			pressKey(document.activeElement, "ArrowUp");
@@ -350,10 +349,11 @@ export async function runControls({ check, checkGraph }) {
 			const sort = buttons.querySelector(".gg-file-sort-toggle");
 			const viewport = host.querySelector(".gg-viewport");
 			const viewportBounds = viewport.getBoundingClientRect();
-			const layout = [density, sort, toggle].map((control) =>
+			const grid = buttons.querySelector(".gg-grid-toggle");
+			const layout = [grid, density, sort, toggle].map((control) =>
 				control.getBoundingClientRect(),
 			);
-			const settingsBounds = layout[2];
+			const settingsBounds = layout[3];
 			assert(
 				layout[0].left - viewportBounds.left <= 16 &&
 					viewportBounds.right - settingsBounds.right <= 16 &&
@@ -363,7 +363,7 @@ export async function runControls({ check, checkGraph }) {
 							(index === 0 ||
 								layout[index - 1].right <= rect.left),
 					),
-				"expected folder density and sort at left and settings at right",
+				"expected grid, density and sort at left and settings at right",
 			);
 			assert(
 				fit.querySelector('svg[aria-hidden="true"]') &&
@@ -684,12 +684,10 @@ export async function runControls({ check, checkGraph }) {
 				const balance = container.querySelector(".gg-layout-balance");
 				const spacing = container.querySelector(".gg-block-spacing");
 				const stage = container.querySelector(".gg-stage");
-				const fit = container.querySelector(
-					'[aria-label="Fit graph to window"]',
-				);
+				const canvas = container.querySelector(".gg-canvas");
 				const assertLiveFit = (slider) => {
 					const live = stage.getAttribute("transform");
-					fit.click();
+					pressKey(canvas, "0");
 					assert(
 						stage.getAttribute("transform") === live,
 						`${slider} input did not fit the preview`,
@@ -1215,10 +1213,23 @@ export async function runControls({ check, checkGraph }) {
 						.getAttribute("transform") !== camera,
 				"panel blocks canvas zoom",
 			);
+			panel.querySelector("h2").click();
+			assert(!panel.hidden, "an inside click closed settings");
 			card.dispatchEvent(new MouseEvent("click", { bubbles: true }));
 			assert(
-				!panel.hidden && opened.path === "A/one.md",
-				"panel blocks note opening or closes on outside click",
+				panel.hidden && opened.path === "A/one.md",
+				"an outside card click must close settings and open the note",
+			);
+			toggle.click();
+			assert(
+				!panel.hidden,
+				"the settings button did not reopen settings",
+			);
+			search.focus();
+			search.click();
+			assert(
+				panel.hidden && document.activeElement === search,
+				"outside dismissal stole focus from the clicked control",
 			);
 			search.value = "";
 			search.dispatchEvent(new Event("input"));

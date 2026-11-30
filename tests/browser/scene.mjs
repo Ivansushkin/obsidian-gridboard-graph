@@ -1,6 +1,373 @@
 import { assert, fixture, note, sceneChanges, settle } from "./fixture.mjs";
 
 export async function runScene({ checkGraph }) {
+	await checkGraph(
+		"bulk density compacts root-only lists and stays selected when switching layouts",
+		async ({ host }) => {
+			const density = host.querySelector(".gg-density-toggle");
+			const grid = host.querySelector(".gg-grid-toggle");
+			const card = host.querySelector(
+				'[data-note="Root.md"] .gg-note-card',
+			);
+			assert(
+				density.getAttribute("aria-disabled") === "false" &&
+					density.title === "Свернуть все",
+				"a root-only list must offer the bulk density action",
+			);
+			density.click();
+			await settle(host);
+			assert(
+				card.height.baseVal.value === 24 &&
+					density.title === "Развернуть все",
+				"bulk collapse skipped the list root",
+			);
+			grid.click();
+			await settle(host);
+			assert(card.height.baseVal.value === 63, "grid lost root density");
+			grid.click();
+			await settle(host);
+			assert(card.height.baseVal.value === 24, "list lost root density");
+			density.click();
+			await settle(host);
+			assert(
+				card.height.baseVal.value === 48,
+				"bulk expand skipped the root",
+			);
+		},
+		{ folders: [], notes: [note("Root.md")], links: [] },
+	);
+
+	await checkGraph(
+		"bulk density includes a root file added during layout calculation",
+		async ({ host, graph }) => {
+			const root = note("Root.md");
+			const pending = graph.setData({
+				...fixture,
+				notes: [...fixture.notes, root],
+			});
+			assert(
+				host.querySelector(".gg-canvas").getAttribute("aria-busy") ===
+					"true",
+				"expected a pending layout before collapsing",
+			);
+			host.querySelector(".gg-density-toggle").click();
+			await pending;
+			await settle(host);
+			const card = host.querySelector(
+				'[data-note="Root.md"] .gg-note-card',
+			);
+			assert(
+				card?.height.baseVal.value === 24,
+				"bulk collapse skipped the newly added root file",
+			);
+		},
+	);
+
+	await checkGraph(
+		"square grid controls preserve geometry, focus, search and density in mixed folders",
+		async ({ host }) => {
+			const local = host.querySelector(
+				'[data-folder="A"] .gg-folder-grid-toggle',
+			);
+			const global = host.querySelector(".gg-grid-toggle");
+			const glyph = (button) => {
+				const paths = [...button.querySelectorAll("svg path")].filter(
+					(path) => getComputedStyle(path).display !== "none",
+				);
+				assert(
+					paths.length === 1,
+					"the mode button shows more than one icon",
+				);
+				return paths[0].getAttribute("d");
+			};
+			const gridGlyph = glyph(local);
+			assert(
+				(gridGlyph.match(/M/gu) ?? []).length === 4 &&
+					glyph(global) === gridGlyph &&
+					local.title === "Показать сеткой" &&
+					global.title === "Показать сеткой",
+				"list mode should offer the grid at both levels",
+			);
+			const globalDensity = host.querySelector(".gg-density-toggle");
+			const density = host.querySelector(
+				'[data-folder="A"] .gg-folder-toggle',
+			);
+			const matchesDensityStyle = (button, densityButton) => {
+				const style = getComputedStyle(button);
+				const densityStyle = getComputedStyle(densityButton);
+				return (
+					style.color === densityStyle.color &&
+					style.backgroundColor === densityStyle.backgroundColor
+				);
+			};
+			assert(
+				matchesDensityStyle(global, globalDensity) &&
+					matchesDensityStyle(local, density),
+				"list mode should use the same colors as the density controls",
+			);
+			const first = host.querySelector('[data-note="A/1.md"]');
+			const last = host.querySelector('[data-note="A/4.md"]');
+			const root = host.querySelector('[data-note="Root.md"]');
+			const nested = host.querySelector('[data-note="A/B/1.md"]');
+			const width = (card) =>
+				Number(
+					card.querySelector(".gg-note-card").getAttribute("width"),
+				);
+			const icon = (card) => card.querySelector(".gg-note-icon");
+			const search = host.querySelector(".gg-search");
+			search.value = "1";
+			search.dispatchEvent(new Event("input", { bubbles: true }));
+			const pin = first.querySelector(".gg-note-pin");
+			pin.checked = true;
+			pin.dispatchEvent(new Event("change", { bubbles: true }));
+			const heading = local.closest(".gg-folder-header");
+			local.focus();
+			local.click();
+			await settle(host);
+			assert(
+				document.activeElement === local && local.tabIndex === 0,
+				"grid control lost keyboard focus",
+			);
+			assert(
+				global.getAttribute("aria-pressed") === "mixed",
+				"toolbar did not reflect the folder override",
+			);
+			local.blur();
+			assert(
+				matchesDensityStyle(global, globalDensity) &&
+					matchesDensityStyle(local, density),
+				"mixed toolbar and grid folder should use neutral colors",
+			);
+			const listGlyph = glyph(local);
+			assert(
+				(listGlyph.match(/M/gu) ?? []).length === 3 &&
+					listGlyph !== gridGlyph &&
+					local.title === "Показать списком" &&
+					glyph(global) === gridGlyph &&
+					global.title === "Показать всё сеткой",
+				"an enabled folder should offer a list and a mixed toolbar should offer the grid",
+			);
+			assert(
+				heading === local.closest(".gg-folder-header"),
+				"folder controls were remounted",
+			);
+			assert(
+				width(first) === 88 &&
+					width(root) === 204 &&
+					width(nested) === 204,
+				"local grid changed the wrong owners",
+			);
+			assert(
+				icon(first).getAttribute("y") === "5.5" &&
+					icon(first).getAttribute("width") === "24",
+				"accepted icon position changed",
+			);
+			const label = first.querySelector(".gg-note-label");
+			assert(
+				label.parentElement.getAttribute("width") === "80" &&
+					label.parentElement.getAttribute("height") === "48",
+				"label box lost the accepted geometry",
+			);
+			assert(
+				getComputedStyle(label.firstElementChild).webkitLineClamp ===
+					"3",
+				"expected three lines",
+			);
+			assert(
+				pin.checked && first.classList.contains("is-match"),
+				"layout lost the pin or search match",
+			);
+			const vertical = host.querySelector(
+				'.gg-edge[marker-end$="-vertical)"]',
+			);
+			assert(
+				vertical &&
+					vertical
+						.closest(".gg-edges")
+						.compareDocumentPosition(first) &
+						Node.DOCUMENT_POSITION_FOLLOWING,
+				"wide edge must paint below the note",
+			);
+
+			density.click();
+			await settle(host);
+			assert(
+				width(first) === 63 &&
+					width(last) === 63 &&
+					icon(first).getAttribute("y") === "19.5",
+				"compact grid geometry is wrong",
+			);
+			assert(
+				getComputedStyle(label.parentElement).display === "none",
+				"compact tiles display a title",
+			);
+			assert(
+				first
+					.querySelector(".gg-note-link")
+					.getAttribute("aria-label")
+					.includes("1.md"),
+				"compact accessible name is missing",
+			);
+			local.click();
+			await settle(host);
+			assert(
+				width(first) === 204 &&
+					first.classList.contains("is-compact") &&
+					getComputedStyle(label.parentElement).display !== "none",
+				"list density or title was lost",
+			);
+
+			global.click();
+			await settle(host);
+			assert(
+				global.getAttribute("aria-pressed") === "true" &&
+					width(root) === 88 &&
+					width(nested) === 88,
+				"global grid did not include root and nested files",
+			);
+			assert(
+				glyph(local) === listGlyph &&
+					glyph(global) === listGlyph &&
+					local.title === "Показать списком" &&
+					global.title === "Показать списком",
+				"grid mode should offer the list at both levels",
+			);
+			assert(
+				matchesDensityStyle(global, globalDensity) &&
+					matchesDensityStyle(local, density),
+				"grid mode should use the same colors as the density controls",
+			);
+			globalDensity.click();
+			await settle(host);
+			assert(
+				width(root) === 63 && width(nested) === 63,
+				"global density omitted a square owner",
+			);
+			global.click();
+			await settle(host);
+			assert(
+				width(root) === 204 && width(nested) === 204,
+				"global list did not apply everywhere",
+			);
+			assert(
+				glyph(local) === gridGlyph &&
+					glyph(global) === gridGlyph &&
+					local.title === "Показать сеткой" &&
+					global.title === "Показать сеткой",
+				"returning to a list did not restore the grid action",
+			);
+			global.click();
+			await settle(host);
+			assert(
+				width(root) === 63 && width(first) === 63,
+				"global grid lost the previous density",
+			);
+		},
+		{
+			folders: ["A", "A/B"],
+			notes: [
+				"A/1.md",
+				"A/2.md",
+				"A/3.md",
+				"A/4.md",
+				"A/B/1.md",
+				"Root.md",
+			].map(note),
+			links: [{ source: "A/1.md", target: "A/4.md" }],
+		},
+	);
+
+	await checkGraph(
+		"grid width previews the latest value, rolls back on Escape, and saves in both densities",
+		async ({ host }) => {
+			host.querySelector(".gg-grid-toggle").click();
+			await settle(host);
+			host.querySelector(".gg-settings-toggle").click();
+			const slider = host.querySelector(".gg-grid-columns");
+			const frame = host.querySelector('[data-folder-frame="A"]');
+			const width = () => frame.width.baseVal.value;
+			const sparseFrame = host.querySelector(
+				'[data-folder-frame="Sparse"]',
+			);
+			const sparseWidth = sparseFrame.width.baseVal.value;
+			const sparseHeader = host.querySelector(
+				'[data-folder="Sparse"] .gg-folder-header',
+			);
+			const sparseLabel = sparseHeader.querySelector(".gg-folder-label");
+			const density = sparseHeader.querySelector(".gg-folder-toggle");
+			assert(
+				sparseWidth < width() &&
+					sparseLabel.clientWidth >= sparseLabel.scrollWidth &&
+					density.getBoundingClientRect().right <=
+						sparseHeader.getBoundingClientRect().right + 0.5,
+				"sparse grid should shrink and keep the heading and controls visible",
+			);
+			const input = (value) => {
+				slider.value = String(value);
+				slider.dispatchEvent(new Event("input"));
+			};
+			const waitForFrame = () => new Promise(requestAnimationFrame);
+			assert(
+				slider.min === "3" && slider.max === "9" && slider.step === "1",
+				"grid slider bounds",
+			);
+			assert(
+				slider.value === "3" && width() === 320,
+				"initial grid width",
+			);
+			input(6);
+			input(9);
+			await waitForFrame();
+			await settle(host);
+			assert(
+				width() === 920 &&
+					slider.getAttribute("aria-valuetext") === "9",
+				"latest width was not previewed",
+			);
+			assert(
+				sparseFrame.width.baseVal.value === sparseWidth,
+				"unused columns widened a one-card folder",
+			);
+			slider.dispatchEvent(
+				new KeyboardEvent("keydown", {
+					key: "Escape",
+					bubbles: true,
+					cancelable: true,
+				}),
+			);
+			await settle(host);
+			assert(
+				slider.value === "3" && width() === 320,
+				"Escape did not restore the saved width",
+			);
+			host.querySelector(".gg-settings-toggle").click();
+			host.querySelector('[data-folder="A"] .gg-folder-toggle').click();
+			await settle(host);
+			assert(width() === 245, "compact frame did not shrink");
+			host.querySelector(".gg-settings-toggle").click();
+			input(6);
+			slider.dispatchEvent(new Event("change"));
+			await settle(host);
+			assert(
+				width() === 470 && slider.value === "6",
+				"compact grid did not save six columns",
+			);
+			host.querySelector('[data-folder="A"] .gg-folder-toggle').click();
+			await settle(host);
+			assert(
+				width() === 620 && slider.value === "6",
+				"expanded grid lost the saved count",
+			);
+		},
+		{
+			folders: ["A", "Sparse"],
+			notes: [
+				...Array.from({ length: 10 }, (_, i) => note(`A/${i + 1}.md`)),
+				note("Sparse/one.md"),
+			],
+			links: [],
+		},
+	);
 	const hoverNotes = Array.from({ length: 183 }, (_, index) =>
 		note(`Graph/Note-${String(index).padStart(3, "0")}.md`),
 	);
@@ -947,7 +1314,7 @@ export async function runScene({ checkGraph }) {
 	);
 
 	await checkGraph(
-		"bulk actions include filtered folders and leave new folders and root files expanded",
+		"bulk actions include filtered folders and root files while leaving new folders expanded",
 		async ({ host, graph }) => {
 			const data = {
 				...fixture,
@@ -1007,16 +1374,18 @@ export async function runScene({ checkGraph }) {
 				document.activeElement === bulk &&
 					height("A/one.md") === 24 &&
 					height("A/B/two.md") === 24 &&
-					height("root.md") === 48,
-				"bulk collapse missed filtered folders, collapsed the root or lost focus",
+					height("root.md") === 24,
+				"bulk collapse missed filtered folders or the root, or lost focus",
 			);
 			await graph.setData({
 				...data,
 				notes: [...data.notes, note("New/f.md")],
 			});
 			assert(
-				height("New/f.md") === 48 && height("A/one.md") === 24,
-				"new folder inherited a past bulk command",
+				height("New/f.md") === 48 &&
+					height("A/one.md") === 24 &&
+					height("root.md") === 24,
+				"new folder inherited a past bulk command or changed existing cards",
 			);
 			assert(
 				bulk.title === "Свернуть все",
@@ -1042,16 +1411,16 @@ export async function runScene({ checkGraph }) {
 				[...host.querySelectorAll(".gg-note-card")].every(
 					(frame) => frame.height.baseVal.value === 48,
 				),
-				"bulk expand missed a folder",
+				"bulk expand missed a card",
 			);
 			await graph.setData({
 				folders: ["Empty"],
-				notes: [note("root.md")],
+				notes: [],
 				links: [],
 			});
 			assert(
 				bulk.getAttribute("aria-disabled") === "true",
-				"bulk button enabled without folder files",
+				"bulk button enabled without files",
 			);
 		},
 	);

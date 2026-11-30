@@ -66,7 +66,7 @@ test("balance sweeps monotonically from a column through a compact midpoint to a
 	}
 });
 
-test("root column, note labels and link changes do not alter balanced folder positions", () => {
+test("root cards translate the packed folders without changing their relative positions", () => {
 	const engine = new LayoutEngine();
 	const source = fixture();
 	const first = engine.layout(source, 0);
@@ -85,11 +85,75 @@ test("root column, note labels and link changes do not alter balanced folder pos
 		links: [{ source: source.notes[0].id, target: source.notes[1].id }],
 	};
 	const second = engine.layout(changed, 0);
-	assert.deepEqual(second.blocks, first.blocks);
+	const firstX = Math.min(...first.blocks.map(({ x }) => x));
+	const secondX = Math.min(...second.blocks.map(({ x }) => x));
+	assert.deepEqual(
+		Array.from(second.blocks, (block) => ({
+			...block,
+			x: block.x - secondX + firstX,
+		})),
+		Array.from(first.blocks, (block) => ({ ...block })),
+	);
 	assert.equal(
 		second.notes.find((note) => note.id === source.notes[0].id).label,
 		"Changed",
 	);
 	assert.equal(second.links.length, 1);
 	assert.ok(second.height > first.height);
+});
+
+test("wide nine-column folders begin spreading before the balance midpoint", () => {
+	const folders = Array.from({ length: 8 }, (_, index) => {
+		const root = `Folder-${index}`;
+		return [root, `${root}/Nested`, `${root}/Nested/Deep`];
+	}).flat();
+	const snapshot = normalizeGraphData({
+		folders,
+		notes: folders.flatMap((folder) =>
+			Array.from({ length: 9 }, (_, index) => {
+				const label = `Note-${index}.md`;
+				return { id: `${folder}/${label}`, label, folder };
+			}),
+		),
+		links: [],
+	});
+	const grid = { enabled: true, exceptions: [], rootCollapsed: false };
+	const engine = new LayoutEngine();
+	const layout = (balance, gridColumns) =>
+		engine.layoutSnapshot(
+			snapshot,
+			balance,
+			112,
+			[],
+			false,
+			"name-asc",
+			false,
+			grid,
+			gridColumns,
+		);
+	const distinct = (value, axis) =>
+		new Set(value.blocks.map((block) => block[axis])).size;
+	const narrow = layout(-35, 3);
+	const column = layout(-100, 9);
+	const left = layout(-35, 9);
+	const center = layout(0, 9);
+	const row = layout(100, 9);
+	assert.ok(
+		ratio(column) > 1,
+		"even the vertical stack is wider than it is tall",
+	);
+	assert.equal(distinct(column, "x"), 1);
+	assert.ok(
+		distinct(left, "x") > 1,
+		"left side of the slider stayed vertical",
+	);
+	assert.ok(
+		distinct(center, "x") > 1 && distinct(center, "y") > 1,
+		"midpoint should use an intermediate arrangement",
+	);
+	assert.equal(distinct(row, "y"), 1);
+	for (let i = -100; i < 100; i++) {
+		assert.ok(ratio(layout(i, 9)) <= ratio(layout(i + 1, 9)) + 1e-12);
+	}
+	assert.deepEqual(layout(-35, 3), narrow);
 });

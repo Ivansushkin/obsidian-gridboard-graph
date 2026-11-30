@@ -1,29 +1,17 @@
 {
-	"version": "1.2.0",
+	"version": "1.3.0",
 	"en": [
-		"Expanded Markdown cards show status, type, and tags below the title by default. To hide properties, click the sliders button at the top right and turn off Show note properties under Display. The same switch is in Obsidian Settings → Grid Board → Display.",
-		"Use the info button at the bottom right of a card to view all properties and follow links to files, headings, or blocks. Opening beside the graph is controlled by Behavior → Split screen when opening notes and files in graph settings or Obsidian Settings → Grid Board → Behavior.",
-		"Hover over a folder or one of its cards to reveal its top-left pin. Select it to highlight the folder and its subfolders, including during search. Use Clear all pins, the crossed-out pin in the top-left toolbar, to unpin everything in this graph.",
-		"Pin a file or folder to reveal Fit pins to window on the right, just below Fit graph to window. The frame with a dot adjusts the view to show all pinned cards and entire pinned folders. The button hides when you remove the last pin.",
-		"Right-click a folder for Obsidian's folder commands. Right-click empty canvas space for the vault root menu.",
-		"New note and New folder create an item immediately with the first available untitled name.",
-		"While the graph stays visible, it fits items created from its menus. The highlight fades after one second.",
-		"Image previews are on by default for new settings. To hide them, turn off Display → Show image previews in graph settings or Obsidian Settings → Grid Board → Display. Upgrades keep your saved choice.",
-		"Set the minimum horizontal and vertical gap between top-level folder frames with Layout → Block spacing in graph settings or Obsidian Settings → Grid Board → Layout.",
-		"In short graph panes, scroll the zoom controls on the right to reach all the buttons.",
-		"The release summary appears on the right of the graph. Full changelog is below the list. The × at the top right closes the panel for this version."
+		"Use Show as grid or Show all as grid in the top-left toolbar to switch the whole graph to a grid. To switch just one folder, use the button next to its name. Click Show as list to switch back.",
+		"To change the number of cards that fit in a row, click the sliders button in the top right. Under Layout → Cards per row, choose a limit from 3 to 9. The same setting is in Obsidian Settings → Grid Board → Layout.",
+		"Use Collapse all in the top-left toolbar to make all cards compact and Expand all to restore them. Both actions now include files at the vault root in list and grid views.",
+		"To move folders farther from the files at the vault root, increase Block spacing under Layout in graph settings.",
+		"Click anywhere outside graph settings to close the panel. If you click a card, its file opens right away."
 	],
 	"ru": [
-		"На раскрытых карточках Markdown под названием по умолчанию видны статус, тип и теги. Чтобы скрыть свойства, нажмите кнопку с ползунками вверху справа и выключите «Отображать свойства» в разделе «Отображение». Тот же переключатель есть в меню Obsidian «Настройки → Grid Board → Отображение».",
-		"Значок информации внизу справа на карточке открывает все свойства и ссылки на файлы, заголовки и блоки. Открытие справа настраивается в разделе «Поведение → Делить экран при открытии заметок и файлов» в настройках графа или в «Настройки → Grid Board → Поведение».",
-		"Наведите курсор на папку или её карточку, чтобы увидеть пин в левом верхнем углу папки. Нажмите его, чтобы подсветить папку и её подпапки, в том числе при поиске. Кнопка «Снять все пины» с перечёркнутым значком вверху слева сбрасывает закрепления в текущей вкладке.",
-		"Закрепите файл или папку. Справа под кнопкой «Вписать граф в окно» появится рамка с точкой «Вписать пины в окно». Она подбирает масштаб, чтобы показать все закреплённые карточки и папки целиком. Когда пинов больше нет, кнопка скрывается.",
-		"Правый клик по папке открывает её меню Obsidian. Правый клик по свободному полотну открывает меню корня хранилища.",
-		"«Новая заметка» и «Новая папка» сразу создают объект с первым свободным именем «Без названия», «Без названия 1» и далее.",
-		"Если граф остаётся видимым, он вписывает созданный из меню объект. Подсветка держится секунду и плавно гаснет.",
-		"Превью картинок включены по умолчанию. Чтобы их скрыть, выключите «Отображать превью картинок» в разделе «Отображение» настроек графа или в «Настройки → Grid Board → Отображение». При обновлении действует сохранённая настройка.",
-		"Ползунок «Расстояние между блоками» задаёт минимальный зазор между рамками папок верхнего уровня по горизонтали и вертикали. Ищите его в разделе «Раскладка» настроек графа или в «Настройки → Grid Board → Раскладка».",
-		"Если по высоте мало места, прокрутите панель масштаба справа, чтобы добраться до всех кнопок.",
-		"Список изменений появляется справа в графе. Под списком есть ссылка «Полный ченджлог». Крестик в правом верхнем углу закрывает панель для этой версии."
+		"Чтобы показать весь граф сеткой, нажмите «Показать сеткой» или «Показать всё сеткой» вверху слева. Для одной папки используйте кнопку рядом с её названием. Чтобы вернуться к списку, нажмите «Показать списком».",
+		"Чтобы изменить число карточек в ряду, нажмите кнопку с ползунками вверху справа. В разделе «Раскладка → Карточек в ряду» выберите максимум от 3 до 9. В Obsidian этот ползунок есть в разделе «Настройки → Grid Board → Раскладка».",
+		"Кнопка «Свернуть все» вверху слева делает карточки компактнее, а «Развернуть все» возвращает обычный вид. Теперь эти кнопки действуют и на файлы в корне хранилища, в списке и в сетке.",
+		"Чтобы отодвинуть папки от файлов в корне, увеличьте «Расстояние между блоками» в разделе «Раскладка» настроек графа.",
+		"Нажмите за пределами панели настроек, чтобы её закрыть. Если нажать на карточку, файл сразу откроется."
 	]
 }

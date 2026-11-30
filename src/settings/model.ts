@@ -17,10 +17,24 @@ import {
 
 export type SearchScope = "all" | "notes" | "folders" | "files";
 
+export interface GridPreferences {
+	enabled: boolean;
+	exceptions: readonly string[];
+	rootCollapsed: boolean;
+}
+
+export const DEFAULT_GRID_PREFERENCES: GridPreferences = {
+	enabled: false,
+	exceptions: [],
+	rootCollapsed: false,
+};
+
 export interface GraphPreferences {
+	grid: GridPreferences;
 	language: LanguagePreference;
 	layoutBalance: number;
 	blockSpacing: number;
+	gridColumns: number;
 	colorOverrides: ColorOverrides;
 	searchScope: SearchScope;
 	fileSortOrder: FileSortOrder;
@@ -33,15 +47,18 @@ export interface GraphPreferences {
 
 export type LayoutPreferences = Pick<
 	GraphPreferences,
-	"layoutBalance" | "blockSpacing"
+	"layoutBalance" | "blockSpacing" | "gridColumns"
 >;
 
 export type LayoutOptions = Pick<
 	GraphPreferences,
-	"imagePreviews" | "fileSortOrder" | "showNoteProperties"
+	"imagePreviews" | "fileSortOrder" | "showNoteProperties" | "grid"
 > & {
 	collapsedFolders: readonly string[];
 };
+
+export type LayoutPreferenceInput = Omit<LayoutPreferences, "gridColumns"> &
+	Partial<Pick<LayoutPreferences, "gridColumns">>;
 
 export interface SettingsSnapshot extends GraphPreferences {
 	shared: boolean;
@@ -50,6 +67,9 @@ export interface SettingsSnapshot extends GraphPreferences {
 
 export const DEFAULT_LAYOUT_BALANCE = 0;
 export const DEFAULT_BLOCK_SPACING = 112;
+export const GRID_COLUMNS_MIN = 3;
+export const GRID_COLUMNS_MAX = 9;
+export const DEFAULT_GRID_COLUMNS = GRID_COLUMNS_MIN;
 export const BLOCK_SPACING_MIN = 0;
 export const BLOCK_SPACING_MAX = 500;
 export const BLOCK_SPACING_STEP = 4;
@@ -82,6 +102,54 @@ function isCollapsedFolders(value: unknown): value is string[] {
 		previous = path;
 	}
 	return true;
+}
+
+function isGridPreferences(value: unknown): value is GridPreferences {
+	if (!value || typeof value !== "object") {
+		return false;
+	}
+	const grid = value as Partial<GridPreferences>;
+	return (
+		typeof grid.enabled === "boolean" &&
+		typeof grid.rootCollapsed === "boolean" &&
+		isCollapsedFolders(grid.exceptions)
+	);
+}
+
+/** Compare the selected grid mode and density across snapshots. */
+export function sameGridPreferences(
+	a: GridPreferences,
+	b: GridPreferences,
+): boolean {
+	return (
+		a === b ||
+		(a.enabled === b.enabled &&
+			a.rootCollapsed === b.rootCollapsed &&
+			sameFolderPaths(a.exceptions, b.exceptions))
+	);
+}
+
+/** Resolve a folder override against the shared default mode. */
+export function isGridEnabled(grid: GridPreferences, path: string): boolean {
+	return grid.enabled !== grid.exceptions.includes(path);
+}
+
+/** Set one folder's mode, or set the default and reset folder overrides. */
+export function updateGridMode(
+	grid: GridPreferences,
+	enabled: boolean,
+	path?: string,
+): GridPreferences {
+	return path === undefined
+		? { ...grid, enabled, exceptions: [] }
+		: {
+				...grid,
+				exceptions: updateCollapsedFolders(
+					grid.exceptions,
+					[path],
+					enabled !== grid.enabled,
+				),
+			};
 }
 
 /** Compare canonical path selections across settings and worker snapshots. */
@@ -136,6 +204,15 @@ export function isLayoutBalance(value: unknown): value is number {
 }
 
 /** Accept spacing positions supported by both graph and Obsidian sliders. */
+export function isGridColumns(value: unknown): value is number {
+	return (
+		typeof value === "number" &&
+		Number.isInteger(value) &&
+		value >= GRID_COLUMNS_MIN &&
+		value <= GRID_COLUMNS_MAX
+	);
+}
+
 export function isBlockSpacing(value: unknown): value is number {
 	return (
 		typeof value === "number" &&
@@ -154,6 +231,7 @@ const preferenceDefinitions: {
 	};
 } = {
 	language: { defaultValue: "system", isValid: isLanguagePreference },
+	gridColumns: { defaultValue: DEFAULT_GRID_COLUMNS, isValid: isGridColumns },
 	blockSpacing: {
 		defaultValue: DEFAULT_BLOCK_SPACING,
 		isValid: isBlockSpacing,
@@ -187,6 +265,10 @@ const preferenceDefinitions: {
 			(typeof value === "string" &&
 				value.length > 0 &&
 				value.trim() === value),
+	},
+	grid: {
+		defaultValue: DEFAULT_GRID_PREFERENCES,
+		isValid: isGridPreferences,
 	},
 	collapsedFolders: {
 		get defaultValue() {

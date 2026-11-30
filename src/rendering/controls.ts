@@ -4,6 +4,7 @@ import type { GridLayout } from "../layout";
 import type { FileSortOrder } from "../layout/file-sort";
 import {
 	DEFAULT_SEARCH_SCOPE,
+	type GridPreferences,
 	type LayoutPreferences,
 	type SearchScope,
 } from "../settings/model";
@@ -33,6 +34,7 @@ interface ControlActions {
 	): void;
 	resetPalette(theme: PaletteTheme): void;
 	folders(collapsed: boolean): void;
+	grid(enabled: boolean): void;
 	panel(expanded: boolean): void;
 	input(key: LayoutSliderKey, value: number): void;
 	change(key: LayoutSliderKey, value: number): void;
@@ -60,6 +62,7 @@ export class GraphControls {
 	>();
 	private readonly settingsToggle: HTMLButtonElement;
 	private readonly settingsPanel: HTMLElement;
+	private settingsDocument?: Document;
 	private readonly releaseNotes?: ReleaseNotesPanel;
 	private readonly buttons: HTMLElement;
 	private readonly imagePreviewsToggle: HTMLButtonElement;
@@ -71,6 +74,7 @@ export class GraphControls {
 		HTMLButtonElement
 	>();
 	private readonly densityToggle: HTMLButtonElement;
+	private readonly gridToggle: HTMLButtonElement;
 	private readonly clearPins: HTMLButtonElement;
 	private readonly fit: HTMLButtonElement;
 	private readonly fitPins: HTMLButtonElement;
@@ -95,6 +99,16 @@ export class GraphControls {
 			"gg-quick-actions-panel",
 			buttons,
 		);
+		this.gridToggle = this.button(quickActionsPanel, "", undefined, () => {
+			if (this.editable) {
+				this.actions.grid(
+					this.gridToggle.getAttribute("aria-pressed") !== "true",
+				);
+			}
+		});
+		this.gridToggle.classList.add("gg-grid-toggle");
+		this.gridToggle.setAttribute("aria-pressed", "false");
+		this.dom.addGridIcon(this.gridToggle, 18);
 		this.densityToggle = this.button(
 			quickActionsPanel,
 			"",
@@ -221,6 +235,7 @@ export class GraphControls {
 		const layoutSettings = this.addSettingsSection("settingsLayout");
 		this.addSlider(layoutSettings, "layoutBalance");
 		this.addSlider(layoutSettings, "blockSpacing");
+		this.addSlider(layoutSettings, "gridColumns");
 		const displaySettings = this.addSettingsSection("settingsDisplay");
 		this.imagePreviewsToggle = this.addSwitch(
 			displaySettings,
@@ -460,7 +475,11 @@ export class GraphControls {
 		this.label(this.dom.html("span", "", wrapper), key);
 		const input = this.dom.html(
 			"input",
-			spacing ? "gg-block-spacing" : "gg-layout-balance",
+			spacing
+				? "gg-block-spacing"
+				: key === "gridColumns"
+					? "gg-grid-columns"
+					: "gg-layout-balance",
 			wrapper,
 		);
 		input.type = "range";
@@ -495,6 +514,40 @@ export class GraphControls {
 			input.setAttribute("aria-valuetext", label);
 		}
 	}
+	/** Keep outside clicks bound to the document that owns the graph pane. */
+	syncSettingsDismissal(): void {
+		const document = this.settingsPanel.ownerDocument;
+		if (document === this.settingsDocument) {
+			return;
+		}
+		this.settingsDocument?.removeEventListener(
+			"click",
+			this.dismissOutsideSettings,
+			true,
+		);
+		this.settingsDocument = document;
+		document.addEventListener("click", this.dismissOutsideSettings, {
+			capture: true,
+			signal: this.signal,
+		});
+	}
+
+	private readonly dismissOutsideSettings = (event: MouseEvent): void => {
+		if (
+			this.settingsPanel.hidden ||
+			event.currentTarget !== this.settingsPanel.ownerDocument
+		) {
+			return;
+		}
+		const path = event.composedPath();
+		if (
+			!path.includes(this.settingsPanel) &&
+			!path.includes(this.settingsToggle)
+		) {
+			this.setPanelExpanded(false, false);
+		}
+	};
+
 	/** Toggle only the overlay, preserving the graph scene and every control's value. */
 	private setPanelExpanded(expanded: boolean, focusToggle = true): void {
 		this.settingsPanel.hidden = !expanded;
@@ -502,6 +555,7 @@ export class GraphControls {
 		this.settingsToggle.setAttribute("aria-expanded", String(expanded));
 		this.labelPanelToggle();
 		if (expanded) {
+			this.syncSettingsDismissal();
 			this.settingsPanel.scrollTop = 0;
 			this.palette.refreshTheme(true);
 			const firstControl = this.settingsPanel.querySelector<HTMLElement>(
@@ -528,6 +582,7 @@ export class GraphControls {
 
 	localize(): void {
 		this.labelPanelToggle();
+		this.labelGridToggle();
 		this.releaseNotes?.localize();
 		this.updateDensityToggle();
 		this.fileSortMenu.localize();
@@ -559,16 +614,34 @@ export class GraphControls {
 		}
 	}
 
-	setStatus(layout: GridLayout, state: "busy" | "failed" | "ready"): void {
-		let action: typeof this.densityAction;
+	setStatus(
+		layout: GridLayout,
+		state: "busy" | "failed" | "ready",
+		grid: GridPreferences,
+	): void {
+		let action: typeof this.densityAction = layout.hasRootFiles
+			? grid.rootCollapsed
+				? "expandAll"
+				: "collapseAll"
+			: undefined;
+		let on = layout.hasRootFiles && grid.enabled;
+		let off = layout.hasRootFiles && !grid.enabled;
+		const exceptions = new Set(grid.exceptions);
 		for (const folder of layout.folders) {
 			if (folder.hasDirectFiles) {
-				action = folder.collapsed ? "expandAll" : "collapseAll";
-				if (!folder.collapsed) {
-					break;
+				const enabled = grid.enabled !== exceptions.has(folder.id);
+				on ||= enabled;
+				off ||= !enabled;
+				if (action !== "collapseAll") {
+					action = folder.collapsed ? "expandAll" : "collapseAll";
 				}
 			}
 		}
+		this.gridToggle.setAttribute(
+			"aria-pressed",
+			on && off ? "mixed" : String(on || (!off && grid.enabled)),
+		);
+		this.labelGridToggle();
 		if (action !== this.densityAction) {
 			this.densityAction = action;
 			this.updateDensityToggle();
@@ -643,6 +716,7 @@ export class GraphControls {
 
 	setEditable(editable: boolean): void {
 		this.editable = editable;
+		this.gridToggle.setAttribute("aria-disabled", String(!editable));
 		this.fileSortMenu.setEditable(editable);
 		this.updateDensityToggle();
 		this.imagePreviewsToggle.setAttribute(
@@ -663,6 +737,18 @@ export class GraphControls {
 		for (const button of this.searchScopeButtons.values()) {
 			button.setAttribute("aria-disabled", String(!editable));
 		}
+	}
+
+	private labelGridToggle(): void {
+		const pressed = this.gridToggle.getAttribute("aria-pressed");
+		this.gridToggle.title = this.t(
+			pressed === "true"
+				? "showAsList"
+				: pressed === "mixed"
+					? "showAllAsGrid"
+					: "showAsGrid",
+		);
+		this.gridToggle.setAttribute("aria-label", this.t("squareGrid"));
 	}
 
 	private updateDensityToggle(): void {

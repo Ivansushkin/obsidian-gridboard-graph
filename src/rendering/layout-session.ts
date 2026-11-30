@@ -3,6 +3,8 @@ import { DEFAULT_FILE_SORT_ORDER } from "../layout/file-sort";
 import { LayoutClient, isLayoutCancelled } from "../layout-client";
 import {
 	DEFAULT_IMAGE_PREVIEWS,
+	DEFAULT_GRID_PREFERENCES,
+	sameGridPreferences,
 	DEFAULT_SHOW_NOTE_PROPERTIES,
 	sameFolderPaths,
 	type LayoutOptions,
@@ -22,17 +24,21 @@ export function samePreferences(
 	b: LayoutPreferences,
 ): boolean {
 	return (
-		a.layoutBalance === b.layoutBalance && a.blockSpacing === b.blockSpacing
+		a.layoutBalance === b.layoutBalance &&
+		a.blockSpacing === b.blockSpacing &&
+		a.gridColumns === b.gridColumns
 	);
 }
 
 /** Schedule layout for one graph and retain its canonical snapshot across slider updates. */
 export class LayoutSession {
 	collapsedFolders: readonly string[] = [];
+	grid = DEFAULT_GRID_PREFERENCES;
 	imagePreviews = DEFAULT_IMAGE_PREVIEWS;
 	fileSortOrder = DEFAULT_FILE_SORT_ORDER;
 	showNoteProperties = DEFAULT_SHOW_NOTE_PROPERTIES;
 	private folderOwners = new Set<string>();
+	private hasRootFiles = false;
 	private visibleCollapsed: readonly string[] = [];
 	private readonly client = new LayoutClient();
 	private snapshot?: GraphData;
@@ -242,11 +248,17 @@ export class LayoutSession {
 	/** Apply saved layout options and report whether they change the visible selection. */
 	private selectOptions({
 		collapsedFolders = this.collapsedFolders,
+		grid = this.grid,
 		imagePreviews = this.imagePreviews,
 		fileSortOrder = this.fileSortOrder,
 		showNoteProperties = this.showNoteProperties,
 	}: Partial<LayoutOptions> = {}): boolean {
 		const foldersChanged = this.selectFolders(collapsedFolders);
+		const gridChanged = !sameGridPreferences(this.grid, grid);
+		if (gridChanged) {
+			this.viewport.gridChanged(this.grid, grid);
+			this.grid = grid;
+		}
 		const sortChanged = this.fileSortOrder !== fileSortOrder;
 		const imagesChanged = this.imagePreviews !== imagePreviews;
 		const propertiesChanged =
@@ -258,13 +270,20 @@ export class LayoutSession {
 			this.syncWorkerSnapshot();
 		}
 		return (
-			foldersChanged || sortChanged || imagesChanged || propertiesChanged
+			foldersChanged ||
+			gridChanged ||
+			sortChanged ||
+			imagesChanged ||
+			propertiesChanged
 		);
 	}
 
-	/** Include every direct file owner in the current snapshot, even during a search. */
-	foldersWithFiles(): string[] {
-		return [...this.folderOwners];
+	/** Use the latest snapshot for bulk density changes, even before it is rendered. */
+	densityTargets(): { paths: string[]; hasRootFiles: boolean } {
+		return {
+			paths: [...this.folderOwners],
+			hasRootFiles: this.hasRootFiles,
+		};
 	}
 
 	finish(
@@ -318,9 +337,12 @@ export class LayoutSession {
 		}
 		this.workerSnapshot = next;
 		this.folderOwners.clear();
+		this.hasRootFiles = false;
 		for (const note of next.notes) {
 			if (note.folder && note.folder !== "/") {
 				this.folderOwners.add(note.folder);
+			} else {
+				this.hasRootFiles = true;
 			}
 		}
 		this.updateVisibleCollapsed();
@@ -333,6 +355,7 @@ export class LayoutSession {
 			selection.snapshot === this.workerSnapshot &&
 			selection.imagePreviews === this.imagePreviews &&
 			selection.fileSortOrder === this.fileSortOrder &&
+			sameGridPreferences(selection.grid, this.grid) &&
 			selection.showNoteProperties === this.showNoteProperties &&
 			sameFolderPaths(
 				selection.collapsedFolders,
@@ -368,6 +391,7 @@ export class LayoutSession {
 			snapshot: this.workerSnapshot,
 			preferences: this.desired,
 			collapsedFolders: this.visibleCollapsed,
+			grid: this.grid,
 			imagePreviews: this.imagePreviews,
 			fileSortOrder: this.fileSortOrder,
 			showNoteProperties: this.showNoteProperties,
@@ -384,6 +408,8 @@ export class LayoutSession {
 				selection.imagePreviews,
 				selection.fileSortOrder,
 				selection.showNoteProperties,
+				selection.grid,
+				selection.preferences.gridColumns,
 			)
 			.then((layout) => {
 				if (this.flight !== selection) {
@@ -411,7 +437,10 @@ export class LayoutSession {
 					if (this.previewActive && !this.pinFitReady) {
 						this.queuedFit ||= selection.fit;
 					}
-					this.viewport.layoutFailed(selection.collapsedFolders);
+					this.viewport.layoutFailed(
+						selection.collapsedFolders,
+						selection.grid,
+					);
 					this.setStatus("failed");
 				}
 			})
@@ -426,7 +455,7 @@ export class LayoutSession {
 	private setStatus(status: typeof this.status): void {
 		this.status = status;
 		this.scene.svg.setAttribute("aria-busy", String(status === "busy"));
-		this.controls.setStatus(this.scene.layout, status);
+		this.controls.setStatus(this.scene.layout, status, this.grid);
 		if (status !== "busy" && this.pinFitReady) {
 			this.cancelPendingPinFit();
 			this.viewport.fitSelection();

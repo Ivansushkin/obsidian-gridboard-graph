@@ -1,6 +1,10 @@
 import {
 	DEFAULT_BLOCK_SPACING,
 	DEFAULT_LAYOUT_BALANCE,
+	DEFAULT_GRID_PREFERENCES,
+	DEFAULT_GRID_COLUMNS,
+	isGridColumns,
+	type GridPreferences,
 	isBlockSpacing,
 	isLayoutBalance,
 } from "./settings/model";
@@ -42,6 +46,8 @@ export class LayoutEngine {
 		imagePreviews = false,
 		fileSortOrder = DEFAULT_FILE_SORT_ORDER,
 		showNoteProperties = false,
+		grid = DEFAULT_GRID_PREFERENCES,
+		gridColumns = DEFAULT_GRID_COLUMNS,
 	): GridLayout {
 		return this.layoutSnapshot(
 			normalizeGraphData(data),
@@ -51,6 +57,8 @@ export class LayoutEngine {
 			imagePreviews,
 			fileSortOrder,
 			showNoteProperties,
+			grid,
+			gridColumns,
 		);
 	}
 
@@ -63,6 +71,8 @@ export class LayoutEngine {
 		imagePreviews = false,
 		fileSortOrder = DEFAULT_FILE_SORT_ORDER,
 		showNoteProperties = false,
+		grid = DEFAULT_GRID_PREFERENCES,
+		gridColumns = DEFAULT_GRID_COLUMNS,
 	): GridLayout {
 		const distance = isBlockSpacing(blockSpacing)
 			? blockSpacing
@@ -84,6 +94,8 @@ export class LayoutEngine {
 			fileSortOrder,
 			showNoteProperties,
 			(blocks) => this.packing.place(blocks, value, spacing),
+			grid,
+			isGridColumns(gridColumns) ? gridColumns : DEFAULT_GRID_COLUMNS,
 		);
 	}
 }
@@ -98,6 +110,8 @@ export function layoutGraph(
 		imagePreviews?: boolean;
 		fileSortOrder?: FileSortOrder;
 		showNoteProperties?: boolean;
+		grid?: GridPreferences;
+		gridColumns?: number;
 	} = {},
 ): GridLayout {
 	return new LayoutEngine().layout(
@@ -108,5 +122,7 @@ export function layoutGraph(
 		options.imagePreviews,
 		options.fileSortOrder,
 		options.showNoteProperties,
+		options.grid,
+		options.gridColumns,
 	);
 }

@@ -26,7 +26,7 @@ test("the installable assets and version metadata match the source", () => {
 	const versions = JSON.parse(readFileSync("versions.json", "utf8"));
 	assert.equal(manifest.id, "gridboard");
 	assert.equal(manifest.name, "Grid Board");
-	assert.equal(manifest.version, "1.2.0");
+	assert.equal(manifest.version, "1.3.0");
 	assert.equal(versions[manifest.version], manifest.minAppVersion);
 	assert.equal(pkg.name, "obsidian-gridboard-graph");
 	assert.equal(pkg.version, manifest.version);

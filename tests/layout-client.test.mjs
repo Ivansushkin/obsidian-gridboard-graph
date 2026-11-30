@@ -197,3 +197,47 @@ test("disposal cancels outstanding requests, revokes the worker URL and prevents
 	assert.equal(instances[0].closed, true);
 	assert.equal(revoked.length, 1);
 });
+
+test("grid column changes keep the snapshot and discard the obsolete width", async (t) => {
+	const { client, isLayoutCancelled, instances } = openClient(t);
+	client.setSnapshot({
+		...snapshot,
+		notes: [
+			...snapshot.notes,
+			{ id: "C/four.md", label: "Four", folder: "C" },
+			{ id: "C/five.md", label: "Five", folder: "C" },
+		],
+	});
+	await client.layoutSnapshot(0, 112);
+	const grid = { enabled: false, exceptions: ["C"], rootCollapsed: false };
+	const request = (gridColumns) =>
+		client.layoutSnapshot(
+			0,
+			112,
+			false,
+			["C"],
+			false,
+			"name-asc",
+			false,
+			grid,
+			gridColumns,
+		);
+	const obsolete = assert.rejects(request(3), isLayoutCancelled);
+	const latest = request(4);
+	await obsolete;
+	const result = await latest;
+	assert.equal(result.folders.find(({ id }) => id === "C").contentWidth, 288);
+	assert.ok(
+		result.notes
+			.filter(({ folder }) => folder === "C")
+			.every(
+				({ mode, width }) => mode === "compact-grid" && width === 63,
+			),
+	);
+	assert.equal(
+		result.notes.find(({ folder }) => folder === "A").mode,
+		"list",
+	);
+	assert.equal(instances.length, 1);
+	assert.equal(instances[0].messages.filter(({ data }) => data).length, 1);
+});

@@ -25,6 +25,8 @@ const point = (id, level, x, y, height = 48) => ({
 	x,
 	y,
 	height,
+	width: 204,
+	mode: "list",
 });
 const width = 204;
 const centerY = (note) => note.y + note.height / 2;
@@ -214,4 +216,22 @@ test("overview percentages stay nonzero and zoom respects both limits", () => {
 	const camera = { scale: 1, offset: { x: 0, y: 0 } };
 	assert.equal(zoomCamera(camera, 100, { x: 0, y: 0 }, 0.01).scale, 2.5);
 	assert.equal(zoomCamera(camera, 0.0001, { x: 0, y: 0 }, 0.01).scale, 0.01);
+});
+
+test("square vertical arrows preserve the wide arc and links use each card's width", () => {
+	const top = { ...point("A/top", 1, 316, 80, 88), width: 88, mode: "grid" };
+	const bottom = { ...top, id: "A/bottom", y: 185 };
+	const compact = {
+		...point("B/file", 1, 450, 80, 63),
+		width: 63,
+		mode: "compact-grid",
+	};
+	assert.deepEqual(
+		numbers(route(top, bottom)),
+		[406, 124, 450, 124, 450, 229, 408, 229],
+	);
+	assert.equal(numbers(route(bottom, top))[2], 460);
+	assert.equal(numbers(route(compact, top))[0], 448);
+	assert.equal(numbers(route(compact, top)).at(-2), 408);
+	assert.equal(numbers(route(point("Left", 1, 0, 80), compact))[0], 206);
 });

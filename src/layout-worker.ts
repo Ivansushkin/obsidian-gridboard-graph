@@ -30,6 +30,8 @@ self.onmessage = (event: MessageEvent<LayoutWorkerRequest>) => {
 				request.imagePreviews,
 				request.fileSortOrder,
 				request.showNoteProperties,
+				request.grid,
+				request.gridColumns,
 			),
 		};
 	} catch {

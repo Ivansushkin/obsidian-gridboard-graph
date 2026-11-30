@@ -1,6 +1,5 @@
 import {
 	BLOCK,
-	GRID,
 	comparePaths,
 	type BlockSpacing,
 	type GridBlock,
@@ -122,7 +121,7 @@ function packBlockOrder(
 		if (!best) {
 			throw new Error("No space for measured graph block");
 		}
-		block.x = GRID.column + best.x;
+		block.x = best.x;
 		block.y = best.y;
 		height = Math.max(height, block.y + block.height);
 		free = reserveRect(
@@ -167,7 +166,32 @@ interface PackingCandidate {
 interface PackingBank {
 	column: PackingCandidate;
 	row: PackingCandidate;
+	center: number;
 	candidates: PackingCandidate[];
+}
+
+/** Prefer a square midpoint when intermediate layouts span it. */
+function balanceCenter(
+	column: PackingCandidate,
+	row: PackingCandidate,
+	candidates: readonly PackingCandidate[],
+): number {
+	const intermediate = candidates.filter(
+		({ logRatio }) =>
+			logRatio > column.logRatio + PACKING_EPSILON &&
+			logRatio < row.logRatio - PACKING_EPSILON,
+	);
+	const first = intermediate[0];
+	const last = intermediate.at(-1);
+	const midpoint = (column.logRatio + row.logRatio) / 2;
+	if (!first || !last) {
+		return midpoint;
+	}
+	if (first.logRatio <= 0 && last.logRatio >= 0) {
+		return 0;
+	}
+	// A square target near an endpoint can make half the slider select one layout.
+	return Math.max(first.logRatio, Math.min(last.logRatio, midpoint));
 }
 
 /** Measure the occupied visible region, excluding only the outer arrow reserve. */
@@ -180,10 +204,7 @@ function packingCandidate(
 	let width = 0;
 	let height = 0;
 	for (const block of blocks) {
-		width = Math.max(
-			width,
-			block.x - GRID.column + block.width - spacing.edgePadding,
-		);
+		width = Math.max(width, block.x + block.width - spacing.edgePadding);
 		height = Math.max(height, block.y + block.height);
 	}
 	return {
@@ -207,7 +228,7 @@ function packEndpoint(
 		.map((block) => {
 			const placed = {
 				...block,
-				x: GRID.column + (horizontal ? offset : 0),
+				x: horizontal ? offset : 0,
 				y: horizontal ? 0 : offset,
 			};
 			offset += horizontal
@@ -232,7 +253,7 @@ function buildPackingBank(
 	const row = packEndpoint(blocks, true, spacing);
 	const candidates = [column, row];
 	if (blocks.length === 1) {
-		return { column, row, candidates: [column] };
+		return { column, row, center: column.logRatio, candidates: [column] };
 	}
 	let totalWidth = -spacing.horizontalGap;
 	let widest = 0;
@@ -312,6 +333,7 @@ function buildPackingBank(
 	return {
 		column,
 		row,
+		center: balanceCenter(column, row, candidates),
 		candidates: candidates.filter(
 			(candidate, index) =>
 				index === 0 ||
@@ -328,10 +350,7 @@ function selectPacking(bank: PackingBank, balance: number): PackingCandidate {
 	if (balance === 100) {
 		return bank.row;
 	}
-	const center = Math.max(
-		bank.column.logRatio,
-		Math.min(bank.row.logRatio, 0),
-	);
+	const { center } = bank;
 	const target =
 		balance < 0
 			? center + ((center - bank.column.logRatio) * balance) / 100

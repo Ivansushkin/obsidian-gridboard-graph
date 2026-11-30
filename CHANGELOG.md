@@ -1,5 +1,47 @@
 # Changelog
 
+## 1.3.0
+
+### Added
+
+- **Square grid view.** Use the grid button in the top-left toolbar to switch
+  the whole graph, including files at the vault root, between lists and
+  square cards. Use the button in a folder header to change only that folder's
+  own files. The icon and tooltip show what the next click does. When lists
+  and grids are mixed, **Show all as grid** switches the whole graph to the
+  grid. Switching views keeps your pins and current search. Grid settings
+  follow **Share settings between vaults**.
+- **Two grid densities.** Expanded cards are 88 × 88 px and show a file-type
+  icon above up to three lines of the file name. Compact cards are 63 × 63 px
+  and show the icon, with the file name available on hover. Both densities
+  use 12 px gaps between rows and columns. Image previews and note properties
+  are available in expanded lists.
+- **Cards per row.** Set a limit of 3 to 9 cards per row for both grid
+  densities. The default is 3. Find the slider under **Layout** in graph
+  settings or under **Obsidian Settings → Grid Board → Layout**. The graph
+  previews changes while you move the slider. Press Escape to cancel an
+  uncommitted change. Cards fill rows left to right and top to bottom using the
+  selected file sort order.
+- **Folder width in grids.** The card area uses the occupied columns, with a
+  minimum of two card widths plus the gap so that even empty folders have room
+  for their headers. Subfolders move closer when the preceding columns narrow.
+- **Links between square cards.** Links between cards in the same column use a
+  wide curve to the right and a larger arrowhead. Links render behind the cards.
+
+### Changed
+
+- **Collapse all** and **Expand all** include files at the vault root in
+  both list and grid views, including in vaults without folders. Switching
+  between views keeps the chosen density.
+- **Block spacing** also controls the gap between the last occupied root
+  column and the first folder frame. That gap is the slider value plus
+  20 graph pixels.
+- **Layout balance** starts spreading very wide folder blocks earlier along
+  the slider, giving more room to choose between vertical and horizontal
+  layouts.
+- Clicking outside graph settings closes the panel. The clicked card or
+  control still performs its usual action.
+
 ## 1.2.0
 
 ### Added

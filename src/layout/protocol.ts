@@ -1,3 +1,4 @@
+import type { GridPreferences } from "../settings/model";
 import type { GraphData, GridLayout } from "./model";
 import type { FileSortOrder } from "./file-sort";
 
@@ -7,7 +8,9 @@ export interface LayoutWorkerRequest {
 	revision: number;
 	balance: number;
 	blockSpacing: number;
+	gridColumns: number;
 	collapsedFolders: readonly string[];
+	grid: GridPreferences;
 	imagePreviews: boolean;
 	fileSortOrder: FileSortOrder;
 	showNoteProperties: boolean;

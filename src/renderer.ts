@@ -10,13 +10,18 @@ import {
 import {
 	DEFAULT_LAYOUT_BALANCE,
 	DEFAULT_BLOCK_SPACING,
+	DEFAULT_GRID_COLUMNS,
+	isGridColumns,
 	DEFAULT_SEARCH_SCOPE,
 	isLayoutBalance,
 	isBlockSpacing,
 	isSearchScope,
 	updateCollapsedFolders,
+	updateGridMode,
+	isGridEnabled,
 	type LayoutOptions,
 	type LayoutPreferences,
+	type LayoutPreferenceInput,
 	type SearchScope,
 } from "./settings/model";
 import type { LayoutSliderKey } from "./settings/layout-sliders";
@@ -67,7 +72,9 @@ interface GraphActions {
 	setFoldersCollapsed?: (
 		paths: readonly string[],
 		collapsed: boolean,
+		rootCollapsed?: boolean,
 	) => Promise<void> | void;
+	setGridMode?: (enabled: boolean, path?: string) => Promise<void> | void;
 	refreshSettings?: () => Promise<void> | void;
 	dismissReleaseNotes?: () => Promise<void> | void;
 }
@@ -75,13 +82,15 @@ interface GraphActions {
 function validPreferences(value: LayoutPreferences): boolean {
 	return (
 		isLayoutBalance(value.layoutBalance) &&
-		isBlockSpacing(value.blockSpacing)
+		isBlockSpacing(value.blockSpacing) &&
+		isGridColumns(value.gridColumns)
 	);
 }
 
 const initialPreferences: LayoutPreferences = {
 	layoutBalance: DEFAULT_LAYOUT_BALANCE,
 	blockSpacing: DEFAULT_BLOCK_SPACING,
+	gridColumns: DEFAULT_GRID_COLUMNS,
 };
 const emptyPropertySummaries: ReadonlyMap<string, NotePropertySummary> =
 	new Map();
@@ -134,6 +143,9 @@ export class GraphRenderer {
 					if (this.propertiesDialog.path === path) {
 						this.propertiesDialog.close();
 					}
+				},
+				setGridMode: (enabled, path) => {
+					void this.changeGrid(enabled, path);
 				},
 				setFolderCollapsed: (path, collapsed) => {
 					void this.changeFolders([path], collapsed, path);
@@ -194,10 +206,17 @@ export class GraphRenderer {
 				resetPalette: (theme) => {
 					void this.resetPalette(theme);
 				},
+				grid: (enabled) => {
+					void this.changeGrid(enabled);
+				},
 				folders: (collapsed) => {
+					const { paths, hasRootFiles } =
+						this.layout.densityTargets();
 					void this.changeFolders(
-						this.layout.foldersWithFiles(),
+						paths,
 						collapsed,
+						undefined,
+						hasRootFiles ? collapsed : undefined,
 					);
 				},
 				panel: (expanded) => {
@@ -270,7 +289,11 @@ export class GraphRenderer {
 		this.scene.localize();
 		this.propertiesDialog.localize();
 		this.controls.updateSliders(this.layout.desired);
-		this.controls.setStatus(this.scene.layout, this.layout.status);
+		this.controls.setStatus(
+			this.scene.layout,
+			this.layout.status,
+			this.layout.grid,
+		);
 	}
 
 	/** Update the release overlay without touching graph geometry or camera state. */
@@ -283,11 +306,20 @@ export class GraphRenderer {
 
 	/** Apply the host's committed and transient choices in one transition per view. */
 	applyLayoutState(
-		committed: LayoutPreferences,
-		desired: LayoutPreferences,
+		committedInput: LayoutPreferenceInput,
+		desiredInput: LayoutPreferenceInput,
 		phase: "idle" | "preview" | "commit",
 		options: Partial<LayoutOptions> = {},
 	): Promise<void> {
+		const committed = {
+			...committedInput,
+			gridColumns:
+				committedInput.gridColumns ?? this.committed.gridColumns,
+		};
+		const desired = {
+			...desiredInput,
+			gridColumns: desiredInput.gridColumns ?? committed.gridColumns,
+		};
 		if (
 			this.disposed ||
 			!validPreferences(committed) ||
@@ -325,8 +357,16 @@ export class GraphRenderer {
 		return this.layout.finish(desired, false, options);
 	}
 
-	setLayoutPreferences(balance: number, spacing: number): Promise<void> {
-		const value = { layoutBalance: balance, blockSpacing: spacing };
+	setLayoutPreferences(
+		balance: number,
+		spacing: number,
+		gridColumns = this.committed.gridColumns,
+	): Promise<void> {
+		const value = {
+			layoutBalance: balance,
+			blockSpacing: spacing,
+			gridColumns,
+		};
 		if (
 			this.layout.previewActive &&
 			samePreferences(this.committed, value) &&
@@ -345,13 +385,21 @@ export class GraphRenderer {
 		return this.setLayoutPreferences(this.committed.layoutBalance, value);
 	}
 
-	previewLayoutPreferences(value: LayoutPreferences): void {
+	previewLayoutPreferences(input: LayoutPreferenceInput): void {
+		const value = {
+			...input,
+			gridColumns: input.gridColumns ?? this.committed.gridColumns,
+		};
 		if (!this.disposed && this.editable && validPreferences(value)) {
 			this.layout.preview(value);
 		}
 	}
 
-	finishLayoutPreview(value: LayoutPreferences): Promise<void> {
+	finishLayoutPreview(input: LayoutPreferenceInput): Promise<void> {
+		const value = {
+			...input,
+			gridColumns: input.gridColumns ?? this.committed.gridColumns,
+		};
 		if (this.disposed || !validPreferences(value)) {
 			return Promise.resolve();
 		}
@@ -575,14 +623,19 @@ export class GraphRenderer {
 		paths: readonly string[],
 		collapsed: boolean,
 		anchorPath?: string,
+		rootCollapsed?: boolean,
 	): Promise<void> {
-		if (!this.editable || !paths.length) {
+		if (!this.editable || (!paths.length && rootCollapsed === undefined)) {
 			return;
 		}
 		const cancelAnchor = this.viewport.anchorFolder(anchorPath, collapsed);
 		if (this.actions.setFoldersCollapsed) {
 			try {
-				await this.actions.setFoldersCollapsed(paths, collapsed);
+				await this.actions.setFoldersCollapsed(
+					paths,
+					collapsed,
+					rootCollapsed,
+				);
 			} catch {
 				cancelAnchor();
 			}
@@ -599,7 +652,36 @@ export class GraphRenderer {
 			paths,
 			collapsed,
 		);
-		await this.applyStandaloneLayout({ collapsedFolders: next });
+		await this.applyStandaloneLayout({
+			collapsedFolders: next,
+			grid:
+				rootCollapsed === undefined
+					? this.layout.grid
+					: { ...this.layout.grid, rootCollapsed },
+		});
+	}
+
+	/** Apply a grid preference through the host or the standalone graph. */
+	private async changeGrid(enabled: boolean, path?: string): Promise<void> {
+		if (!this.editable) {
+			return;
+		}
+		const cancelAnchor = this.viewport.anchorFolder(path, enabled, "grid");
+		if (this.actions.setGridMode) {
+			try {
+				await this.actions.setGridMode(enabled, path);
+			} catch {
+				cancelAnchor();
+			} finally {
+				if (path && isGridEnabled(this.layout.grid, path) !== enabled) {
+					cancelAnchor();
+				}
+			}
+			return;
+		}
+		await this.applyStandaloneLayout({
+			grid: updateGridMode(this.layout.grid, enabled, path),
+		});
 	}
 
 	private applyStandaloneLayout(
@@ -671,6 +753,7 @@ export class GraphRenderer {
 	}
 
 	resize(): void {
+		this.controls.syncSettingsDismissal();
 		this.controls.palette.refreshTheme();
 		this.scene.fitNotePropertyTags();
 		this.viewport.resize();

@@ -8,6 +8,7 @@ export interface NavigationItem {
 	target: FocusTarget;
 	pin?: HTMLInputElement;
 	properties?: HTMLButtonElement;
+	gridToggle?: HTMLButtonElement;
 	box: Point & { width: number; height: number };
 }
 
@@ -130,6 +131,9 @@ export class GraphKeyboardNavigation {
 			if (item.properties) {
 				this.byTarget.set(item.properties, item);
 			}
+			if (item.gridToggle) {
+				this.byTarget.set(item.gridToggle, item);
+			}
 		}
 		const surviving = this.find(previousItem);
 		this.setCurrent(surviving ?? this.find(this.current) ?? this.items[0]);
@@ -143,7 +147,9 @@ export class GraphKeyboardNavigation {
 					? surviving?.pin
 					: previousFocus === previousItem.properties
 						? (surviving?.properties ?? surviving?.target)
-						: surviving?.target;
+						: previousFocus === previousItem.gridToggle
+							? (surviving?.gridToggle ?? surviving?.target)
+							: surviving?.target;
 			if (!target) {
 				this.browsingMatches = false;
 			}
@@ -188,7 +194,9 @@ export class GraphKeyboardNavigation {
 					? item?.pin
 					: target === previous?.properties
 						? item?.properties
-						: item?.target;
+						: target === previous?.gridToggle
+							? item?.gridToggle
+							: item?.target;
 			this.browsingMatches =
 				wasBrowsing && !!item && this.matches.includes(item);
 			const fallback = item?.target.isConnected
@@ -216,7 +224,8 @@ export class GraphKeyboardNavigation {
 		if (
 			this.current?.target === item?.target &&
 			this.current?.pin === item?.pin &&
-			this.current?.properties === item?.properties
+			this.current?.properties === item?.properties &&
+			this.current?.gridToggle === item?.gridToggle
 		) {
 			this.current = item;
 			return;
@@ -229,6 +238,9 @@ export class GraphKeyboardNavigation {
 			if (this.current.properties) {
 				this.current.properties.tabIndex = -1;
 			}
+			if (this.current.gridToggle) {
+				this.current.gridToggle.tabIndex = -1;
+			}
 		}
 		this.current = item;
 		if (item) {
@@ -238,6 +250,9 @@ export class GraphKeyboardNavigation {
 			}
 			if (item.properties) {
 				item.properties.tabIndex = 0;
+			}
+			if (item.gridToggle) {
+				item.gridToggle.tabIndex = 0;
 			}
 		}
 	}

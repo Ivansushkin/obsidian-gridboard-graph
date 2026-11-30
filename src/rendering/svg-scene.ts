@@ -6,7 +6,8 @@ import {
 	type GridLayout,
 } from "../layout";
 import type { Point, Size } from "../camera";
-import { routeLink } from "../edges";
+import { isVerticalGridLink, routeLink } from "../edges";
+import { isGridCard, type CardMode } from "../layout/model";
 import { DEFAULT_SEARCH_SCOPE, type SearchScope } from "../settings/model";
 import { getFileType } from "../file-types";
 import type { GraphDom } from "./dom";
@@ -19,6 +20,7 @@ import {
 } from "./keyboard-navigation";
 
 interface NoteView {
+	mode?: CardMode;
 	element: SVGGElement;
 	link: SVGGElement;
 	frame: SVGRectElement;
@@ -37,6 +39,7 @@ interface NoteView {
 }
 
 interface FolderView {
+	headerBox: SVGForeignObjectElement;
 	element: SVGGElement;
 	frame: SVGRectElement;
 	pinOutline: SVGRectElement;
@@ -44,6 +47,7 @@ interface FolderView {
 	label: HTMLDivElement;
 	pin: HTMLInputElement;
 	button?: HTMLButtonElement;
+	gridToggle?: HTMLButtonElement;
 	updateDensityIcon?: (collapsed: boolean) => void;
 	searchText: string[];
 }
@@ -78,6 +82,7 @@ interface SceneActions {
 	openNoteProperties(path: string, pointer?: Point): void;
 	hideNoteProperties(path: string): void;
 	setFolderCollapsed(path: string, collapsed: boolean): void;
+	setGridMode(enabled: boolean, path: string): void;
 	pinsChanged(hasPins: boolean): void;
 	searchChanged(matches: number | undefined): void;
 	revealFocus(target: Element): void;
@@ -86,6 +91,10 @@ interface SceneActions {
 
 const IMAGE_INSET = 8;
 const IMAGE_HEADER = 24;
+const GRID_ICON_SIZE = 24;
+const GRID_LABEL_HEIGHT = 48;
+const GRID_LABEL_GAP = 5;
+const GRID_LABEL_INSET = 4;
 const FOLDER_HEADER_HEIGHT = 24;
 const FOLDER_HEADER_TOP = 4;
 const PIN_SIZE = 22;
@@ -130,7 +139,7 @@ function moveSvgElement(
 
 /** Avoid DOM mutations when the SVG attribute already has its desired value. */
 function setAttributeIfChanged(
-	element: SVGElement,
+	element: Element,
 	name: string,
 	value: string,
 ): void {
@@ -208,6 +217,7 @@ export class GraphScene {
 	private sceneSize?: Size;
 	layout: GridLayout = {
 		notes: [],
+		hasRootFiles: false,
 		links: [],
 		folders: [],
 		blocks: [],
@@ -241,22 +251,27 @@ export class GraphScene {
 			signal,
 		);
 		const defs = this.dom.vector("defs");
-		const marker = this.dom.vector("marker", {
-			id: this.markerId,
-			viewBox: "0 0 10 10",
-			refX: "9",
-			refY: "5",
-			markerWidth: "6",
-			markerHeight: "6",
-			orient: "auto-start-reverse",
-		});
-		marker.append(
-			this.dom.vector("path", {
-				d: "M 0 1 L 9 5 L 0 9 z",
-				fill: "context-stroke",
-			}),
-		);
-		defs.append(marker);
+		for (const [id, size] of [
+			[this.markerId, "6"],
+			[`${this.markerId}-vertical`, "8"],
+		] as const) {
+			const marker = this.dom.vector("marker", {
+				id,
+				viewBox: "0 0 10 10",
+				refX: "9",
+				refY: "5",
+				markerWidth: size,
+				markerHeight: size,
+				orient: "auto-start-reverse",
+			});
+			marker.append(
+				this.dom.vector("path", {
+					d: "M 0 1 L 9 5 L 0 9 z",
+					fill: "context-stroke",
+				}),
+			);
+			defs.append(marker);
+		}
 		this.svg.append(defs);
 		this.stage = this.dom.vector("g", { class: "gg-stage" });
 		this.svg.append(this.stage);
@@ -332,16 +347,23 @@ export class GraphScene {
 			"click",
 			(event) => {
 				const button = (event.target as Element).closest(
-					".gg-folder-toggle",
+					".gg-folder-toggle, .gg-folder-grid-toggle",
 				);
 				const id = button
 					?.closest(".gg-folder")
 					?.getAttribute("data-folder");
 				if (button && id && this.foldersEditable) {
-					this.actions.setFolderCollapsed(
-						id,
-						button.getAttribute("aria-expanded") === "true",
-					);
+					if (button.classList.contains("gg-folder-grid-toggle")) {
+						this.actions.setGridMode(
+							button.getAttribute("aria-pressed") !== "true",
+							id,
+						);
+					} else {
+						this.actions.setFolderCollapsed(
+							id,
+							button.getAttribute("aria-expanded") === "true",
+						);
+					}
 				}
 			},
 			{ signal },
@@ -567,19 +589,24 @@ export class GraphScene {
 			if (!edge) {
 				edge = this.dom.vector("path", {
 					class: "gg-edge",
-					"marker-end": `url(#${this.markerId})`,
 				});
 				this.edges.set(key, edge);
 				(
 					this.highlightLayers?.backgroundEdges ?? this.edgeLayer
 				).append(edge);
 			}
+			const from = byId.get(source)!;
+			const to = byId.get(target)!;
+			const marker = isVerticalGridLink(from, to)
+				? `${this.markerId}-vertical`
+				: this.markerId;
+			setAttributeIfChanged(edge, "marker-end", `url(#${marker})`);
 			setAttributeIfChanged(
 				edge,
 				"d",
 				routeLink(
-					byId.get(source)!,
-					byId.get(target)!,
+					from,
+					to,
 					linkKeys.has(JSON.stringify([target, source])),
 				),
 			);
@@ -639,7 +666,7 @@ export class GraphScene {
 	/** Use the same bounds and target for focus, directional movement and search. */
 	private navigationItems(): NavigationItem[] {
 		const notes = this.layout.notes.map(
-			({ id, x, y, height }): NavigationItem => {
+			({ id, x, y, width, height }): NavigationItem => {
 				const { link, pin, properties } = this.nodes.get(id)!;
 				return {
 					path: id,
@@ -647,22 +674,24 @@ export class GraphScene {
 					target: link,
 					pin,
 					properties: properties?.summary.button,
-					box: { x, y, width: GRID.width, height },
+					box: { x, y, width, height },
 				};
 			},
 		);
 		const folders = this.layout.folders.map(
-			({ id, x, y }): NavigationItem => {
-				const { button, label, pin } = this.folders.get(id)!;
+			({ id, x, y, contentWidth }): NavigationItem => {
+				const { button, gridToggle, label, pin } =
+					this.folders.get(id)!;
 				return {
 					path: id,
 					kind: "folder",
 					target: button ?? label,
+					gridToggle,
 					pin,
 					box: {
 						x: x + FOLDER.padding,
 						y: y + FOLDER_HEADER_TOP,
-						width: GRID.width,
+						width: contentWidth,
 						height: FOLDER_HEADER_HEIGHT,
 					},
 				};
@@ -792,6 +821,11 @@ export class GraphScene {
 				setAttributeIfChanged(rect, "width", String(folder.width));
 				setAttributeIfChanged(rect, "height", String(folder.height));
 			}
+			setAttributeIfChanged(
+				view.headerBox,
+				"width",
+				String(folder.contentWidth),
+			);
 			this.updateFolderButton(folder, view);
 			if (view.element === next) {
 				next = next.nextElementSibling;
@@ -837,12 +871,12 @@ export class GraphScene {
 				"aria-hidden": "true",
 			}),
 		);
-		const { content: header } = this.textBox(
+		const { box: headerBox, content: header } = this.textBox(
 			element,
 			"gg-folder-header",
 			FOLDER.padding,
 			FOLDER_HEADER_TOP,
-			GRID.width,
+			folder.contentWidth,
 			FOLDER_HEADER_HEIGHT,
 		);
 		const label = this.dom.html(
@@ -862,6 +896,7 @@ export class GraphScene {
 			element,
 			frame,
 			pinOutline,
+			headerBox,
 			header,
 			label,
 			pin,
@@ -872,10 +907,25 @@ export class GraphScene {
 	/** Reuse each native button while its folder has files of its own. */
 	private updateFolderButton(folder: GridFolder, view: FolderView): void {
 		if (!folder.hasDirectFiles) {
+			view.gridToggle?.remove();
+			view.gridToggle = undefined;
 			view.button?.remove();
 			view.button = undefined;
 			view.updateDensityIcon = undefined;
 			return;
+		}
+		if (!view.gridToggle) {
+			const toggle = this.dom.html(
+				"button",
+				"gg-folder-grid-toggle",
+				view.header,
+			);
+			toggle.type = "button";
+			toggle.tabIndex = -1;
+			toggle.setAttribute("aria-disabled", String(!this.foldersEditable));
+			this.labelContextShortcut(toggle);
+			this.dom.addGridIcon(toggle, 16);
+			view.gridToggle = toggle;
 		}
 		if (!view.button) {
 			view.button = this.dom.html(
@@ -892,22 +942,45 @@ export class GraphScene {
 				String(!this.foldersEditable),
 			);
 		}
+		setAttributeIfChanged(
+			view.gridToggle,
+			"aria-pressed",
+			String(folder.grid),
+		);
+		this.labelFolderGridButton(view.gridToggle, folder.id);
 		const expanded = String(!folder.collapsed);
 		if (view.button.getAttribute("aria-expanded") !== expanded) {
 			view.button.setAttribute("aria-expanded", expanded);
 			view.updateDensityIcon!(folder.collapsed);
-			this.labelFolderButton(view.button, folder.id, folder.collapsed);
 		}
+		this.labelFolderButton(view.button, folder);
 	}
 
 	private labelFolderButton(
 		button: HTMLButtonElement,
-		path: string,
-		collapsed: boolean,
+		folder: GridFolder,
 	): void {
-		const label = collapsed ? this.expandLabel : this.collapseLabel;
-		button.title = label;
-		button.setAttribute("aria-label", `${label} — ${path}`);
+		const label = folder.grid
+			? this.t(folder.collapsed ? "expandGrid" : "collapseGrid")
+			: folder.collapsed
+				? this.expandLabel
+				: this.collapseLabel;
+		setAttributeIfChanged(button, "title", label);
+		setAttributeIfChanged(button, "aria-label", `${label} — ${folder.id}`);
+	}
+
+	private labelFolderGridButton(
+		button: HTMLButtonElement,
+		path: string,
+	): void {
+		const label = this.t("squareGrid");
+		const showList = button.getAttribute("aria-pressed") === "true";
+		setAttributeIfChanged(
+			button,
+			"title",
+			this.t(showList ? "showAsList" : "showAsGrid"),
+		);
+		setAttributeIfChanged(button, "aria-label", `${label} — ${path}`);
 	}
 
 	localize(): void {
@@ -928,15 +1001,15 @@ export class GraphScene {
 		}
 		const collapse = this.t("collapseFolder");
 		const expand = this.t("expandFolder");
-		if (this.collapseLabel === collapse && this.expandLabel === expand) {
-			return;
-		}
 		this.collapseLabel = collapse;
 		this.expandLabel = expand;
 		for (const folder of this.layout.folders) {
-			const button = this.folders.get(folder.id)?.button;
-			if (button) {
-				this.labelFolderButton(button, folder.id, folder.collapsed);
+			const view = this.folders.get(folder.id);
+			if (view?.button) {
+				this.labelFolderButton(view.button, folder);
+			}
+			if (view?.gridToggle) {
+				this.labelFolderGridButton(view.gridToggle, folder.id);
 			}
 		}
 	}
@@ -948,6 +1021,7 @@ export class GraphScene {
 		this.foldersEditable = editable;
 		for (const view of this.folders.values()) {
 			view.button?.setAttribute("aria-disabled", String(!editable));
+			view.gridToggle?.setAttribute("aria-disabled", String(!editable));
 		}
 	}
 
@@ -1360,7 +1434,7 @@ export class GraphScene {
 				),
 			);
 			const frame = this.dom.vector("rect", {
-				width: String(GRID.width),
+				width: String(note.width),
 				rx: "8",
 				class: "gg-note-card",
 			});
@@ -1404,8 +1478,49 @@ export class GraphScene {
 		view.folderId = note.folder;
 		this.renderNoteProperties(view, note);
 		const height = String(note.height);
-		if (view.frame.getAttribute("height") !== height) {
+		if (
+			view.mode !== note.mode ||
+			view.frame.getAttribute("height") !== height
+		) {
+			view.mode = note.mode;
+			const square = isGridCard(note.mode);
 			view.frame.setAttribute("height", height);
+			setAttributeIfChanged(view.frame, "width", String(note.width));
+			setAttributeIfChanged(
+				view.icon,
+				"x",
+				String(square ? (note.width - GRID_ICON_SIZE) / 2 : 12),
+			);
+			setAttributeIfChanged(
+				view.icon,
+				"width",
+				String(square ? GRID_ICON_SIZE : 16),
+			);
+			setAttributeIfChanged(
+				view.icon,
+				"height",
+				String(square ? GRID_ICON_SIZE : 16),
+			);
+			setAttributeIfChanged(
+				view.labelBox,
+				"x",
+				String(square ? GRID_LABEL_INSET : 36),
+			);
+			setAttributeIfChanged(
+				view.labelBox,
+				"width",
+				String(
+					square
+						? note.width - 2 * GRID_LABEL_INSET
+						: note.width - 48,
+				),
+			);
+			setAttributeIfChanged(
+				view.labelBox,
+				"display",
+				note.mode === "compact-grid" ? "none" : "inline",
+			);
+			view.element.classList.toggle("is-square-grid", square);
 			setAttributeIfChanged(
 				view.pinBox,
 				"y",
@@ -1414,7 +1529,7 @@ export class GraphScene {
 			this.updateImagePreview(view, note.id, note.height);
 			view.element.classList.toggle(
 				"is-compact",
-				note.height < GRID.height,
+				note.mode === "compact-list",
 			);
 		}
 		setAttributeIfChanged(
@@ -1456,7 +1571,7 @@ export class GraphScene {
 				"gg-note-properties-summary",
 				8,
 				GRID.height - 2,
-				GRID.width - 16,
+				note.width - 16,
 				note.height - GRID.height - 1,
 			);
 			view.properties = {
@@ -1517,7 +1632,8 @@ export class GraphScene {
 	refreshImagePreview(path: string): void {
 		const view = this.nodes.get(path);
 		if (
-			view?.element.dataset.fileType === "image" &&
+			view?.mode === "list" &&
+			view.element.dataset.fileType === "image" &&
 			view.frame.height.baseVal.value > GRID.height
 		) {
 			this.updateImagePreview(
@@ -1535,7 +1651,11 @@ export class GraphScene {
 	): void {
 		view.imagePreview?.remove();
 		view.imagePreview = undefined;
-		if (height > GRID.height && view.element.dataset.fileType === "image") {
+		if (
+			view.mode === "list" &&
+			height > GRID.height &&
+			view.element.dataset.fileType === "image"
+		) {
 			this.renderImagePreview(view, path, height);
 		}
 		this.positionNoteHeader(view, height);
@@ -1548,8 +1668,29 @@ export class GraphScene {
 			: view.properties
 				? GRID.height
 				: cardHeight;
-		setAttributeIfChanged(view.icon, "y", String((headerHeight - 16) / 2));
-		setAttributeIfChanged(view.labelBox, "height", String(headerHeight));
+		const expandedSquare = view.mode === "grid";
+		const iconTop = expandedSquare
+			? (cardHeight -
+					GRID_ICON_SIZE -
+					GRID_LABEL_GAP -
+					GRID_LABEL_HEIGHT) /
+				2
+			: (headerHeight -
+					(view.mode === "compact-grid" ? GRID_ICON_SIZE : 16)) /
+				2;
+		setAttributeIfChanged(view.icon, "y", String(iconTop));
+		setAttributeIfChanged(
+			view.labelBox,
+			"y",
+			String(
+				expandedSquare ? iconTop + GRID_ICON_SIZE + GRID_LABEL_GAP : 0,
+			),
+		);
+		setAttributeIfChanged(
+			view.labelBox,
+			"height",
+			String(expandedSquare ? GRID_LABEL_HEIGHT : headerHeight),
+		);
 		view.element.classList.toggle(
 			"has-image-preview",
 			Boolean(view.imagePreview),
@@ -1894,7 +2035,7 @@ export class GraphScene {
 				include(
 					note.x,
 					note.y,
-					GRID.width,
+					note.width,
 					note.height,
 					notePinTop(note.height),
 				);
