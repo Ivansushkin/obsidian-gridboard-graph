@@ -19,6 +19,8 @@ import {
 import type { SettingsController } from "../settings/controller";
 import type { PaletteSlot } from "../settings/palette";
 import { PaletteControls } from "../rendering/palette-controls";
+import { GraphDom } from "../rendering/dom";
+import { GRAPH_SHORTCUT_REFERENCE } from "../rendering/shortcuts";
 
 let nextToggleDescriptionId = 0;
 
@@ -205,6 +207,29 @@ export class GridBoardSettingsTab extends PluginSettingTab {
 						this.paletteSetting(id, label),
 					),
 				],
+			},
+			{
+				type: "group",
+				heading: this.t("settingsShortcuts"),
+				items: GRAPH_SHORTCUT_REFERENCE.map(({ label, keys }) => ({
+					name: this.t(label),
+					render: (setting) => {
+						this.trackControl(setting, label, undefined, () => {});
+						setting.settingEl.classList.add("gg-shortcut-setting");
+						const group = GraphDom.mount(
+							setting.controlEl,
+							"span",
+							"gg-shortcut-keys",
+						);
+						for (const key of keys) {
+							GraphDom.mount(
+								group,
+								"kbd",
+								"gg-shortcut-key",
+							).textContent = key;
+						}
+					},
+				})),
 			},
 		];
 	}

@@ -1,16 +1,17 @@
 # Grid Board
 
-**Grid Board is an alternative to Obsidian’s built-in Graph view that maps your
-vault by folder.** Notes and attachments are grouped on a fixed grid, with
-columns for each level of folder depth. Arrows show links between files,
-including across folders.
-
-Use the map to see how a project is organized, find the note or attachment you
-need, and follow its links to related material.
+Grid Board maps your Obsidian vault by folder. Notes and attachments sit in
+columns based on folder depth, and arrows show their links across the vault.
+Use the graph to find files, pin the material you're working with, or switch
+from lists to square cards.
 
 **English** · [Русский](README_RU.md)
 
-![Grid Board showing root notes, nested folders, link arrows, and an image preview](docs/media/gridboard.png)
+[Installation](#installation) · [Getting started](#getting-started) · [Pins](#pins-and-connections) · [Layout](#layout-and-appearance) · [Keyboard shortcuts](#keyboard-navigation)
+
+![Overview of a vault in Grid Board with nested folders, linked notes, file attachments, and image previews](docs/media/gridboard-vault-overview.png)
+
+_An example vault with 47 cards, 10 folders, and 24 links._
 
 ## Installation
 
@@ -20,94 +21,108 @@ Requires Obsidian Desktop 1.15.0 or later.
 2. Select **Install**, then **Enable**.
 
 If **Browse** is unavailable, select **Turn on community plugins** first.
-
-You can also open the [Grid Board listing](https://community.obsidian.md/plugins/gridboard)
-and select **Add to Obsidian**.
+You can also select **Add to Obsidian** on the
+[Grid Board listing](https://community.obsidian.md/plugins/gridboard).
 
 ## Getting started
 
-1. Run **Grid Board: Open graph** from the command palette.
-2. Use the search field at the top of the graph to find a note by name or path.
-   The **All**, **Notes**, **Folders**, and **Files** filters sit next to it.
-   Matches are highlighted in place. Press `Cmd+F` on macOS or `Ctrl+F` on
-   Windows and Linux to focus search in the active Grid Board tab. Press
-   `Enter` in the field to center and focus the topmost match at the current
-   zoom. When matches are at the same height, Grid Board selects the leftmost one.
-3. Click a card to open the file. Drag the background to pan. Scroll or use the
-   zoom buttons below the settings button on the right to change the scale.
-   Use **Fit graph to window** below the zoom buttons to see the whole graph.
-   **Fit pins to window** appears when you pin a card or folder and frames all
-   pinned cards and entire pinned folders.
+1. **Open the graph.** Run **Grid Board: Open graph** from the command palette.
+2. **Find a file or folder.** Search by name or path. The **All**, **Notes**,
+   **Folders**, and **Files** filters narrow the matches. Press `Enter` in the
+   search field to center and focus the topmost match at your current zoom.
+   If matches are at the same height, the leftmost one comes first.
+3. **Explore the graph.** Drag the background to pan. Scroll or use the zoom
+   buttons to change the scale. Select **Fit graph to window** to see the
+   whole vault.
 
-Hover over a card to highlight linked files. Here, **Trip plan** has eight
-highlighted links, including one to the `Ridge.png` image.
+## Pins and connections
 
-![Pointer over Trip plan, with highlighted link arrows and a preview of Ridge.png](docs/media/gridboard-note-focus.png)
+Hover over a card to highlight its links. Pin a card to keep its links
+highlighted, or pin a folder to outline the whole branch. The pin appears
+in the top-left corner on hover or keyboard focus.
 
-Click the pin at the card's top-left corner to keep its connections
-highlighted. The outline pin appears on hover or keyboard focus. You can pin
-several cards and use **Clear all pins** in the quick actions toolbar to reset
-them. Pins last until you close the graph tab. Right-click a file or folder to
-open its Obsidian context menu. Right-click empty canvas space to open the vault
-root menu. **New note** and **New folder** create an item immediately with the
-first available untitled name.
-Press `Escape` on a focused card or folder to focus the canvas. During search
-navigation, `Escape` returns to the search field.
+![Pinned Routes folder in grid view, pinned Trip plan note and Topo map PDF, and their highlighted links](docs/media/gridboard-pins.png)
 
-## Open files beside the graph
+_The pinned Routes folder uses square cards. Its neighbors stay in list view._
 
-By default, each file Obsidian can display opens in its own tab to the right
-while the graph stays visible. Open the same file again to switch to its tab.
-If you close the group, Grid Board recreates it the next time you open a file.
-To turn this off, go to **Behavior** in the graph settings or in
-**Settings → Grid Board** and switch off **Split screen when opening notes and files**.
-
-## Keyboard navigation
-
-| Keys                                           | Action                                                                                                                       |
-| ---------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
-| `Tab` and `Shift+Tab`                          | Enter the graph at the last focused item or leave the graph. The current file has a separate stop for its pin.               |
-| Arrow keys, `Home`, and `End`                  | Focus a neighboring item or jump to the first or last item. After pressing `Enter` in search, these keys move among matches. |
-| `Enter` on a card, `Space` on its pin          | Open the file or toggle its pin.                                                                                             |
-| `Shift+F10` or the context menu key            | Open the menu for the focused file, folder or canvas. `Escape` closes the menu and returns focus.                            |
-| `Escape` from a search result                  | Return to search. Press it again to clear the query and restore the previous view and zoom.                                  |
-| `Shift` with the arrow keys, `+`, `−`, and `0` | Pan, change the zoom, or fit the graph to the window.                                                                        |
+- **Fit pins to window** frames all pinned files and entire folders. After
+  fitting the pins, Grid Board refits them when you change the layout of a
+  fitted folder or toggle previews or properties in the graph settings.
+- Pins follow files and folders when you rename or move them in Obsidian.
+  Select **Clear all pins** to reset the current graph tab. Closing the tab
+  also clears its pins.
 
 ## Layout and appearance
 
-- Choose **Sort files** in the upper-left corner of the graph to order notes and
-  attachments in each folder and at the vault root. Sort by file name,
-  extension, modification time, or creation time in either direction. Markdown
-  comes first in ascending extension order and last in descending order. Files
-  within each extension group are ordered by name. Folder positions stay in
-  place, and the initial order is by name from A to Z.
-- Switch between cards and compact lists for one folder or all folders.
-- Use **Layout balance** to arrange folder blocks in one column, one row, or
-  somewhere in between. Adjust **Block spacing** to change the gaps between them.
-- Customize folder and file type colors for the current Obsidian theme.
-  **Reset colors for current theme** restores the colors inherited from Obsidian.
-- **Show image previews** is on by default. Thumbnails appear in expanded
-  folders and at the vault root.
-- **Show note properties** is on by default. Expanded Markdown cards show
-  status, type, and tags. The info icon opens all properties in a read-only dialog.
+Use **Show as grid** in the top-left toolbar to switch the whole graph to
+square cards. The grid button next to a folder name changes that folder's own
+cards. Use **Show as list** to switch back.
+
+![The same vault in grid view, with square cards for notes, PDFs, images, and other attachments](docs/media/gridboard-grid-view.png)
+
+_Grid view with up to three cards per row and a compact Archive folder._
+
+- **Density.** Make cards compact in one folder or in the whole graph. In
+  grid view, **Cards per row** sets a limit from 3 to 9 in either density.
+- **Sorting.** Use **Sort files** to order files within each folder and at the
+  vault root without moving folders. The default is by name from A to Z. You
+  can also sort by extension, modification time, or creation time in either
+  direction. In extension order, Markdown comes first from A to Z and last
+  from Z to A. Files within each extension group are ordered by name.
+- **Spacing.** Use **Layout balance** to arrange folder blocks in rows or
+  columns and **Block spacing** to adjust the gaps between them.
+- **Card details.** Expanded list cards show image previews and Markdown
+  properties by default. Note cards show status, type, and tags. Select the
+  info icon to see all properties in a read-only dialog.
+- **Colors.** Customize folder and file type colors for the current theme.
+  **Reset colors for current theme** restores Obsidian's colors.
+
+## Open files beside the graph
+
+Click a card to open its file. By default, each file Obsidian can display
+opens in a tab on the right, with the graph still visible. Opening it again
+switches to the same tab. If you close the group, Grid Board recreates it the
+next time you open a file. To change this behavior, turn off **Split screen
+when opening notes and files** under **Behavior** in graph settings or in
+**Settings → Grid Board**.
+
+Right-click a file or folder for its Obsidian context menu, or the empty
+canvas for the vault root menu. **New note** and **New folder** create an
+item with the first available untitled name.
+
+## Keyboard navigation
+
+Find the full list under **Obsidian Settings → Grid Board → Keyboard shortcuts**.
+
+| Keys                                             | Action                                                                                                                                                          |
+| ------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Cmd+F` on macOS, `Ctrl+F` on Windows and Linux  | Focus search in the active graph.                                                                                                                               |
+| `Tab` and `Shift+Tab`                            | Enter the graph at the last focused item or leave it. The current card has a separate stop for its pin.                                                         |
+| Arrow keys, `Home`, and `End`                    | Move to a neighboring item or jump to the first or last item. After `Enter` in search, move among matches.                                                      |
+| `Enter` or `Space` on a card, `Space` on its pin | Open the file or toggle its pin.                                                                                                                                |
+| `Shift+F10` or the context menu key              | Open the menu for the focused file, folder, or canvas. `Escape` closes the menu and returns focus.                                                              |
+| `Escape`                                         | Focus the canvas from a card or folder. From a search result, return to search. Press it again there to clear the query and restore the previous view and zoom. |
+| `Shift` with the arrow keys, `+`, `=`, or `−`    | Pan or change the zoom.                                                                                                                                         |
+| `Shift+1` or `0`                                 | Fit the whole graph to the window.                                                                                                                              |
+| `Shift+2`                                        | Fit all pinned cards and folders to the window.                                                                                                                 |
+| `Shift+Backspace` (`⇧⌫` on Mac)                  | Clear all pins in the current graph tab.                                                                                                                        |
 
 ## Language and vault settings
 
-Grid Board follows Obsidian’s language by default and falls back to English.
-You can choose **Interface language** in the plugin settings. The interface is
-available in English, Русский, Қазақша, Беларуская, O‘zbekcha, 简体中文,
-繁體中文, and 日本語.
+Grid Board follows Obsidian's language by default and falls back to English.
+Use **Interface language** to choose English, Русский, Қазақша, Беларуская,
+O‘zbekcha, 简体中文, 繁體中文, or 日本語.
 
-Settings are shared across vaults in the same Obsidian profile by default. Turn
-off **Share settings between vaults** to use separate preferences. Turning it
-back on makes the current vault’s preferences the shared settings. Previously
-saved per-vault preferences are restored when you turn sharing off again.
+Settings are shared across vaults in the same Obsidian profile. Turn off
+**Share settings between vaults** to configure them separately. Turning
+sharing back on makes the current vault's preferences the shared settings.
+Turning it off again restores previously saved per-vault preferences.
 
 ## Local data
 
-Grid Board uses Obsidian’s local file list and resolved link metadata to build the
-graph. Image previews use local vault files. Grid Board stores its preferences
-locally, works offline, and collects no telemetry.
+Grid Board builds the graph from Obsidian's local file list and resolved link
+metadata. It reads preview images from the vault, stores preferences locally,
+works offline, and collects no telemetry.
 
 ## Demo and development
 
@@ -118,15 +133,12 @@ npm ci
 npm run build -- --no-install
 ```
 
-After building, open `build/index.html` in a browser to try the graph with sample
-notes. To install the local build, copy `main.js`, `manifest.json`, and
-`styles.css` from `build/release/` into `.obsidian/plugins/gridboard/` in a test
-vault. Restart Obsidian and enable **Grid Board** under
-**Settings → Community plugins**.
+Open `build/index.html` in a browser to try the graph with sample notes. To
+install the local build, copy `main.js`, `manifest.json`, and `styles.css` from
+`build/release/` into `.obsidian/plugins/gridboard/` in a test vault. Restart
+Obsidian and enable **Grid Board** under **Settings → Community plugins**.
 
-See [user scenarios (in Russian)](docs/user-scenarios.md) for workflows
-in Obsidian and [technical documentation (in Russian)](docs/development.md)
-for implementation details.
+[User scenarios (in Russian)](docs/user-scenarios.md) · [Technical documentation (in Russian)](docs/development.md)
 
 ## License
 

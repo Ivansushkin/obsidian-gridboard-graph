@@ -1,5 +1,25 @@
 # Changelog
 
+## 1.4.0
+
+### Added
+
+- Press **Shift+1** to fit the graph, **Shift+2** to fit pins, or
+  **Shift+Backspace** to clear all pins. Find the full shortcut list in
+  **Obsidian Settings → Grid Board → Keyboard shortcuts**.
+
+### Changed
+
+- Switching a folder between list and grid, or collapsing and expanding it,
+  keeps the button you used in view at the current zoom.
+- When you move from a keyboard-focused folder or card to the graph controls,
+  switching the view, changing display options, or sorting keeps that item
+  in view.
+- After **Fit pins to window**, actions on a fitted item or inside a fitted
+  folder fit the pins again. Toggling image previews or note properties in
+  graph settings also refits the pins. Pins follow items renamed or moved
+  in Obsidian.
+
 ## 1.3.0
 
 ### Added

@@ -243,6 +243,7 @@ export class GridBoardView extends ItemView {
 					: undefined,
 				imageResource: (path) => this.source.getImageResource(path),
 				open: (path, newLeaf) => this.openFile(path, newLeaf),
+				isContextMenuOpen: () => this.contextMenu !== undefined,
 				contextMenu: (target, anchor) => {
 					const { vault } = this.app;
 					const entry =
@@ -268,8 +269,8 @@ export class GridBoardView extends ItemView {
 		);
 		this.updateSettings();
 		this.unsubscribe = this.source.subscribe(
-			(data, summaries) => {
-				void this.graph?.setSnapshot(data, summaries);
+			(data, summaries, pathChanges) => {
+				void this.graph?.setSnapshot(data, summaries, pathChanges);
 			},
 			(path) => this.graph?.refreshImagePreview(path),
 		);
@@ -476,8 +477,9 @@ export class GridBoardView extends ItemView {
 		if (target instanceof TFolder) {
 			const graph = this.graph;
 			this.folderMenu.populate(menu, target, () => {
-				const reveal = graph?.captureCreationReveal(() =>
-					this.source.refreshAfterCreation(),
+				const reveal = graph?.captureCreationReveal(
+					() => this.source.refreshAfterCreation(),
+					{ kind: "folder", path },
 				);
 				return (created) => {
 					if (this.graph === graph) {

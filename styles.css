@@ -555,6 +555,42 @@
 	outline-offset: 3px;
 }
 
+.setting-item.gg-shortcut-setting {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr) minmax(min-content, 35%);
+	column-gap: 24px;
+}
+
+.gg-shortcut-setting .setting-item-info {
+	min-inline-size: 0;
+	max-inline-size: 58ch;
+	margin-inline-end: 0;
+	overflow-wrap: anywhere;
+}
+
+.gg-shortcut-setting .setting-item-control {
+	min-inline-size: 0;
+	margin-inline-start: 0;
+	justify-content: flex-end;
+}
+
+.gg-shortcut-setting .gg-shortcut-keys {
+	display: inline-flex;
+	flex-wrap: wrap;
+	justify-content: flex-end;
+	gap: 6px;
+}
+
+.gg-shortcut-setting .gg-shortcut-key {
+	flex: none;
+	padding: 1px 5px;
+	border: 1px solid var(--background-modifier-border);
+	border-radius: 4px;
+	font-size: 0.9em;
+	white-space: nowrap;
+	overflow-wrap: normal;
+}
+
 .gg-file-sort-menu {
 	position: fixed;
 	inset: auto;

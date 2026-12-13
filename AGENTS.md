@@ -54,6 +54,8 @@
   Obsidian. Avoid the desktop Obsidian CLI.
 - Keep developer docs focused on durable decisions, constraints and verification.
   Keep the README focused on product behavior and setup.
+- Review the screenshots in `docs/media/` after substantial UI changes.
+  Refresh outdated screenshots using the current UI and synthetic data.
 
 ## Release preparation
 

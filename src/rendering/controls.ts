@@ -16,6 +16,7 @@ import type { GraphDom } from "./dom";
 import { FileSortMenu } from "./file-sort-menu";
 import { PaletteControls } from "./palette-controls";
 import { ReleaseNotesPanel, type LocalizedReleaseNotes } from "./release-notes";
+import { graphShortcut, type GraphShortcut } from "./shortcuts";
 import type { PaletteSlot, PaletteTheme } from "../settings/palette";
 
 interface ControlActions {
@@ -47,6 +48,7 @@ interface ControlActions {
 /** Render the toolbar, panel and accessible labels without replacing focused controls. */
 export class GraphControls {
 	readonly viewport: HTMLElement;
+	readonly overlay: HTMLElement;
 	readonly searchPanel: HTMLElement;
 	readonly zoomLabel: HTMLElement;
 	readonly palette: PaletteControls;
@@ -92,6 +94,7 @@ export class GraphControls {
 	) {
 		this.viewport = this.dom.html("div", "gg-viewport", this.dom.root);
 		const controls = this.dom.html("div", "gg-controls", this.viewport);
+		this.overlay = controls;
 		const buttons = this.dom.html("div", "gg-view-buttons", controls);
 		this.buttons = buttons;
 		const quickActionsPanel = this.dom.html(
@@ -133,11 +136,7 @@ export class GraphControls {
 			(order) => this.actions.fileSortOrder(order),
 			this.signal,
 		);
-		this.clearPins = this.button(quickActionsPanel, "", "clearPins", () => {
-			if (this.clearPins.getAttribute("aria-disabled") === "false") {
-				this.actions.clearPins();
-			}
-		});
+		this.clearPins = this.shortcutButton(quickActionsPanel, "clearPins");
 		this.clearPins.classList.add("gg-clear-pins");
 		const clearPinsIcon = this.dom.strokeIcon(1.8);
 		clearPinsIcon.append(
@@ -174,13 +173,9 @@ export class GraphControls {
 		this.button(zoom, "+", "zoomIn", () => this.actions.zoom(1.2));
 		this.zoomLabel = this.dom.html("span", "gg-zoom-label", zoom);
 		this.button(zoom, "−", "zoomOut", () => this.actions.zoom(1 / 1.2));
-		this.fit = this.button(zoom, "", "fitDescription", () => {
-			this.actions.fit();
-		});
+		this.fit = this.shortcutButton(zoom, "fit");
 		this.addFitIcon(this.fit, false);
-		this.fitPins = this.button(zoom, "", "fitPinsDescription", () => {
-			this.actions.fitPins();
-		});
+		this.fitPins = this.shortcutButton(zoom, "fitPins");
 		this.fitPins.classList.add("gg-fit-pins");
 		this.addFitIcon(this.fitPins, true);
 		this.setHasPins(false);
@@ -656,6 +651,31 @@ export class GraphControls {
 
 	setEmpty(empty: boolean): void {
 		this.empty.hidden = !empty;
+	}
+
+	/** Use the same actions and pin availability for buttons and shortcuts. */
+	runShortcut(action: GraphShortcut): boolean {
+		if (action !== "fit" && this.fitPins.hidden) {
+			return false;
+		}
+		this.actions[action]();
+		return true;
+	}
+
+	private shortcutButton(
+		parent: HTMLElement,
+		action: GraphShortcut,
+	): HTMLButtonElement {
+		const { label, keys } = graphShortcut(action);
+		const button = this.button(parent, "", undefined, () =>
+			this.runShortcut(action),
+		);
+		this.label(button, label, "aria-label");
+		button.setAttribute("aria-keyshortcuts", keys.join(" "));
+		this.labels.push(() => {
+			button.title = `${this.t(label)} (${keys.join(" / ")})`;
+		});
+		return button;
 	}
 
 	/** Keep focus on a visible control when the last pin is cleared. */

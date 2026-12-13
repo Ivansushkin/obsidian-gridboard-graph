@@ -81,6 +81,7 @@ export class GraphKeyboardNavigation {
 	private current?: NavigationItem;
 	private matches: NavigationItem[] = [];
 	private browsingMatches = false;
+	private restoringLayoutFocus = false;
 
 	constructor(
 		private readonly canvas: SVGSVGElement,
@@ -155,7 +156,12 @@ export class GraphKeyboardNavigation {
 			}
 			const replacement = target ?? this.canvas;
 			if (replacement.ownerDocument.activeElement !== replacement) {
-				replacement.focus({ preventScroll: true });
+				this.restoringLayoutFocus = true;
+				try {
+					replacement.focus({ preventScroll: true });
+				} finally {
+					this.restoringLayoutFocus = false;
+				}
 			}
 		}
 	}
@@ -264,7 +270,10 @@ export class GraphKeyboardNavigation {
 			if (item !== this.current) {
 				this.setCurrent(item);
 			}
-			if (target.matches(":focus-visible")) {
+			if (
+				!this.restoringLayoutFocus &&
+				target.matches(":focus-visible")
+			) {
 				this.reveal(target);
 			}
 		}

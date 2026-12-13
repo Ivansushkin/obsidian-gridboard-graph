@@ -7,11 +7,17 @@ import {
 	type Point,
 	type Size,
 } from "../camera";
-import type { GridFolder } from "../layout";
-import { isGridEnabled, type GridPreferences } from "../settings/model";
+import type { GraphEntityTarget } from "../layout/model";
 import type { GraphControls } from "./controls";
 import { arrowDirection } from "./keyboard-navigation";
-import type { GraphEntityTarget, GraphScene } from "./svg-scene";
+import type { GraphScene, LayoutAnchorTarget } from "./svg-scene";
+
+type ScreenBounds = Pick<DOMRectReadOnly, "left" | "top" | "right" | "bottom">;
+
+export interface LayoutCameraAnchor {
+	target: LayoutAnchorTarget;
+	point: Point;
+}
 
 /** Own the camera and its input handlers across changes to the graph scene. */
 export class GraphViewport {
@@ -20,22 +26,19 @@ export class GraphViewport {
 	private offset = { x: 48, y: 40 };
 	private drag: { id: number; x: number; y: number } | undefined;
 	private fitPending = true;
-	private folderAnchor?: {
-		before: GridFolder;
-		field: "collapsed" | "grid";
-		value: boolean;
-	};
+	private keyboardFocus?: { element: Element; target: GraphEntityTarget };
+	panelLayoutTarget?: GraphEntityTarget;
 	private searchOrigin?: CameraState & { maximumScale: number };
 	constructor(
 		private readonly scene: GraphScene,
 		private readonly controls: GraphControls,
 		private readonly actions: {
-			fitGraph(): void;
 			cancelPendingCameraFit(): void;
 		},
 		private readonly signal: AbortSignal,
 	) {
 		this.bindViewport();
+		this.bindPanelFocus();
 		this.transform();
 	}
 	resize(requestFit = false): void {
@@ -45,96 +48,81 @@ export class GraphViewport {
 		}
 	}
 
-	/** Remember the clicked header until its new density reaches this view. */
-	anchorFolder(
-		path: string | undefined,
-		value: boolean,
-		field: "collapsed" | "grid" = "collapsed",
-	): () => void {
-		const before =
-			path &&
-			this.scene.layout.folders.find((folder) => folder.id === path);
-		const anchor =
-			before && before[field] !== value
-				? { before, field, value }
-				: undefined;
-		this.folderAnchor = anchor;
-		return () => {
-			if (this.folderAnchor === anchor) {
-				this.folderAnchor = undefined;
-			}
+	/** Capture a control, folder heading or card relative to its own viewport. */
+	captureLayoutAnchor(
+		target: LayoutAnchorTarget,
+	): LayoutCameraAnchor | undefined {
+		const elements = this.scene.layoutAnchorElements(target);
+		const viewport = this.scene.svg.getBoundingClientRect();
+		if (!elements || viewport.width <= 0 || viewport.height <= 0) {
+			return;
+		}
+		const point = layoutAnchorPoint(
+			target,
+			elements.anchor.getBoundingClientRect(),
+		);
+		return {
+			target,
+			point: { x: point.x - viewport.left, y: point.y - viewport.top },
 		};
 	}
 
-	/** Drop a pending click if another settings transaction reverses its confirmed change. */
-	foldersChanged(
-		previous: readonly string[],
-		current: readonly string[],
-	): void {
-		const anchor = this.folderAnchor;
-		if (
-			anchor?.field === "collapsed" &&
-			previous.includes(anchor.before.id) === anchor.value &&
-			current.includes(anchor.before.id) !== anchor.value
-		) {
-			this.folderAnchor = undefined;
+	/** Restore the anchor at the same zoom and move it only as far as visibility requires. */
+	applyLayoutAnchor({ target, point }: LayoutCameraAnchor): boolean {
+		const elements = this.scene.layoutAnchorElements(target);
+		const viewport = this.scene.svg.getBoundingClientRect();
+		if (!elements || viewport.width <= 0 || viewport.height <= 0) {
+			return false;
 		}
+		const anchorBox = elements.anchor.getBoundingClientRect();
+		const bounds =
+			elements.bounds === elements.anchor
+				? anchorBox
+				: elements.bounds.getBoundingClientRect();
+		const current = layoutAnchorPoint(target, anchorBox);
+		const shift = {
+			x: viewport.left + point.x - current.x,
+			y: viewport.top + point.y - current.y,
+		};
+		const areas = this.unobscuredAreas(viewport);
+		const correction =
+			nearestPlacement(bounds, shift, areas) ??
+			nearestPlacement(anchorBox, shift, areas) ??
+			nearestPlacement(anchorBox, shift, areas, true);
+		const x = shift.x + (correction?.x ?? 0);
+		const y = shift.y + (correction?.y ?? 0);
+		if (Math.abs(x) >= 0.5 || Math.abs(y) >= 0.5) {
+			this.offset.x += x;
+			this.offset.y += y;
+			this.transform();
+		}
+		this.fitPending = false;
+		return true;
 	}
 
-	/** Cancel a local grid anchor if a newer settings update supersedes it. */
-	gridChanged(previous: GridPreferences, current: GridPreferences): void {
-		const anchor = this.folderAnchor;
-		if (
-			anchor?.field === "grid" &&
-			isGridEnabled(previous, anchor.before.id) === anchor.value &&
-			isGridEnabled(current, anchor.before.id) !== anchor.value
-		) {
-			this.folderAnchor = undefined;
-		}
-	}
-
-	/** A failed calculation must not carry its camera correction into a later retry. */
-	layoutFailed(
-		collapsedFolders: readonly string[],
-		grid: GridPreferences,
-	): void {
-		const anchor = this.folderAnchor;
-		if (
-			anchor &&
-			(anchor.field === "grid"
-				? isGridEnabled(grid, anchor.before.id)
-				: collapsedFolders.includes(anchor.before.id)) === anchor.value
-		) {
-			this.folderAnchor = undefined;
-		}
-	}
-
-	/** Compensate for repacking in the same frame that displays the new scene. */
-	layoutApplied(requestFit: boolean): void {
-		if (requestFit) {
-			this.folderAnchor = undefined;
-			this.resize(true);
-			return;
-		}
-		const anchor = this.folderAnchor;
-		if (anchor) {
-			const after = this.scene.layout.folders.find(
-				(folder) => folder.id === anchor.before.id,
-			);
-			if (!after?.hasDirectFiles) {
-				this.folderAnchor = undefined;
-			} else if (after[anchor.field] === anchor.value) {
-				this.offset.x += (anchor.before.x - after.x) * this.scale;
-				this.offset.y += (anchor.before.y - after.y) * this.scale;
-				this.transform();
-				return;
+	/** Find the parts of the viewport available around its visible controls. */
+	private unobscuredAreas(viewport: DOMRect): ScreenBounds[] {
+		const padding = Math.min(6, viewport.width / 4, viewport.height / 4);
+		let areas: ScreenBounds[] = [insetBounds(viewport, padding)];
+		const overlays = this.controls.overlay.querySelectorAll(
+			".gg-search-panel, .gg-quick-actions-panel, .gg-settings-toggle, .gg-zoom-controls, .gg-settings-panel:not([hidden]), .gg-release-notes:not([hidden])",
+		);
+		for (const overlay of overlays) {
+			const box = overlay.getBoundingClientRect();
+			if (
+				box.width > 0 &&
+				box.height > 0 &&
+				overlay.ownerDocument.defaultView?.getComputedStyle(overlay)
+					.visibility !== "hidden"
+			) {
+				const obstacle = insetBounds(box, -padding);
+				areas = areas.flatMap((area) => subtractBounds(area, obstacle));
 			}
 		}
-		this.resize();
+		return areas;
 	}
 
 	private transform(): void {
-		this.folderAnchor = undefined;
 		this.scene.stage.setAttribute(
 			"transform",
 			`translate(${this.offset.x}, ${this.offset.y}) scale(${this.scale})`,
@@ -159,9 +147,9 @@ export class GraphViewport {
 		);
 	}
 
-	/** Fit pins or one creation into the space left by the graph controls. */
-	fitSelection(target?: GraphEntityTarget): boolean {
-		const bounds = this.scene.getSelectionBounds(target);
+	/** Fit pins, a creation, or both into the space left by the graph controls. */
+	fitSelection(target?: GraphEntityTarget, includePins?: boolean): boolean {
+		const bounds = this.scene.getSelectionBounds(target, includePins);
 		const viewport = this.scene.svg.getBoundingClientRect();
 		if (!bounds || viewport.width <= 0 || viewport.height <= 0) {
 			return false;
@@ -269,7 +257,7 @@ export class GraphViewport {
 	}
 
 	/** Pan only as far as necessary to expose the keyboard target around the controls. */
-	revealFocus(target: Element): void {
+	revealFocus(target: Element, layoutRefresh = false): void {
 		const viewport = this.scene.svg.getBoundingClientRect();
 		if (viewport.width <= 0 || viewport.height <= 0) {
 			return;
@@ -311,7 +299,7 @@ export class GraphViewport {
 			const beforeSettings = settingsBox.left - padding;
 			if (beforeSettings - left < Math.min(box.width, right - left)) {
 				this.controls.dismissSettingsForGraphFocus();
-				this.revealFocus(target);
+				this.revealFocus(target, layoutRefresh);
 				return;
 			}
 			right = Math.min(right, beforeSettings);
@@ -338,6 +326,9 @@ export class GraphViewport {
 			}
 		}
 		if (Math.abs(dx) >= 0.5 || Math.abs(dy) >= 0.5) {
+			if (!layoutRefresh) {
+				this.actions.cancelPendingCameraFit();
+			}
 			this.offset.x += dx;
 			this.offset.y += dy;
 			this.transform();
@@ -351,7 +342,7 @@ export class GraphViewport {
 			active?.matches(":focus-visible") &&
 			this.scene.keyboard.itemAt(active)
 		) {
-			this.revealFocus(active);
+			this.revealFocus(active, true);
 		}
 	}
 
@@ -362,6 +353,7 @@ export class GraphViewport {
 		if (viewport.width <= 0 || viewport.height <= top) {
 			return false;
 		}
+		this.actions.cancelPendingCameraFit();
 		this.searchOrigin ??= {
 			scale: this.scale,
 			maximumScale: this.maximumScale,
@@ -381,6 +373,7 @@ export class GraphViewport {
 		const origin = this.searchOrigin;
 		this.searchOrigin = undefined;
 		if (restoreCamera && origin) {
+			this.actions.cancelPendingCameraFit();
 			this.scale = origin.scale;
 			this.maximumScale = origin.maximumScale;
 			this.offset = origin.offset;
@@ -432,6 +425,67 @@ export class GraphViewport {
 		this.scale = camera.scale;
 		this.offset = camera.offset;
 		this.transform();
+	}
+
+	/** Carry keyboard focus across a visit to this graph's controls. */
+	private bindPanelFocus(): void {
+		const { overlay, viewport } = this.controls;
+		const signal = this.signal;
+		const svg = this.scene.svg;
+		viewport.addEventListener(
+			"focusin",
+			(event) => {
+				const element = event.target as Element;
+				if (overlay.contains(element)) {
+					if (svg.contains(event.relatedTarget as Node | null)) {
+						this.panelLayoutTarget =
+							this.keyboardFocus?.element === event.relatedTarget
+								? this.keyboardFocus.target
+								: undefined;
+					}
+					return;
+				}
+				this.panelLayoutTarget = undefined;
+				this.rememberKeyboardFocus(element);
+			},
+			{ signal },
+		);
+		svg.addEventListener(
+			"keydown",
+			(event) => {
+				this.rememberKeyboardFocus(event.target as Element);
+			},
+			{ capture: true, signal },
+		);
+		svg.addEventListener(
+			"pointerdown",
+			() => {
+				this.keyboardFocus = undefined;
+				this.panelLayoutTarget = undefined;
+			},
+			{ signal },
+		);
+		overlay.addEventListener(
+			"focusout",
+			() => {
+				queueMicrotask(() => {
+					if (
+						!overlay.contains(overlay.ownerDocument.activeElement)
+					) {
+						this.panelLayoutTarget = undefined;
+					}
+				});
+			},
+			{ signal },
+		);
+	}
+
+	private rememberKeyboardFocus(element: Element): void {
+		const item = this.scene.keyboard.itemAt(element);
+		this.keyboardFocus =
+			item && element.matches(":focus-visible")
+				? { element, target: { kind: item.kind, path: item.path } }
+				: undefined;
 	}
 
 	private bindViewport(): void {
@@ -517,9 +571,7 @@ export class GraphViewport {
 					this.transform();
 					return;
 				}
-				if (event.key === "0") {
-					this.actions.fitGraph();
-				} else if (event.key === "+" || event.key === "=") {
+				if (event.key === "+" || event.key === "=") {
 					this.zoom(1.2);
 				} else if (event.key === "-") {
 					this.zoom(1 / 1.2);
@@ -531,6 +583,84 @@ export class GraphViewport {
 			{ signal },
 		);
 	}
+}
+
+function layoutAnchorPoint(target: LayoutAnchorTarget, box: DOMRect): Point {
+	return {
+		x:
+			target.kind === "folder" && !target.control
+				? box.left
+				: box.left + box.width / 2,
+		y: box.top + box.height / 2,
+	};
+}
+
+function insetBounds(box: ScreenBounds, padding: number): ScreenBounds {
+	return {
+		left: box.left + padding,
+		top: box.top + padding,
+		right: box.right - padding,
+		bottom: box.bottom - padding,
+	};
+}
+
+/** Split a free rectangle into the usable strips around an overlapping control. */
+function subtractBounds(
+	area: ScreenBounds,
+	obstacle: ScreenBounds,
+): ScreenBounds[] {
+	if (
+		area.right <= obstacle.left ||
+		area.left >= obstacle.right ||
+		area.bottom <= obstacle.top ||
+		area.top >= obstacle.bottom
+	) {
+		return [area];
+	}
+	return [
+		{ ...area, right: obstacle.left },
+		{ ...area, left: obstacle.right },
+		{ ...area, bottom: obstacle.top },
+		{ ...area, top: obstacle.bottom },
+	].filter((box) => box.right > box.left && box.bottom > box.top);
+}
+
+/** Find the smallest correction that exposes the target in one of the free areas. */
+function nearestPlacement(
+	box: DOMRect,
+	shift: Point,
+	areas: readonly ScreenBounds[],
+	allowClipping = false,
+): Point | undefined {
+	let best: Point | undefined;
+	let distance = Infinity;
+	for (const area of areas) {
+		if (
+			!allowClipping &&
+			(box.width > area.right - area.left ||
+				box.height > area.bottom - area.top)
+		) {
+			continue;
+		}
+		const x = keepVisible(
+			box.left + shift.x,
+			box.right + shift.x,
+			area.left,
+			area.right,
+		);
+		const y = keepVisible(
+			box.top + shift.y,
+			box.bottom + shift.y,
+			area.top,
+			area.bottom,
+		);
+		const candidate = x * x + y * y;
+		if (candidate < distance) {
+			best = { x, y };
+			distance = candidate;
+		}
+	}
+	return best;
 }
 
 /** Keep the leading edge of an oversized target and its focus ring in view. */

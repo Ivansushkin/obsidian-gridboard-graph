@@ -1,17 +1,15 @@
 {
-	"version": "1.3.0",
+	"version": "1.4.0",
 	"en": [
-		"Use Show as grid or Show all as grid in the top-left toolbar to switch the whole graph to a grid. To switch just one folder, use the button next to its name. Click Show as list to switch back.",
-		"To change the number of cards that fit in a row, click the sliders button in the top right. Under Layout → Cards per row, choose a limit from 3 to 9. The same setting is in Obsidian Settings → Grid Board → Layout.",
-		"Use Collapse all in the top-left toolbar to make all cards compact and Expand all to restore them. Both actions now include files at the vault root in list and grid views.",
-		"To move folders farther from the files at the vault root, increase Block spacing under Layout in graph settings.",
-		"Click anywhere outside graph settings to close the panel. If you click a card, its file opens right away."
+		"Use Shift+1 to fit the graph, Shift+2 to fit pins, and Shift+Backspace to clear pins. Find the full list in Obsidian Settings → Grid Board → Keyboard shortcuts.",
+		"Folder buttons stay in view at the current zoom when you switch between list and grid or change card density.",
+		"Move from a keyboard-focused folder or card to the graph controls to keep that item in view while switching views, changing display options, or sorting.",
+		"After Fit pins to window, changing a fitted item, its contents, or the graph’s image previews or note properties fits the pins again. Pins follow items renamed or moved in Obsidian."
 	],
 	"ru": [
-		"Чтобы показать весь граф сеткой, нажмите «Показать сеткой» или «Показать всё сеткой» вверху слева. Для одной папки используйте кнопку рядом с её названием. Чтобы вернуться к списку, нажмите «Показать списком».",
-		"Чтобы изменить число карточек в ряду, нажмите кнопку с ползунками вверху справа. В разделе «Раскладка → Карточек в ряду» выберите максимум от 3 до 9. В Obsidian этот ползунок есть в разделе «Настройки → Grid Board → Раскладка».",
-		"Кнопка «Свернуть все» вверху слева делает карточки компактнее, а «Развернуть все» возвращает обычный вид. Теперь эти кнопки действуют и на файлы в корне хранилища, в списке и в сетке.",
-		"Чтобы отодвинуть папки от файлов в корне, увеличьте «Расстояние между блоками» в разделе «Раскладка» настроек графа.",
-		"Нажмите за пределами панели настроек, чтобы её закрыть. Если нажать на карточку, файл сразу откроется."
+		"Нажмите Shift+1, чтобы вписать граф, Shift+2, чтобы вписать пины, или Shift+Backspace, чтобы снять все пины. Полный список есть в разделе «Настройки Obsidian → Grid Board → Горячие клавиши».",
+		"При смене вида или плотности папки нажатая кнопка остаётся в поле зрения, а масштаб сохраняется.",
+		"Если перейти к панели графа с папки или карточки в клавиатурном фокусе, она останется видна при смене вида, настроек отображения или сортировки.",
+		"После команды «Вписать пины» граф повторяет вписывание при изменении вписанной сущности, её вложений, превью изображений или показа свойств. Пины сохраняются при переименовании и переносе в Obsidian."
 	]
 }

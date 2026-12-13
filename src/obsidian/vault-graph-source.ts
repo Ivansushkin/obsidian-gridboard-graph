@@ -11,6 +11,7 @@ import {
 	normalizeGraphData,
 	sameGraphData,
 	type GraphData,
+	type GraphPathChange,
 } from "../layout/model";
 import {
 	hasNoteProperties,
@@ -26,6 +27,7 @@ import {
 type GraphListener = (
 	data: GraphData,
 	summaries: ReadonlyMap<string, NotePropertySummary>,
+	pathChanges: readonly GraphPathChange[],
 ) => void;
 type ImageListener = (path: string) => void;
 
@@ -125,6 +127,7 @@ export class VaultGraphSource {
 	private imageRevisions = new WeakMap<TFile, number>();
 	private nextImageRevision = 0;
 	private snapshot?: GraphData;
+	private readonly pathChanges: GraphPathChange[] = [];
 	private notePropertiesEnabled = false;
 	private summaries = new Map<string, NotePropertySummary>();
 	private frontmatterSummaries = new WeakMap<
@@ -170,6 +173,16 @@ export class VaultGraphSource {
 				}
 				refresh();
 			};
+			const changePath = (file: TAbstractFile, oldPath?: string) => {
+				this.pathChanges.push({
+					target: {
+						kind: file instanceof TFolder ? "folder" : "file",
+						path: oldPath ?? file.path,
+					},
+					newPath: oldPath === undefined ? undefined : file.path,
+				});
+				refreshPath(file, oldPath);
+			};
 			const resolved = metadataCache.on("resolved", refresh);
 			const changed = metadataCache.on("changed", (file) => {
 				if (this.notePropertiesEnabled) {
@@ -179,8 +192,8 @@ export class VaultGraphSource {
 			});
 			const refs = [
 				vault.on("create", refreshPath),
-				vault.on("delete", refreshPath),
-				vault.on("rename", refreshPath),
+				vault.on("delete", (file) => changePath(file)),
+				vault.on("rename", changePath),
 				vault.on("modify", (file) => {
 					this.refreshImage(file);
 					refresh();
@@ -196,7 +209,7 @@ export class VaultGraphSource {
 			};
 		}
 		this.snapshot ??= this.collect();
-		listener(this.snapshot, this.summaries);
+		listener(this.snapshot, this.summaries, []);
 		return () => {
 			this.listeners.delete(listener);
 			if (!this.listeners.size) {
@@ -235,8 +248,9 @@ export class VaultGraphSource {
 	}
 
 	private publishSnapshot(snapshot: GraphData): void {
+		const pathChanges = this.pathChanges.splice(0);
 		for (const subscriber of this.listeners.keys()) {
-			subscriber(snapshot, this.summaries);
+			subscriber(snapshot, this.summaries, pathChanges);
 		}
 	}
 
@@ -313,6 +327,7 @@ export class VaultGraphSource {
 		this.stop?.();
 		this.stop = undefined;
 		this.snapshot = undefined;
+		this.pathChanges.length = 0;
 		this.summaries = new Map();
 		this.frontmatterSummaries = new WeakMap();
 		this.imageRevisions = new WeakMap();

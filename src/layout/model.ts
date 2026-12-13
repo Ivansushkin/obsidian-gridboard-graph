@@ -22,6 +22,47 @@ export interface GraphData {
 	links: GraphLink[];
 }
 
+export interface GraphEntityTarget {
+	kind: "file" | "folder";
+	path: string;
+}
+
+export interface GraphPathChange {
+	target: GraphEntityTarget;
+	newPath?: string;
+}
+
+/** Match full paths and distinguish a folder subtree from a shared name prefix. */
+export function containsGraphTarget(
+	owner: GraphEntityTarget,
+	target: GraphEntityTarget,
+): boolean {
+	return (
+		(owner.kind === target.kind && owner.path === target.path) ||
+		(owner.kind === "folder" && target.path.startsWith(`${owner.path}/`))
+	);
+}
+
+/** Carry an entity through ordered vault renames, moves, and deletions. */
+export function remapGraphTarget(
+	target: GraphEntityTarget,
+	changes: readonly GraphPathChange[],
+): GraphEntityTarget | undefined {
+	for (const change of changes) {
+		if (!containsGraphTarget(change.target, target)) {
+			continue;
+		}
+		if (change.newPath === undefined) {
+			return undefined;
+		}
+		target = {
+			kind: target.kind,
+			path: change.newPath + target.path.slice(change.target.path.length),
+		};
+	}
+	return target;
+}
+
 export type CardMode = "list" | "compact-list" | "grid" | "compact-grid";
 
 export function isGridCard(mode: CardMode): boolean {

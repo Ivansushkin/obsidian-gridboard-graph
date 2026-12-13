@@ -1,4 +1,11 @@
-import { sameGraphData, type GraphData } from "../layout/model";
+import {
+	containsGraphTarget,
+	remapGraphTarget,
+	sameGraphData,
+	type GraphData,
+	type GraphEntityTarget,
+	type GraphPathChange,
+} from "../layout/model";
 import { DEFAULT_FILE_SORT_ORDER } from "../layout/file-sort";
 import { LayoutClient, isLayoutCancelled } from "../layout-client";
 import {
@@ -11,12 +18,20 @@ import {
 	type LayoutPreferences,
 } from "../settings/model";
 import type { GraphControls } from "./controls";
-import type { GraphEntityTarget, GraphScene } from "./svg-scene";
-import type { GraphViewport } from "./viewport";
+import type { GraphScene, LayoutAnchorTarget } from "./svg-scene";
+import type { GraphViewport, LayoutCameraAnchor } from "./viewport";
 
 interface LayoutSelection extends LayoutOptions {
 	snapshot: GraphData;
 	preferences: LayoutPreferences;
+	visibleCollapsed: readonly string[];
+}
+
+interface LayoutCameraIntent {
+	camera?: LayoutCameraAnchor;
+	refitPins: boolean;
+	matches: (options: LayoutOptions) => boolean;
+	cameraRevision: number;
 }
 
 export function samePreferences(
@@ -43,8 +58,13 @@ export class LayoutSession {
 	private readonly client = new LayoutClient();
 	private snapshot?: GraphData;
 	private workerSnapshot?: GraphData;
+	private readonly pathChanges: GraphPathChange[] = [];
 	private applied?: LayoutSelection;
-	private flight?: LayoutSelection & { fit: boolean; settled: Promise<void> };
+	private flight?: LayoutSelection & {
+		fit: boolean;
+		cameraRevision: number;
+		settled: Promise<void>;
+	};
 	status: "busy" | "failed" | "ready" = "ready";
 	private disposed = false;
 	previewActive = false;
@@ -52,10 +72,15 @@ export class LayoutSession {
 	private previewQueued = false;
 	private queuedFit = false;
 	private queuedPinFit = false;
+	private fittedPins: GraphEntityTarget[] = [];
 	private cameraRevision = 0;
+	private layoutAnchor?: LayoutCameraIntent;
 	private creationRevision = 0;
 	private latestCreation = 0;
-	private pendingCreation?: GraphEntityTarget;
+	private pendingCreation?: {
+		target: GraphEntityTarget;
+		origin?: GraphEntityTarget;
+	};
 	private creationHighlight?: {
 		target: GraphEntityTarget;
 		window: Window;
@@ -80,23 +105,103 @@ export class LayoutSession {
 		}
 		this.queuedPinFit = this.previewQueued || this.status === "busy";
 		if (!this.queuedPinFit) {
-			this.viewport.fitSelection();
+			this.fitPinnedSelection();
 		}
 	}
 
-	cancelPendingPinFit(): void {
-		this.queuedPinFit = false;
+	pinsChanged(hasPins: boolean): void {
+		this.fittedPins = this.fittedPins.filter((target) =>
+			this.scene.isPinned(target),
+		);
+		if (!hasPins) {
+			this.queuedPinFit = false;
+		}
 	}
 
 	cancelPendingCameraFit(): void {
 		this.cameraRevision++;
-		this.cancelPendingPinFit();
+		this.queuedPinFit = false;
+		this.fittedPins = [];
 		this.pendingCreation = undefined;
+		this.viewport.panelLayoutTarget = undefined;
+	}
+
+	/** Remember the explicit pins even when the fit also reveals a new item. */
+	private fitPinnedSelection(additionalTarget?: GraphEntityTarget): boolean {
+		if (!this.viewport.fitSelection(additionalTarget, true)) {
+			return false;
+		}
+		this.fittedPins = this.scene.getPinnedTargets();
+		return true;
+	}
+
+	/** Match exact files, folder pins, and descendants of those folders. */
+	private belongsToFittedPin(target: GraphEntityTarget): boolean {
+		return this.fittedPins.some((pin) => containsGraphTarget(pin, target));
+	}
+
+	private applyLayoutAnchor({
+		camera,
+		refitPins,
+	}: LayoutCameraIntent): boolean {
+		if (
+			(refitPins && this.fittedPins.length > 0) ||
+			(camera && this.belongsToFittedPin(camera.target))
+		) {
+			return this.fitPinnedSelection();
+		}
+		if (!camera || !this.viewport.applyLayoutAnchor(camera)) {
+			return false;
+		}
+		this.fittedPins = [];
+		return true;
+	}
+
+	/** Tie a local camera correction to the options accepted for its command. */
+	anchorLayout(
+		target: LayoutAnchorTarget | undefined,
+		matches: (options: LayoutOptions) => boolean,
+		preferPinFit = false,
+	): (failed?: boolean) => void {
+		if (matches(this)) {
+			return () => {};
+		}
+		const camera = target && this.viewport.captureLayoutAnchor(target);
+		const refitPins = preferPinFit && this.fittedPins.length > 0;
+		const anchor =
+			camera || refitPins
+				? {
+						camera,
+						refitPins,
+						matches,
+						cameraRevision: this.cameraRevision,
+					}
+				: undefined;
+		this.layoutAnchor = anchor;
+		return (failed) => {
+			if (
+				anchor &&
+				this.layoutAnchor === anchor &&
+				(failed || !matches(this))
+			) {
+				this.layoutAnchor = undefined;
+			}
+		};
+	}
+
+	private takeLayoutAnchor(options: LayoutOptions) {
+		const anchor = this.layoutAnchor;
+		if (anchor?.matches(options)) {
+			this.layoutAnchor = undefined;
+			return anchor;
+		}
+		return undefined;
 	}
 
 	/** Keep manual camera changes authoritative while a creation is still running. */
 	captureCreationReveal(
 		refresh?: () => void,
+		origin?: GraphEntityTarget,
 	): (target: GraphEntityTarget) => void {
 		const cameraRevision = this.cameraRevision;
 		const request = ++this.creationRevision;
@@ -111,17 +216,18 @@ export class LayoutSession {
 			this.latestCreation = request;
 			refresh?.();
 			this.clearCreationHighlight();
-			this.pendingCreation = target;
+			this.pendingCreation = { target, origin };
 			this.flushCreationFit();
 		};
 	}
 
 	private flushCreationFit(): void {
-		const target = this.pendingCreation;
-		if (!target || this.status === "busy" || this.previewQueued) {
+		const pending = this.pendingCreation;
+		if (!pending || this.status === "busy" || this.previewQueued) {
 			return;
 		}
 		this.pendingCreation = undefined;
+		const { target, origin } = pending;
 		const svg = this.scene.svg;
 		const window = svg.ownerDocument.defaultView;
 		if (
@@ -129,9 +235,21 @@ export class LayoutSession {
 			!window ||
 			!svg.isConnected ||
 			svg.checkVisibility?.({ visibilityProperty: true }) === false ||
-			!this.viewport.fitSelection(target)
+			!this.scene.layoutAnchorElements(target)
 		) {
 			return;
+		}
+		const insideFittedPin = this.belongsToFittedPin(target);
+		const refitPins =
+			insideFittedPin || (origin && this.belongsToFittedPin(origin));
+		const fitted = refitPins
+			? this.fitPinnedSelection(insideFittedPin ? undefined : target)
+			: this.viewport.fitSelection(target);
+		if (!fitted) {
+			return;
+		}
+		if (!refitPins) {
+			this.fittedPins = [];
 		}
 		this.scene.setCreationHighlight(target);
 		const timer = window.setTimeout(
@@ -228,7 +346,6 @@ export class LayoutSession {
 		if (sameFolderPaths(paths, this.collapsedFolders)) {
 			return false;
 		}
-		this.viewport.foldersChanged(this.collapsedFolders, paths);
 		this.collapsedFolders = paths;
 		return this.updateVisibleCollapsed();
 	}
@@ -253,10 +370,10 @@ export class LayoutSession {
 		fileSortOrder = this.fileSortOrder,
 		showNoteProperties = this.showNoteProperties,
 	}: Partial<LayoutOptions> = {}): boolean {
+		const confirmed = this.layoutAnchor?.matches(this);
 		const foldersChanged = this.selectFolders(collapsedFolders);
 		const gridChanged = !sameGridPreferences(this.grid, grid);
 		if (gridChanged) {
-			this.viewport.gridChanged(this.grid, grid);
 			this.grid = grid;
 		}
 		const sortChanged = this.fileSortOrder !== fileSortOrder;
@@ -266,6 +383,9 @@ export class LayoutSession {
 		this.fileSortOrder = fileSortOrder;
 		this.imagePreviews = imagePreviews;
 		this.showNoteProperties = showNoteProperties;
+		if (confirmed && !this.layoutAnchor?.matches(this)) {
+			this.layoutAnchor = undefined;
+		}
 		if (sortChanged || propertiesChanged) {
 			this.syncWorkerSnapshot();
 		}
@@ -307,10 +427,14 @@ export class LayoutSession {
 	}
 
 	/** Retain new metadata even when the current file order does not use it. */
-	setSnapshot(next: GraphData): Promise<void> {
+	setSnapshot(
+		next: GraphData,
+		pathChanges: readonly GraphPathChange[],
+	): Promise<void> {
 		if (this.disposed) {
 			return Promise.resolve();
 		}
+		this.pathChanges.push(...pathChanges);
 		if (this.snapshot !== next) {
 			this.snapshot = next;
 			this.syncWorkerSnapshot();
@@ -318,6 +442,28 @@ export class LayoutSession {
 		const fit = this.queuedFit || Boolean(this.flight?.fit);
 		this.clearQueuedPreview();
 		return this.requestLayout(fit, false);
+	}
+
+	/** Refit after a vault command changes a fitted entity or its subtree. */
+	private takePathChanges(): GraphPathChange[] {
+		const changes = this.pathChanges.splice(0);
+		for (const change of changes) {
+			const { target, newPath } = change;
+			if (
+				this.belongsToFittedPin(target) ||
+				this.fittedPins.some((pin) =>
+					containsGraphTarget(target, pin),
+				) ||
+				(newPath !== undefined &&
+					this.belongsToFittedPin({ ...target, path: newPath }))
+			) {
+				this.queuedPinFit = true;
+			}
+			this.fittedPins = this.fittedPins.flatMap(
+				(pin) => remapGraphTarget(pin, [change]) ?? [],
+			);
+		}
+		return changes;
 	}
 
 	/** Send the latest snapshot once a change affects the selected layout. */
@@ -358,7 +504,7 @@ export class LayoutSession {
 			sameGridPreferences(selection.grid, this.grid) &&
 			selection.showNoteProperties === this.showNoteProperties &&
 			sameFolderPaths(
-				selection.collapsedFolders,
+				selection.visibleCollapsed,
 				this.visibleCollapsed,
 			) &&
 			samePreferences(selection.preferences, this.desired)
@@ -370,11 +516,18 @@ export class LayoutSession {
 		if (!this.workerSnapshot) {
 			return Promise.resolve();
 		}
+		if (fit && !this.pinFitReady) {
+			this.layoutAnchor = undefined;
+			this.viewport.panelLayoutTarget = undefined;
+			this.fittedPins = [];
+		}
 		if (this.matches(this.applied)) {
 			if (this.flight) {
 				this.flight = undefined;
 				this.client.cancel();
 			}
+			this.scene.applyPinPathChanges(this.takePathChanges());
+			this.takeLayoutAnchor(this);
 			this.viewport.resize(fit && !this.pinFitReady);
 			this.setStatus("ready");
 			return Promise.resolve();
@@ -390,12 +543,14 @@ export class LayoutSession {
 		const selection = {
 			snapshot: this.workerSnapshot,
 			preferences: this.desired,
-			collapsedFolders: this.visibleCollapsed,
+			collapsedFolders: this.collapsedFolders,
+			visibleCollapsed: this.visibleCollapsed,
 			grid: this.grid,
 			imagePreviews: this.imagePreviews,
 			fileSortOrder: this.fileSortOrder,
 			showNoteProperties: this.showNoteProperties,
 			fit,
+			cameraRevision: this.cameraRevision,
 			settled: Promise.resolve(),
 		};
 		this.flight = selection;
@@ -404,7 +559,7 @@ export class LayoutSession {
 				this.desired.layoutBalance,
 				this.desired.blockSpacing,
 				final,
-				selection.collapsedFolders,
+				selection.visibleCollapsed,
 				selection.imagePreviews,
 				selection.fileSortOrder,
 				selection.showNoteProperties,
@@ -415,7 +570,24 @@ export class LayoutSession {
 				if (this.flight !== selection) {
 					return;
 				}
-				this.scene.applyLayout(layout);
+				this.scene.applyLayout(layout, this.takePathChanges());
+				const panelTarget = this.viewport.panelLayoutTarget;
+				if (
+					panelTarget &&
+					!this.scene.layoutAnchorElements(panelTarget)
+				) {
+					this.viewport.panelLayoutTarget = undefined;
+				}
+				const anchor = this.takeLayoutAnchor(selection);
+				if (
+					(selection.fit && !this.pinFitReady) ||
+					(this.layoutAnchor?.camera &&
+						!this.scene.layoutAnchorElements(
+							this.layoutAnchor.camera.target,
+						))
+				) {
+					this.layoutAnchor = undefined;
+				}
 				if (
 					this.creationHighlight &&
 					!this.scene.getSelectionBounds(
@@ -428,8 +600,25 @@ export class LayoutSession {
 				this.controls.setEmpty(
 					layout.folders.length === 0 && layout.notes.length === 0,
 				);
-				this.viewport.layoutApplied(selection.fit && !this.pinFitReady);
-				this.viewport.revealActiveFocus();
+				const fitGraph = selection.fit && !this.pinFitReady;
+				const anchored =
+					!fitGraph &&
+					!this.pinFitReady &&
+					!this.pendingCreation &&
+					anchor?.cameraRevision === this.cameraRevision &&
+					this.applyLayoutAnchor(anchor);
+				if (!anchored) {
+					this.viewport.resize(fitGraph);
+					if (
+						(selection.cameraRevision === this.cameraRevision &&
+							(!anchor ||
+								anchor.cameraRevision ===
+									this.cameraRevision)) ||
+						fitGraph
+					) {
+						this.viewport.revealActiveFocus();
+					}
+				}
 				this.setStatus("ready");
 			})
 			.catch((error: unknown) => {
@@ -437,10 +626,7 @@ export class LayoutSession {
 					if (this.previewActive && !this.pinFitReady) {
 						this.queuedFit ||= selection.fit;
 					}
-					this.viewport.layoutFailed(
-						selection.collapsedFolders,
-						selection.grid,
-					);
+					this.takeLayoutAnchor(selection);
 					this.setStatus("failed");
 				}
 			})
@@ -457,8 +643,8 @@ export class LayoutSession {
 		this.scene.svg.setAttribute("aria-busy", String(status === "busy"));
 		this.controls.setStatus(this.scene.layout, status, this.grid);
 		if (status !== "busy" && this.pinFitReady) {
-			this.cancelPendingPinFit();
-			this.viewport.fitSelection();
+			this.queuedPinFit = false;
+			this.fitPinnedSelection();
 		}
 		this.flushCreationFit();
 	}
@@ -467,10 +653,12 @@ export class LayoutSession {
 		this.disposed = true;
 		this.clearQueuedPreview();
 		this.cancelPendingCameraFit();
+		this.layoutAnchor = undefined;
 		this.clearCreationHighlight();
 		this.flight = undefined;
 		this.snapshot = undefined;
 		this.workerSnapshot = undefined;
+		this.pathChanges.length = 0;
 		this.applied = undefined;
 		this.client.dispose();
 	}

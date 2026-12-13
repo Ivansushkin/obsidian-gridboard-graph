@@ -123,6 +123,49 @@ export async function runControls({ check, checkGraph }) {
 		{ setSplitOnOpen: (value) => saveSplitOnOpen(value) },
 	);
 
+	await check(
+		"graph toolbar shortcuts remain discoverable when the language changes",
+		() => {
+			const container = document.createElement("div");
+			container.style.cssText = "width:240px;height:220px";
+			document.body.append(container);
+			let translate = getTranslator("ru", "ru");
+			const graph = new GraphRenderer(
+				container,
+				{ open() {} },
+				(...args) => translate(...args),
+			);
+			try {
+				container.querySelector(".gg-settings-toggle").click();
+				const panel = container.querySelector(".gg-settings-panel");
+				assert(
+					!panel.querySelector("kbd"),
+					"the shortcut reference should be exclusive to Obsidian settings",
+				);
+				const fit = container.querySelector(
+					'[aria-label="Вписать граф в окно"]',
+				);
+				fit.focus();
+				translate = getTranslator("en", "en");
+				graph.localize();
+				assert(
+					document.activeElement === fit &&
+						fit.getAttribute("aria-label") ===
+							"Fit graph to window",
+					"localizing the toolbar replaced its focused fit button",
+				);
+				assert(
+					fit.title === "Fit graph to window (Shift+1 / 0)" &&
+						fit.getAttribute("aria-keyshortcuts") === "Shift+1 0",
+					"localization did not disclose the fit button's shortcuts",
+				);
+			} finally {
+				graph.dispose();
+				container.remove();
+			}
+		},
+	);
+
 	await checkGraph(
 		"file sort menu follows folder density and reorders cards without moving the camera",
 		async ({ host, graph }) => {
@@ -135,6 +178,7 @@ export async function runControls({ check, checkGraph }) {
 			const menu = host.querySelector(".gg-file-sort-menu");
 			const search = host.querySelector('input[type="search"]');
 			const stage = host.querySelector(".gg-stage");
+			const canvas = host.querySelector(".gg-canvas");
 			const card = host.querySelector('[data-note="A/item 2.png"]');
 			const readOrder = () =>
 				[...host.querySelectorAll("[data-note]")]
@@ -228,11 +272,11 @@ export async function runControls({ check, checkGraph }) {
 			});
 			const nameSorted = graph.setData(changedDate(40));
 			assert(
-				host.querySelector(".gg-canvas").getAttribute("aria-busy") !==
-					"true",
+				canvas.getAttribute("aria-busy") !== "true",
 				"date-only update recalculated a name-sorted layout",
 			);
 			await nameSorted;
+			canvas.focus({ preventScroll: true });
 			menuButton.click();
 			assert(
 				items[1].getAttribute("aria-checked") === "true",
@@ -292,6 +336,7 @@ export async function runControls({ check, checkGraph }) {
 				document.activeElement === link,
 				"extension sorting lost card focus",
 			);
+			canvas.focus({ preventScroll: true });
 			menuButton.click();
 			assert(
 				document.activeElement === extensionAsc &&

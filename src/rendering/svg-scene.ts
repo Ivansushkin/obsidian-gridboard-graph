@@ -7,7 +7,13 @@ import {
 } from "../layout";
 import type { Point, Size } from "../camera";
 import { isVerticalGridLink, routeLink } from "../edges";
-import { isGridCard, type CardMode } from "../layout/model";
+import {
+	isGridCard,
+	remapGraphTarget,
+	type CardMode,
+	type GraphEntityTarget,
+	type GraphPathChange,
+} from "../layout/model";
 import { DEFAULT_SEARCH_SCOPE, type SearchScope } from "../settings/model";
 import { getFileType } from "../file-types";
 import type { GraphDom } from "./dom";
@@ -52,7 +58,9 @@ interface FolderView {
 	searchText: string[];
 }
 
-export type GraphEntityTarget = { kind: "file" | "folder"; path: string };
+export type LayoutAnchorTarget = GraphEntityTarget & {
+	control?: "grid" | "density";
+};
 export type GraphMenuTarget = GraphEntityTarget | { kind: "root" };
 
 export type GraphContextMenuAction = (
@@ -531,6 +539,27 @@ export class GraphScene {
 		return entity && this.svg.contains(entity) ? entity : null;
 	}
 
+	/** Resolve the current visual bounds and, for local folder actions, the initiating control. */
+	layoutAnchorElements(
+		target: LayoutAnchorTarget,
+	): { bounds: Element; anchor: Element } | undefined {
+		if (target.kind === "file") {
+			const card = this.nodes.get(target.path)?.frame;
+			return card && { bounds: card, anchor: card };
+		}
+		const folder = this.folders.get(target.path);
+		if (!folder) {
+			return;
+		}
+		const anchor =
+			target.control === "grid"
+				? folder.gridToggle
+				: target.control === "density"
+					? folder.button
+					: folder.headerBox;
+		return anchor && { bounds: folder.headerBox, anchor };
+	}
+
 	/** Reveal the pin for the exact folder under the pointer or owning the card. */
 	private updateFolderHover(target: EventTarget | null): void {
 		if (this.hoverHold) {
@@ -551,7 +580,10 @@ export class GraphScene {
 	}
 
 	/** Patch existing SVG elements, capturing focus when the asynchronous scene is applied. */
-	applyLayout(layout: GridLayout): void {
+	applyLayout(
+		layout: GridLayout,
+		pathChanges: readonly GraphPathChange[] = [],
+	): void {
 		this.finishSearchFades();
 		const activeElement = this.dom.root.ownerDocument.activeElement;
 		this.layout = layout;
@@ -559,10 +591,17 @@ export class GraphScene {
 		this.incidentEdges.clear();
 		this.neighbors.clear();
 		const byId = new Map(this.layout.notes.map((note) => [note.id, note]));
-		const hadPins = this.hasPins;
+		const pinCount = this.pins.size + this.folderPins.size;
 		const hadFolderPins =
 			this.folderPins.size > 0 ||
 			this.creationHighlight?.kind === "folder";
+		const pinsChanged =
+			pathChanges.length > 0 &&
+			this.remapPins(pathChanges, (target) =>
+				target.kind === "folder"
+					? layout.folders.some(({ id }) => id === target.path)
+					: byId.has(target.path),
+			);
 		for (const [id, view] of this.nodes) {
 			if (!byId.has(id)) {
 				if (view.properties) {
@@ -575,7 +614,7 @@ export class GraphScene {
 		}
 
 		this.renderFolders();
-		if (hadFolderPins) {
+		if (hadFolderPins || this.folderPins.size > 0) {
 			this.updateFolderPinHighlights();
 		}
 		const linkKeys = new Set(
@@ -657,8 +696,8 @@ export class GraphScene {
 			this.updateSearch();
 		}
 		this.updateActive(true);
-		if (hadPins && !this.hasPins) {
-			this.actions.pinsChanged(false);
+		if (pinsChanged || pinCount !== this.pins.size + this.folderPins.size) {
+			this.actions.pinsChanged(this.hasPins);
 		}
 		this.fitNotePropertyTags();
 	}
@@ -702,6 +741,75 @@ export class GraphScene {
 
 	private get hasPins(): boolean {
 		return this.pins.size > 0 || this.folderPins.size > 0;
+	}
+
+	/** Capture the explicit pins addressed by a successful selection fit. */
+	getPinnedTargets(): GraphEntityTarget[] {
+		return [
+			...Array.from(this.pins, (path) => ({
+				kind: "file" as const,
+				path,
+			})),
+			...Array.from(this.folderPins, (path) => ({
+				kind: "folder" as const,
+				path,
+			})),
+		];
+	}
+
+	isPinned(target: GraphEntityTarget): boolean {
+		return (target.kind === "folder" ? this.folderPins : this.pins).has(
+			target.path,
+		);
+	}
+
+	/** Update explicit pins and visible controls when Obsidian moves or removes a path. */
+	applyPinPathChanges(changes: readonly GraphPathChange[]): void {
+		if (
+			changes.length &&
+			this.remapPins(changes, (target) =>
+				(target.kind === "folder" ? this.folders : this.nodes).has(
+					target.path,
+				),
+			)
+		) {
+			this.updateFolderPinHighlights();
+			this.updateActive(true);
+			this.actions.pinsChanged(this.hasPins);
+		}
+	}
+
+	private remapPins(
+		changes: readonly GraphPathChange[],
+		exists: (target: GraphEntityTarget) => boolean,
+	): boolean {
+		const previous = this.getPinnedTargets();
+		const next = previous.map((target) => {
+			const moved = remapGraphTarget(target, changes);
+			return moved && exists(moved) ? moved : undefined;
+		});
+		if (previous.every((target, index) => target === next[index])) {
+			return false;
+		}
+		this.pins.clear();
+		this.folderPins.clear();
+		for (const target of next) {
+			if (target) {
+				(target.kind === "folder" ? this.folderPins : this.pins).add(
+					target.path,
+				);
+			}
+		}
+		for (const target of [...previous, ...this.getPinnedTargets()]) {
+			const view = (
+				target.kind === "folder" ? this.folders : this.nodes
+			).get(target.path);
+			if (view) {
+				view.pin.checked = this.isPinned(target);
+				view.element.classList.toggle("is-pinned", view.pin.checked);
+			}
+		}
+		return true;
 	}
 
 	/** Clear explicit pins while keeping search and transient highlighting. */
@@ -1602,6 +1710,10 @@ export class GraphScene {
 		const pin = this.dom.html("input", className, target);
 		pin.type = "checkbox";
 		pin.tabIndex = -1;
+		if ((kind === "folder" ? this.folderPins : this.pins).has(id)) {
+			pin.checked = true;
+			parent.classList.add("is-pinned");
+		}
 		this.labelContextShortcut(pin);
 		this.labelPin(pin, id, this.pinLabels[kind]);
 		const icon = this.dom.strokeIcon(2, { class: `${className}-icon` });
@@ -2002,13 +2114,17 @@ export class GraphScene {
 			}
 		}
 	}
-	/** Bound explicit pins or a single creation using the same corner-control padding. */
+	/** Include the requested item and any included pins with the same corner-control padding. */
 	getSelectionBounds(
 		target?: GraphEntityTarget,
+		includePins = target === undefined,
 	): (Point & Size & { includesFolder: boolean }) | undefined {
-		if (!target && !this.hasPins) {
+		if (!target && (!includePins || !this.hasPins)) {
 			return undefined;
 		}
+		const noteTarget = target?.kind === "file" ? target.path : undefined;
+		const folderTarget =
+			target?.kind === "folder" ? target.path : undefined;
 		let left = Infinity;
 		let top = Infinity;
 		let right = -Infinity;
@@ -2028,9 +2144,8 @@ export class GraphScene {
 		};
 		for (const note of this.layout.notes) {
 			if (
-				target
-					? target.kind === "file" && target.path === note.id
-					: this.pins.has(note.id)
+				note.id === noteTarget ||
+				(includePins && this.pins.has(note.id))
 			) {
 				include(
 					note.x,
@@ -2043,9 +2158,8 @@ export class GraphScene {
 		}
 		for (const folder of this.layout.folders) {
 			if (
-				target
-					? target.kind === "folder" && target.path === folder.id
-					: this.folderPins.has(folder.id)
+				folder.id === folderTarget ||
+				(includePins && this.folderPins.has(folder.id))
 			) {
 				include(folder.x, folder.y, folder.width, folder.height);
 				includesFolder = true;

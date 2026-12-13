@@ -1,6 +1,51 @@
 import { GraphRenderer } from "../../src/renderer.ts";
 import { getTranslator } from "../../src/i18n.ts";
-import { assert, note, pressKey, settle } from "./fixture.mjs";
+import { normalizeGraphData } from "../../src/layout/model.ts";
+import { assert, note, pressKey, settle, withGraph } from "./fixture.mjs";
+
+const repackingFolders = ["A/history", "B", "C", "D"];
+const repackingScene = {
+	folders: repackingFolders,
+	notes: repackingFolders.flatMap((folder, index) =>
+		Array.from({ length: [8, 4, 10, 6][index] }, (_, i) =>
+			note(`${folder}/${i}.md`),
+		),
+	),
+	links: [],
+};
+
+const displaySettingsScene = {
+	folders: ["A"],
+	notes: [
+		note("A/0.png"),
+		{ ...note("A/1.md"), hasNoteProperties: true },
+		note("A/2.md"),
+	],
+	links: [],
+};
+const displaySwitches = [
+	".gg-image-previews-toggle",
+	".gg-note-properties-toggle",
+];
+
+function center(element) {
+	const box = element.getBoundingClientRect();
+	return { x: box.left + box.width / 2, y: box.top + box.height / 2 };
+}
+
+function samePosition(a, b) {
+	return Math.abs(a.x - b.x) < 0.6 && Math.abs(a.y - b.y) < 0.6;
+}
+
+function expectPinRefit(host, previous, message) {
+	const stage = host.querySelector(".gg-stage");
+	const automatic = stage.getAttribute("transform");
+	host.querySelector(".gg-fit-pins").click();
+	assert(
+		automatic !== previous && stage.getAttribute("transform") === automatic,
+		message,
+	);
+}
 
 export async function runViewport({ check, checkGraph }) {
 	await checkGraph(
@@ -429,6 +474,331 @@ export async function runViewport({ check, checkGraph }) {
 	);
 
 	await checkGraph(
+		"layout actions on a fitted folder and its descendants reuse Fit pins",
+		async ({ host }) => {
+			const folder = host.querySelector('[data-folder="A"]');
+			const child = host.querySelector('[data-folder="A/history"]');
+			const pin = folder.querySelector(".gg-folder-pin");
+			const toggle = child.querySelector(".gg-folder-grid-toggle");
+			const density = child.querySelector(".gg-folder-toggle");
+			const stage = host.querySelector(".gg-stage");
+			const transform = () => stage.getAttribute("transform");
+			pin.click();
+			const originalScale = stage.getScreenCTM().a;
+			toggle.click();
+			await settle(host);
+			assert(
+				stage.getScreenCTM().a === originalScale,
+				"a pin without Fit pins changed the zoom",
+			);
+			host.querySelector(".gg-fit-pins").click();
+			for (const control of [toggle, density]) {
+				const previous = transform();
+				control.click();
+				await settle(host);
+				expectPinRefit(
+					host,
+					previous,
+					"a descendant action did not refit the pinned parent",
+				);
+			}
+			const fitted = transform();
+			toggle.click();
+			pressKey(host.querySelector(".gg-canvas"), "ArrowRight");
+			const manual = transform();
+			await settle(host);
+			assert(
+				manual !== fitted && transform() === manual,
+				"a late fit overrode manual panning",
+			);
+			const manualScale = stage.getScreenCTM().a;
+			density.click();
+			await settle(host);
+			assert(
+				stage.getScreenCTM().a === manualScale,
+				"manual panning did not end repeat fitting",
+			);
+		},
+		repackingScene,
+	);
+
+	await checkGraph(
+		"creating inside a fitted folder refits the pins instead of zooming into the new file",
+		async ({ host, graph }) => {
+			host.querySelector('[data-folder="A"] .gg-folder-pin').click();
+			host.querySelector(".gg-fit-pins").click();
+			const stage = host.querySelector(".gg-stage");
+			const previous = stage.getAttribute("transform");
+			const target = { kind: "file", path: "A/history/new.md" };
+			const reveal = graph.captureCreationReveal(undefined, {
+				kind: "folder",
+				path: "A/history",
+			});
+			const layout = graph.setData({
+				...repackingScene,
+				notes: [...repackingScene.notes, note(target.path)],
+			});
+			reveal(target);
+			await layout;
+			expectPinRefit(
+				host,
+				previous,
+				"the camera fitted only the new note",
+			);
+			assert(
+				host
+					.querySelector('[data-note="A/history/new.md"]')
+					.classList.contains("is-active"),
+				"creation lost its temporary highlight",
+			);
+		},
+		repackingScene,
+	);
+
+	await checkGraph(
+		"duplicating a fitted folder reveals the sibling copy without pinning it",
+		async ({ host, graph }) => {
+			const pin = host.querySelector('[data-folder="A"] .gg-folder-pin');
+			pin.click();
+			host.querySelector(".gg-fit-pins").click();
+			const reveal = graph.captureCreationReveal(undefined, {
+				kind: "folder",
+				path: "A",
+			});
+			const layout = graph.setData({
+				folders: ["A", "A 1"],
+				notes: [note("A/a.md"), note("A 1/a.md")],
+				links: [],
+			});
+			reveal({ kind: "folder", path: "A 1" });
+			await layout;
+			const viewport = host
+				.querySelector(".gg-canvas")
+				.getBoundingClientRect();
+			for (const path of ["A", "A 1"]) {
+				const frame = host
+					.querySelector(`[data-folder-frame="${path}"]`)
+					.getBoundingClientRect();
+				assert(
+					frame.left >= viewport.left &&
+						frame.right <= viewport.right &&
+						frame.top >= viewport.top &&
+						frame.bottom <= viewport.bottom,
+					`${path} was outside the viewport after duplication`,
+				);
+			}
+			const copy = host.querySelector('[data-folder="A 1"]');
+			assert(
+				copy.classList.contains("is-pin-highlighted") &&
+					!copy.querySelector(".gg-folder-pin").checked &&
+					pin.checked,
+				"revealing the copy lost its highlight or changed explicit pins",
+			);
+		},
+		{ folders: ["A"], notes: [note("A/a.md")], links: [] },
+	);
+
+	await checkGraph(
+		"vault moves keep folder and file pins and deletion refits the remaining pins",
+		async ({ host, graph }) => {
+			const pinFolder = (path) =>
+				host.querySelector(`[data-folder="${path}"] .gg-folder-pin`);
+			const pinFile = (path) =>
+				host.querySelector(`[data-note="${path}"] .gg-note-pin`);
+			const stage = host.querySelector(".gg-stage");
+			pinFolder("A").click();
+			pinFile("A/history/0.md").click();
+			pinFolder("B").click();
+			host.querySelector(".gg-fit-pins").click();
+			const previous = stage.getAttribute("transform");
+			const movedPath = "D/Moved";
+			const move = (path) =>
+				path.startsWith("A/") ? movedPath + path.slice(1) : path;
+			const moved = {
+				folders: repackingScene.folders.map(move),
+				notes: repackingScene.notes.map(({ id }) => note(move(id))),
+				links: [],
+			};
+			await graph.setSnapshot(normalizeGraphData(moved), new Map(), [
+				{ target: { kind: "folder", path: "A" }, newPath: movedPath },
+			]);
+			assert(
+				!pinFolder("A") &&
+					pinFolder(movedPath).checked &&
+					pinFile(`${movedPath}/history/0.md`).checked &&
+					pinFolder("B").checked,
+				"moving a pinned folder lost its pin or a pinned descendant",
+			);
+			expectPinRefit(
+				host,
+				previous,
+				"the vault move did not refit the pins",
+			);
+			const beforeDeletion = stage.getAttribute("transform");
+			const remaining = {
+				...moved,
+				folders: moved.folders.filter(
+					(path) => !path.startsWith(`${movedPath}/`),
+				),
+				notes: moved.notes.filter(
+					({ id }) => !id.startsWith(`${movedPath}/`),
+				),
+			};
+			await graph.setSnapshot(normalizeGraphData(remaining), new Map(), [
+				{ target: { kind: "folder", path: movedPath } },
+			]);
+			assert(
+				!pinFolder(movedPath) && pinFolder("B").checked,
+				"deleting a folder lost another pin",
+			);
+			expectPinRefit(
+				host,
+				beforeDeletion,
+				"deleting a fitted branch did not refit remaining pins",
+			);
+			const rename = (path) => path.replace(/^B(?=\/|$)/u, "Renamed");
+			const saving = graph.setSnapshot(
+				normalizeGraphData({
+					...remaining,
+					folders: remaining.folders.map(rename),
+					notes: remaining.notes.map(({ id }) => note(rename(id))),
+				}),
+				new Map(),
+				[{ target: { kind: "folder", path: "B" }, newPath: "Renamed" }],
+			);
+			host.querySelector(".gg-clear-pins").click();
+			await saving;
+			assert(
+				!pinFolder("Renamed").checked &&
+					host.querySelector(".gg-fit-pins").hidden,
+				"a rename restored pins that were cleared while layout was running",
+			);
+		},
+		repackingScene,
+	);
+
+	await checkGraph(
+		"camera and pin shortcuts follow the buttons and wait for pending layout",
+		async ({ host, graph }) => {
+			const canvas = host.querySelector(".gg-canvas");
+			const stage = host.querySelector(".gg-stage");
+			const fit = host.querySelector(
+				'[aria-label="Вписать граф в окно"]',
+			);
+			const fitPins = host.querySelector(".gg-fit-pins");
+			const transform = () => stage.getAttribute("transform");
+			const fitAll = { shiftKey: true, code: "Digit1" };
+			const fitSelection = { shiftKey: true, code: "Digit2" };
+			const clear = { shiftKey: true };
+			canvas.focus();
+			const whole = transform();
+			for (const [key, modifiers] of [
+				["!", fitAll],
+				["0", { code: "Digit0" }],
+			]) {
+				pressKey(canvas, "+");
+				assert(
+					transform() !== whole,
+					"the fixture needs a changed zoom",
+				);
+				assert(
+					pressKey(canvas, key, modifiers) && transform() === whole,
+					"the fit shortcut did not restore the full view",
+				);
+			}
+			assert(
+				!pressKey(canvas, "@", fitSelection) &&
+					!pressKey(canvas, "Backspace", clear),
+				"pin shortcuts consumed keys without available pins",
+			);
+
+			host.querySelector('[data-folder="A"] .gg-folder-pin').click();
+			fit.focus();
+			const pending = graph.setLayoutBalance(-100);
+			assert(
+				canvas.getAttribute("aria-busy") === "true",
+				"the fixture needs a pending layout",
+			);
+			// A shifted Digit2 can produce a different character on another layout.
+			assert(
+				pressKey(fit, '"', fitSelection),
+				"the focused toolbar did not accept Fit pins",
+			);
+			await pending;
+			const fitted = transform();
+			fitPins.click();
+			assert(
+				fitted !== whole && transform() === fitted,
+				"the shortcut fitted an obsolete layout",
+			);
+
+			const note = host.querySelector(
+				'[data-note="A/history/0.md"] .gg-note-link',
+			);
+			note.focus();
+			assert(
+				pressKey(note, "Backspace", clear) && fitPins.hidden,
+				"the clear shortcut did not remove the pins from a focused card",
+			);
+			host.querySelector('[data-folder="A"] .gg-folder-pin').click();
+			fitPins.focus();
+			const beforeClear = transform();
+			assert(
+				pressKey(fitPins, "Backspace", clear) &&
+					fitPins.hidden &&
+					document.activeElement === fit &&
+					transform() === beforeClear,
+				"clearing pins moved the camera or lost focus when Fit pins disappeared",
+			);
+		},
+		repackingScene,
+	);
+
+	await checkGraph(
+		"graph shortcuts leave search, sliders and popover menus in control",
+		async ({ host }) => {
+			const search = host.querySelector(".gg-search");
+			const stage = host.querySelector(".gg-stage");
+			host.querySelector(".gg-folder-pin").click();
+			const before = stage.getAttribute("transform");
+			const fitAll = { shiftKey: true, code: "Digit1" };
+			const fitSelection = { shiftKey: true, code: "Digit2" };
+			const clear = { shiftKey: true };
+			search.focus();
+			search.value = "draft";
+			assert(
+				!pressKey(search, "!", fitAll) &&
+					!pressKey(search, "Backspace", clear),
+				"a graph shortcut intercepted the search field",
+			);
+			host.querySelector(".gg-settings-toggle").click();
+			const slider = host.querySelector(".gg-layout-balance");
+			slider.focus();
+			assert(
+				!pressKey(slider, "@", fitSelection) &&
+					!pressKey(slider, "Backspace", clear),
+				"a graph shortcut intercepted a settings slider",
+			);
+			const sort = host.querySelector(".gg-file-sort-toggle");
+			sort.click();
+			assert(
+				host
+					.querySelector(".gg-file-sort-menu")
+					.matches(":popover-open") &&
+					!pressKey(document.activeElement, "Backspace", clear) &&
+					!pressKey(sort, "@", fitSelection),
+				"a graph shortcut intercepted the open sort menu",
+			);
+			assert(
+				search.value === "draft" &&
+					!host.querySelector(".gg-fit-pins").hidden &&
+					stage.getAttribute("transform") === before,
+				"ignored shortcuts changed the query, pins or camera",
+			);
+		},
+	);
+
+	await checkGraph(
 		"Fit pins dismisses settings and uses the canvas in a narrow tall pane",
 		({ host }) => {
 			host.style.cssText = "width:300px;height:1400px";
@@ -450,6 +820,367 @@ export async function runViewport({ check, checkGraph }) {
 			);
 		},
 		{ folders: [], notes: [note("A.md")], links: [] },
+	);
+
+	await checkGraph(
+		"folder grid and list keep the same button under the pointer across repacking",
+		async ({ host }) => {
+			const folder = host.querySelector('[data-folder="A/history"]');
+			const button = folder.querySelector(".gg-folder-grid-toggle");
+			const stage = host.querySelector(".gg-stage");
+			const world = folder.getAttribute("transform");
+			const zoom = stage.getScreenCTM().a;
+			const original = center(button);
+			for (const grid of [true, false]) {
+				button.click();
+				await settle(host);
+				assert(
+					button.getAttribute("aria-pressed") === String(grid) &&
+						(folder.getAttribute("transform") !== world) === grid,
+					"the fixture must repack when switching to and from grid",
+				);
+				assert(
+					samePosition(center(button), original) &&
+						stage.getScreenCTM().a === zoom,
+					"switching views moved the initiating control",
+				);
+			}
+		},
+		repackingScene,
+	);
+
+	await checkGraph(
+		"a keyboard-activated folder button remains visible when its header outgrows the pane",
+		async ({ host }) => {
+			host.style.cssText = "width:300px;height:340px";
+			const folder = host.querySelector('[data-folder="A/history"]');
+			const button = folder.querySelector(".gg-folder-grid-toggle");
+			const heading = button.closest(".gg-folder-header");
+			const stage = host.querySelector(".gg-stage");
+			const canvas = host.querySelector(".gg-canvas");
+			canvas.dispatchEvent(
+				new WheelEvent("wheel", { deltaY: -2000, cancelable: true }),
+			);
+			button.focus();
+			assert(
+				button.matches(":focus-visible"),
+				"the fixture needs visible keyboard focus",
+			);
+			const zoom = stage.getScreenCTM().a;
+			button.click();
+			await settle(host);
+			const view = canvas.getBoundingClientRect();
+			const box = button.getBoundingClientRect();
+			const point = center(button);
+			assert(
+				heading.getBoundingClientRect().width > view.width &&
+					button.getAttribute("aria-pressed") === "true",
+				"the grid heading must span more than the viewport",
+			);
+			assert(
+				box.left >= view.left &&
+					box.right <= view.right &&
+					box.top >= view.top &&
+					box.bottom <= view.bottom &&
+					button.contains(
+						document.elementFromPoint(point.x, point.y),
+					),
+				"the initiating button was clipped or covered",
+			);
+			assert(
+				document.activeElement === button &&
+					stage.getScreenCTM().a === zoom,
+				"switching views changed keyboard focus or scale",
+			);
+		},
+		repackingScene,
+	);
+
+	await checkGraph(
+		"global layout controls follow the card that had keyboard focus",
+		async ({ host }) => {
+			const target = host.querySelector('[data-note="A/history/3.md"]');
+			const link = target.querySelector(".gg-note-link");
+			const card = target.querySelector(".gg-note-card");
+			const grid = host.querySelector(".gg-grid-toggle");
+			const density = host.querySelector(".gg-density-toggle");
+			const sort = host.querySelector(".gg-file-sort-toggle");
+			const stage = host.querySelector(".gg-stage");
+			link.focus();
+			assert(
+				link.matches(":focus-visible"),
+				"the fixture needs visible keyboard focus",
+			);
+			const original = center(card);
+			const zoom = stage.getScreenCTM().a;
+			for (const control of [grid, density, sort]) {
+				const world = target.getAttribute("transform");
+				control.focus();
+				control.click();
+				if (control === sort) {
+					host.querySelectorAll(".gg-file-sort-item")[1].click();
+				}
+				await settle(host);
+				assert(
+					target.getAttribute("transform") !== world,
+					"the command must move the card in graph coordinates",
+				);
+				assert(
+					samePosition(center(card), original),
+					"the panel lost the card",
+				);
+				assert(
+					stage.getScreenCTM().a === zoom &&
+						document.activeElement === control,
+					"anchoring the card changed zoom or moved focus away from the toolbar",
+				);
+			}
+			host.querySelector(".gg-settings-toggle").click();
+			const slider = host.querySelector(".gg-layout-balance");
+			slider.value = "-100";
+			slider.dispatchEvent(new Event("input"));
+			slider.dispatchEvent(new Event("change"));
+			await settle(host);
+			const fitted = stage.getAttribute("transform");
+			host.querySelector('[aria-label="Вписать граф в окно"]').click();
+			assert(
+				stage.getAttribute("transform") === fitted &&
+					!samePosition(center(card), original),
+				"the slider must fit the whole graph after a keyboard handoff",
+			);
+		},
+		repackingScene,
+	);
+
+	await checkGraph(
+		"display changes keep the focused card visible beside the open settings panel",
+		async ({ host }) => {
+			const note = host.querySelector('[data-note="A/2.md"]');
+			const card = note.querySelector(".gg-note-card");
+			note.querySelector(".gg-note-link").focus();
+			const original = center(card);
+			host.querySelector(".gg-settings-toggle").click();
+			const panel = host.querySelector(".gg-settings-panel");
+			for (const selector of displaySwitches) {
+				const toggle = panel.querySelector(selector);
+				toggle.focus();
+				for (const enabled of [false, true]) {
+					const world = note.getAttribute("transform");
+					toggle.click();
+					await settle(host);
+					assert(
+						toggle.getAttribute("aria-checked") ===
+							String(enabled) &&
+							note.getAttribute("transform") !== world,
+						"a display switch must move the card in graph coordinates",
+					);
+					const point = center(card);
+					assert(
+						samePosition(point, original) &&
+							note.contains(
+								document.elementFromPoint(point.x, point.y),
+							) &&
+							!panel.hidden &&
+							document.activeElement === toggle,
+						"the display change moved or covered the card, or dismissed the settings panel",
+					);
+				}
+			}
+		},
+		displaySettingsScene,
+	);
+
+	await checkGraph(
+		"display switches refit pins without requiring keyboard focus on a graph entity",
+		async ({ host }) => {
+			const stage = host.querySelector(".gg-stage");
+			const canvas = host.querySelector(".gg-canvas");
+			const folder = host.querySelector('[data-folder="A"]');
+			const pin = folder.querySelector(".gg-folder-pin");
+			const pinBox = pin.closest("foreignObject");
+			const frame = host.querySelector('[data-folder-frame="A"]');
+			const fit = host.querySelector(".gg-fit-pins");
+			pin.click();
+			fit.focus();
+			fit.click();
+			host.querySelector(".gg-settings-toggle").click();
+			const panel = host.querySelector(".gg-settings-panel");
+			for (const selector of displaySwitches) {
+				const toggle = panel.querySelector(selector);
+				toggle.focus();
+				for (const enabled of [false, true]) {
+					const previous = stage.getAttribute("transform");
+					toggle.click();
+					await settle(host);
+					const box = frame.getBoundingClientRect();
+					const pinBounds = pinBox.getBoundingClientRect();
+					const view = canvas.getBoundingClientRect();
+					const left = Math.min(box.left, pinBounds.left);
+					const top = Math.min(box.top, pinBounds.top);
+					const safeTop = host
+						.querySelector(".gg-search-panel")
+						.getBoundingClientRect().bottom;
+					const right = panel.getBoundingClientRect().left;
+					assert(
+						toggle.getAttribute("aria-checked") ===
+							String(enabled) &&
+							stage.getAttribute("transform") !== previous &&
+							Math.abs(left + box.right - view.left - right) <
+								1 &&
+							Math.abs(top + box.bottom - safeTop - view.bottom) <
+								1,
+						"the display switch did not refit the pinned folder beside the panel",
+					);
+					assert(
+						!panel.hidden && document.activeElement === toggle,
+						"refitting pins moved focus or closed the settings panel",
+					);
+				}
+			}
+			panel.querySelector(displaySwitches[0]).click();
+			pressKey(canvas, "ArrowRight");
+			const manual = stage.getAttribute("transform");
+			await settle(host);
+			assert(
+				stage.getAttribute("transform") === manual,
+				"a late display change overrode manual panning",
+			);
+		},
+		displaySettingsScene,
+	);
+
+	await checkGraph(
+		"display changes keep pin fitting active after a keyboard handoff from an unpinned card",
+		async ({ host }) => {
+			const stage = host.querySelector(".gg-stage");
+			const transform = () => stage.getAttribute("transform");
+			host.querySelector('[data-folder="A"] .gg-folder-pin').click();
+			host.querySelector('[data-note="Z.md"] .gg-note-pin').click();
+			const fit = host.querySelector(".gg-fit-pins");
+			fit.focus();
+			fit.click();
+			const previous = transform();
+			const link = host.querySelector(
+				'[data-note="Root.md"] .gg-note-link',
+			);
+			link.focus();
+			assert(
+				link.matches(":focus-visible") && transform() === previous,
+				"the unpinned card needs keyboard focus without moving the fitted camera",
+			);
+			const settings = host.querySelector(".gg-settings-toggle");
+			settings.focus();
+			settings.click();
+			const toggle = host.querySelector(displaySwitches[0]);
+			toggle.focus();
+			toggle.click();
+			await settle(host);
+			const automatic = transform();
+			assert(
+				automatic !== previous &&
+					pressKey(toggle, "@", { shiftKey: true, code: "Digit2" }) &&
+					transform() === automatic,
+				"the focused card overrode the pin fit",
+			);
+			assert(
+				document.activeElement === toggle &&
+					!host.querySelector(".gg-settings-panel").hidden,
+				"refitting pins moved focus or closed the settings panel",
+			);
+		},
+		{
+			...displaySettingsScene,
+			notes: [
+				...displaySettingsScene.notes,
+				note("Root.md"),
+				note("Z.md"),
+			],
+		},
+	);
+
+	let persistGrid;
+	let pendingSave;
+	await checkGraph(
+		"a saved global change anchors only the graph that requested it",
+		async ({ host, graph }) => {
+			await withGraph(async ({ host: peer, graph: otherGraph }) => {
+				const settings = { layoutBalance: 0, blockSpacing: 112 };
+				const stage = peer.querySelector(".gg-stage");
+				const peerCamera = stage.getAttribute("transform");
+				const card = host.querySelector('[data-note="A/history/3.md"]');
+				const frame = card.querySelector(".gg-note-card");
+				card.querySelector(".gg-note-link").focus();
+				const original = center(frame);
+				const grid = host.querySelector(".gg-grid-toggle");
+				grid.focus();
+				const save = Promise.withResolvers();
+				persistGrid = async (enabled) => {
+					await save.promise;
+					const options = {
+						grid: { enabled, rootCollapsed: false, exceptions: [] },
+					};
+					await Promise.all(
+						[graph, otherGraph].map((view) =>
+							view.applyLayoutState(
+								settings,
+								settings,
+								"idle",
+								options,
+							),
+						),
+					);
+				};
+				grid.click();
+				assert(
+					pendingSave &&
+						grid.getAttribute("aria-pressed") === "false",
+					"unsaved grid mode was shown",
+				);
+				save.resolve();
+				await pendingSave;
+				assert(
+					samePosition(center(frame), original) &&
+						peer
+							.querySelector(".gg-grid-toggle")
+							.getAttribute("aria-pressed") === "true" &&
+						stage.getAttribute("transform") === peerCamera,
+					"the saved layout failed to anchor locally or moved the peer camera",
+				);
+			}, repackingScene);
+		},
+		repackingScene,
+		{ setGridMode: (enabled) => (pendingSave = persistGrid(enabled)) },
+	);
+
+	await checkGraph(
+		"a global layout change without a keyboard handoff leaves the camera in place",
+		async ({ host }) => {
+			const folder = host.querySelector('[data-folder="A/history"]');
+			const stage = host.querySelector(".gg-stage");
+			const grid = host.querySelector(".gg-grid-toggle");
+			const camera = stage.getAttribute("transform");
+			const world = folder.getAttribute("transform");
+			const pointer = center(folder.querySelector(".gg-folder-label"));
+			folder.querySelector(".gg-folder-label").dispatchEvent(
+				new PointerEvent("pointerover", {
+					bubbles: true,
+					clientX: pointer.x,
+					clientY: pointer.y,
+				}),
+			);
+			grid.focus();
+			grid.click();
+			await settle(host);
+			assert(
+				folder.getAttribute("transform") !== world,
+				"the global toggle must repack",
+			);
+			assert(
+				stage.getAttribute("transform") === camera,
+				"a hover was used as the camera target",
+			);
+		},
+		repackingScene,
 	);
 
 	await checkGraph(

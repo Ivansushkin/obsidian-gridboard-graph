@@ -1,4 +1,5 @@
 import { normalizeGraphData, type GraphData } from "./layout";
+import type { GraphEntityTarget, GraphPathChange } from "./layout/model";
 import type { FileSortOrder } from "./layout/file-sort";
 import type { Translate } from "./i18n";
 import {
@@ -32,16 +33,18 @@ import type { NoteProperties, NotePropertySummary } from "./note-properties";
 import {
 	GraphScene,
 	type GraphContextMenuAction,
-	type GraphEntityTarget,
+	type LayoutAnchorTarget,
 } from "./rendering/svg-scene";
 import { LayoutSession, samePreferences } from "./rendering/layout-session";
 import { GraphViewport } from "./rendering/viewport";
+import { matchGraphShortcut } from "./rendering/shortcuts";
 import type { LocalizedReleaseNotes } from "./rendering/release-notes";
 
 interface GraphActions {
 	open: (id: string, newLeaf: boolean) => void;
 	hover?: (id: string, event: MouseEvent, target: SVGElement) => void;
 	contextMenu?: GraphContextMenuAction;
+	isContextMenuOpen?: () => boolean;
 	imageResource?: (path: string) => string | undefined;
 	previewLayoutPreferences?: (
 		value: LayoutPreferences,
@@ -152,9 +155,7 @@ export class GraphRenderer {
 				},
 				pinsChanged: (hasPins) => {
 					this.controls.setHasPins(hasPins);
-					if (!hasPins) {
-						this.layout.cancelPendingPinFit();
-					}
+					this.layout.pinsChanged(hasPins);
 				},
 				searchChanged: (matches) =>
 					this.controls.setSearchMatches(matches),
@@ -254,7 +255,6 @@ export class GraphRenderer {
 			this.scene,
 			this.controls,
 			{
-				fitGraph: () => this.layout.fit("graph"),
 				cancelPendingCameraFit: () =>
 					this.layout.cancelPendingCameraFit(),
 			},
@@ -266,6 +266,11 @@ export class GraphRenderer {
 			this.viewport,
 			this.controls,
 		);
+		this.controls.viewport.addEventListener(
+			"keydown",
+			(event) => this.onGraphShortcut(event),
+			{ capture: true, signal: this.abort.signal },
+		);
 		this.controls.setImagePreviews(this.layout.imagePreviews);
 		this.controls.setShowNoteProperties(this.layout.showNoteProperties);
 		this.controls.palette.sync(
@@ -274,6 +279,35 @@ export class GraphRenderer {
 			this.paletteScopeRevision,
 		);
 		this.localize();
+	}
+
+	/** Handle graph shortcuts without taking input from the surrounding workspace or dialogs. */
+	private onGraphShortcut(event: KeyboardEvent): void {
+		const action = matchGraphShortcut(event);
+		const target = event.target as Element | null;
+		if (
+			!action ||
+			!target ||
+			(!this.scene.keyboard.itemAt(target) &&
+				target !== this.scene.svg &&
+				!(
+					this.controls.overlay.contains(target) &&
+					target.closest("button")
+				)) ||
+			this.propertiesDialog.path ||
+			this.actions.isContextMenuOpen?.() ||
+			this.controls.overlay.querySelector(
+				".gg-file-sort-menu:popover-open",
+			) ||
+			!this.controls.runShortcut(action)
+		) {
+			return;
+		}
+		event.preventDefault();
+		event.stopPropagation();
+		if (action === "fit") {
+			this.viewport.revealActiveFocus();
+		}
 	}
 
 	private async refreshSettings(): Promise<void> {
@@ -560,15 +594,12 @@ export class GraphRenderer {
 		if (!this.editable || order === this.layout.fileSortOrder) {
 			return;
 		}
-		if (this.actions.setFileSortOrder) {
-			try {
-				await this.actions.setFileSortOrder(order);
-			} catch {
-				// The host reports failures and retains the confirmed order.
-			}
-			return;
-		}
-		await this.applyStandaloneLayout({ fileSortOrder: order });
+		const { setFileSortOrder } = this.actions;
+		await this.changeLayout(
+			{ fileSortOrder: order },
+			setFileSortOrder && (() => setFileSortOrder(order)),
+			(options) => options.fileSortOrder === order,
+		);
 	}
 
 	/** Keep the switch on its confirmed value until the host saves the preference. */
@@ -576,15 +607,12 @@ export class GraphRenderer {
 		if (!this.editable || enabled === this.layout.imagePreviews) {
 			return;
 		}
-		if (this.actions.setImagePreviews) {
-			try {
-				await this.actions.setImagePreviews(enabled);
-			} catch {
-				// The host reports failures and the switch keeps its confirmed value.
-			}
-			return;
-		}
-		await this.applyStandaloneLayout({ imagePreviews: enabled });
+		const { setImagePreviews } = this.actions;
+		await this.changeLayout(
+			{ imagePreviews: enabled },
+			setImagePreviews && (() => setImagePreviews(enabled)),
+			(options) => options.imagePreviews === enabled,
+		);
 	}
 
 	/** Apply the confirmed preference in Obsidian and keep demo changes in memory. */
@@ -592,15 +620,12 @@ export class GraphRenderer {
 		if (!this.editable || enabled === this.layout.showNoteProperties) {
 			return;
 		}
-		if (this.actions.setShowNoteProperties) {
-			try {
-				await this.actions.setShowNoteProperties(enabled);
-			} catch {
-				// The host reports failures and retains the confirmed value.
-			}
-			return;
-		}
-		await this.applyStandaloneLayout({ showNoteProperties: enabled });
+		const { setShowNoteProperties } = this.actions;
+		await this.changeLayout(
+			{ showNoteProperties: enabled },
+			setShowNoteProperties && (() => setShowNoteProperties(enabled)),
+			(options) => options.showNoteProperties === enabled,
+		);
 	}
 
 	/** Synchronize the opening preference without updating the layout session. */
@@ -628,37 +653,35 @@ export class GraphRenderer {
 		if (!this.editable || (!paths.length && rootCollapsed === undefined)) {
 			return;
 		}
-		const cancelAnchor = this.viewport.anchorFolder(anchorPath, collapsed);
-		if (this.actions.setFoldersCollapsed) {
-			try {
-				await this.actions.setFoldersCollapsed(
+		const { setFoldersCollapsed } = this.actions;
+		await this.changeLayout(
+			{
+				collapsedFolders: updateCollapsedFolders(
+					this.layout.collapsedFolders,
 					paths,
 					collapsed,
-					rootCollapsed,
+				),
+				grid:
+					rootCollapsed === undefined
+						? this.layout.grid
+						: { ...this.layout.grid, rootCollapsed },
+			},
+			setFoldersCollapsed &&
+				(() => setFoldersCollapsed(paths, collapsed, rootCollapsed)),
+			({ collapsedFolders, grid }) => {
+				const collapsedPaths = new Set(collapsedFolders);
+				return (
+					(rootCollapsed === undefined ||
+						grid.rootCollapsed === rootCollapsed) &&
+					paths.every(
+						(path) => collapsedPaths.has(path) === collapsed,
+					)
 				);
-			} catch {
-				cancelAnchor();
-			}
-			if (
-				anchorPath &&
-				this.layout.collapsedFolders.includes(anchorPath) !== collapsed
-			) {
-				cancelAnchor();
-			}
-			return;
-		}
-		const next = updateCollapsedFolders(
-			this.layout.collapsedFolders,
-			paths,
-			collapsed,
+			},
+			anchorPath
+				? { kind: "folder", path: anchorPath, control: "density" }
+				: undefined,
 		);
-		await this.applyStandaloneLayout({
-			collapsedFolders: next,
-			grid:
-				rootCollapsed === undefined
-					? this.layout.grid
-					: { ...this.layout.grid, rootCollapsed },
-		});
 	}
 
 	/** Apply a grid preference through the host or the standalone graph. */
@@ -666,22 +689,41 @@ export class GraphRenderer {
 		if (!this.editable) {
 			return;
 		}
-		const cancelAnchor = this.viewport.anchorFolder(path, enabled, "grid");
-		if (this.actions.setGridMode) {
-			try {
-				await this.actions.setGridMode(enabled, path);
-			} catch {
-				cancelAnchor();
-			} finally {
-				if (path && isGridEnabled(this.layout.grid, path) !== enabled) {
-					cancelAnchor();
-				}
-			}
-			return;
+		const { setGridMode } = this.actions;
+		await this.changeLayout(
+			{ grid: updateGridMode(this.layout.grid, enabled, path) },
+			setGridMode && (() => setGridMode(enabled, path)),
+			({ grid }) =>
+				path
+					? isGridEnabled(grid, path) === enabled
+					: grid.enabled === enabled && grid.exceptions.length === 0,
+			path ? { kind: "folder", path, control: "grid" } : undefined,
+		);
+	}
+
+	/** Preserve the initiating view's camera through the host's confirmed layout update. */
+	private async changeLayout(
+		options: Partial<LayoutOptions>,
+		save: (() => Promise<void> | void) | undefined,
+		matches: (options: LayoutOptions) => boolean,
+		target: LayoutAnchorTarget | undefined = this.viewport
+			.panelLayoutTarget,
+	): Promise<void> {
+		const displayChanged =
+			options.imagePreviews !== undefined ||
+			options.showNoteProperties !== undefined;
+		const finish = this.layout.anchorLayout(
+			target,
+			matches,
+			displayChanged,
+		);
+		try {
+			await (save ? save() : this.applyStandaloneLayout(options));
+			finish();
+		} catch {
+			finish(true);
+			// The host reports storage failures and retains the confirmed preference.
 		}
-		await this.applyStandaloneLayout({
-			grid: updateGridMode(this.layout.grid, enabled, path),
-		});
 	}
 
 	private applyStandaloneLayout(
@@ -727,6 +769,7 @@ export class GraphRenderer {
 			string,
 			NotePropertySummary
 		> = emptyPropertySummaries,
+		pathChanges: readonly GraphPathChange[] = [],
 	): Promise<void> {
 		if (this.disposed) {
 			return Promise.resolve();
@@ -736,7 +779,7 @@ export class GraphRenderer {
 		if (path && !summaries.has(path)) {
 			this.propertiesDialog.close();
 		}
-		return this.layout.setSnapshot(snapshot);
+		return this.layout.setSnapshot(snapshot, pathChanges);
 	}
 
 	refreshImagePreview(path: string): void {
@@ -748,8 +791,9 @@ export class GraphRenderer {
 	/** Capture the view's camera at the start of a creation. */
 	captureCreationReveal(
 		refresh?: () => void,
+		origin?: GraphEntityTarget,
 	): (target: GraphEntityTarget) => void {
-		return this.layout.captureCreationReveal(refresh);
+		return this.layout.captureCreationReveal(refresh, origin);
 	}
 
 	resize(): void {

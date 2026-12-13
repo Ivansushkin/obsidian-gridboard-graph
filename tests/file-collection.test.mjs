@@ -1026,13 +1026,15 @@ async function openVaultViews(t, files, options) {
 	const surfaces = [];
 	class VaultSurface extends GraphSurface {
 		snapshots = [];
+		pathChanges = [];
 		updates = [];
 		constructor(container, actions) {
 			super(container, actions);
 			surfaces.push(this);
 		}
-		setSnapshot(data) {
+		setSnapshot(data, _summaries, changes) {
 			this.snapshots.push(data);
+			this.pathChanges.push(structuredClone(changes));
 		}
 		refreshImagePreview(path) {
 			this.updates.push({ path, url: this.resource(path) });
@@ -1137,6 +1139,12 @@ test("views share a vault snapshot by full file path until the last view closes"
 	assert.equal(initial.links.length, 1);
 	assert.equal(changed.links.length, 0);
 	assert.equal(second.snapshots.length, 2);
+	assert.deepEqual(first.pathChanges[2], [
+		{ target: { kind: "file", path: previousPath }, newPath: root.path },
+	]);
+	emit("resolved");
+	flush();
+	assert.deepEqual(first.pathChanges[3], []);
 
 	await views[0].onClose();
 	assert.equal(host.subscriptions, 0);
@@ -1279,6 +1287,9 @@ test("a same-path replacement updates both views with one new URL and reuses the
 	flush();
 
 	assert.equal(first.updates.length, 1);
+	assert.deepEqual(first.pathChanges[1], [
+		{ target: { kind: "file", path: original.path }, newPath: undefined },
+	]);
 	const [updated] = first.updates;
 	assert.notEqual(updated.url, url);
 	assert.equal(new URL(updated.url).searchParams.get("existing"), "original");
