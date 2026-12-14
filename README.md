@@ -29,8 +29,10 @@ You can also select **Add to Obsidian** on the
 1. **Open the graph.** Run **Grid Board: Open graph** from the command palette.
 2. **Find a file or folder.** Search by name or path. The **All**, **Notes**,
    **Folders**, and **Files** filters narrow the matches. Press `Enter` in the
-   search field to center and focus the topmost match at your current zoom.
-   If matches are at the same height, the leftmost one comes first.
+   search field to center and focus the first match at your current zoom.
+   Visible matches come first, from top to bottom and left to right. When you
+   navigate to a match inside a hidden folder, Grid Board temporarily opens
+   the folders along its path.
 3. **Explore the graph.** Drag the background to pan. Scroll or use the zoom
    buttons to change the scale. Select **Fit graph to window** to see the
    whole vault.
@@ -45,7 +47,7 @@ in the top-left corner on hover or keyboard focus.
 
 _The pinned Routes folder uses square cards. Its neighbors stay in list view._
 
-- **Fit pins to window** frames all pinned files and entire folders. After
+- **Fit pins to window** frames visible pinned files and folders. After
   fitting the pins, Grid Board refits them when you change the layout of a
   fitted folder or toggle previews or properties in the graph settings.
 - Pins follow files and folders when you rename or move them in Obsidian.
@@ -60,10 +62,15 @@ cards. Use **Show as list** to switch back.
 
 ![The same vault in grid view, with square cards for notes, PDFs, images, and other attachments](docs/media/gridboard-grid-view.png)
 
-_Grid view with up to three cards per row and a compact Archive folder._
+_Grid view with up to three cards per row. Archive is compact and Transport and access plans is hidden._
 
-- **Density.** Make cards compact in one folder or in the whole graph. In
-  grid view, **Cards per row** sets a limit from 3 to 9 in either density.
+- **Folder display.** Choose **Full**, **Compact**, or **Hide** in a folder
+  header. **Hide** leaves a header with up to two lines for the folder name
+  and hides the entire branch below it. Use the same buttons in the graph
+  toolbar to change all folders at once. **Full** and **Compact** also set
+  the density of files at the vault root. **Hide** keeps root files visible, and subfolders stay hidden when
+  you reopen a parent. In grid view, **Cards per row** sets a limit from 3
+  to 9 for both card densities.
 - **Sorting.** Use **Sort files** to order files within each folder and at the
   vault root without moving folders. The default is by name from A to Z. You
   can also sort by extension, modification time, or creation time in either
@@ -71,9 +78,13 @@ _Grid view with up to three cards per row and a compact Archive folder._
   from Z to A. Files within each extension group are ordered by name.
 - **Spacing.** Use **Layout balance** to arrange folder blocks in rows or
   columns and **Block spacing** to adjust the gaps between them.
-- **Card details.** Expanded list cards show image previews and Markdown
-  properties by default. Note cards show status, type, and tags. Select the
-  info icon to see all properties in a read-only dialog.
+- **Image previews.** Use **Show image previews** to see a centered crop
+  filling each image card in both grid densities. Hover for the file name.
+  Full list cards show the entire image. If a preview is unavailable,
+  the card shows the file icon.
+- **Note details.** Full list cards show Markdown properties by default.
+  Note cards show status, type, and tags. Select the info icon to see all
+  properties in a read-only dialog.
 - **Colors.** Customize folder and file type colors for the current theme.
   **Reset colors for current theme** restores Obsidian's colors.
 
@@ -104,7 +115,7 @@ Find the full list under **Obsidian Settings → Grid Board → Keyboard shortcu
 | `Escape`                                         | Focus the canvas from a card or folder. From a search result, return to search. Press it again there to clear the query and restore the previous view and zoom. |
 | `Shift` with the arrow keys, `+`, `=`, or `−`    | Pan or change the zoom.                                                                                                                                         |
 | `Shift+1` or `0`                                 | Fit the whole graph to the window.                                                                                                                              |
-| `Shift+2`                                        | Fit all pinned cards and folders to the window.                                                                                                                 |
+| `Shift+2`                                        | Fit visible pinned cards and folders to the window.                                                                                                             |
 | `Shift+Backspace` (`⇧⌫` on Mac)                  | Clear all pins in the current graph tab.                                                                                                                        |
 
 ## Language and vault settings

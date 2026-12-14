@@ -17,9 +17,10 @@ import {
 	isLayoutBalance,
 	isBlockSpacing,
 	isSearchScope,
-	updateCollapsedFolders,
+	updateFolderDisplay,
 	updateGridMode,
 	isGridEnabled,
+	type FolderDisplayMode,
 	type LayoutOptions,
 	type LayoutPreferences,
 	type LayoutPreferenceInput,
@@ -28,6 +29,7 @@ import {
 import type { LayoutSliderKey } from "./settings/layout-sliders";
 import { GraphControls } from "./rendering/controls";
 import { GraphDom } from "./rendering/dom";
+import { GraphSearch } from "./rendering/graph-search";
 import { NotePropertiesDialog } from "./rendering/note-properties";
 import type { NoteProperties, NotePropertySummary } from "./note-properties";
 import {
@@ -72,10 +74,10 @@ interface GraphActions {
 	setShowNoteProperties?: (value: boolean) => Promise<void> | void;
 	setImagePreviews?: (value: boolean) => Promise<void> | void;
 	setSplitOnOpen?: (value: boolean) => Promise<void> | void;
-	setFoldersCollapsed?: (
+	setFoldersDisplay?: (
 		paths: readonly string[],
-		collapsed: boolean,
-		rootCollapsed?: boolean,
+		mode: FolderDisplayMode,
+		updateRoot?: boolean,
 	) => Promise<void> | void;
 	setGridMode?: (enabled: boolean, path?: string) => Promise<void> | void;
 	refreshSettings?: () => Promise<void> | void;
@@ -108,12 +110,12 @@ export class GraphRenderer {
 	private readonly controls: GraphControls;
 	private readonly propertiesDialog: NotePropertiesDialog;
 	private readonly layout: LayoutSession;
+	private readonly search: GraphSearch;
 	private disposed = false;
 	private committed = initialPreferences;
 	private editRevision = 0;
 	private cancelledControlEdit = false;
 	private editable = true;
-	private query = "";
 	private searchScope = DEFAULT_SEARCH_SCOPE;
 	private colorOverrides = EMPTY_COLOR_OVERRIDES;
 	private paletteScopeRevision = 0;
@@ -150,17 +152,17 @@ export class GraphRenderer {
 				setGridMode: (enabled, path) => {
 					void this.changeGrid(enabled, path);
 				},
-				setFolderCollapsed: (path, collapsed) => {
-					void this.changeFolders([path], collapsed, path);
+				setFolderDisplay: (path, mode) => {
+					void this.changeFolders([path], mode, path);
 				},
-				pinsChanged: (hasPins) => {
-					this.controls.setHasPins(hasPins);
+				pinsChanged: (hasPins, hasVisiblePins) => {
+					this.controls.setPinAvailability(hasPins, hasVisiblePins);
 					this.layout.pinsChanged(hasPins);
 				},
-				searchChanged: (matches) =>
-					this.controls.setSearchMatches(matches),
 				revealFocus: (target) => this.viewport.revealFocus(target),
-				returnToSearch: () => this.controls.focusSearch(),
+				returnToSearch: () => this.search.returnToSearch(),
+				searchNavigate: (step, focused) =>
+					this.search.navigate(step, focused),
 			},
 			this.abort.signal,
 			t,
@@ -170,19 +172,9 @@ export class GraphRenderer {
 			this.scene.svg,
 			markerId,
 			{
-				query: (query, restoreSearchCamera = false) => {
-					this.query = query;
-					this.scene.setSearch(query, this.searchScope);
-					if (query === "") {
-						this.viewport.finishSearchNavigation(
-							restoreSearchCamera,
-						);
-					}
-				},
-				submitSearch: () =>
-					this.scene.keyboard.startResults((point) =>
-						this.viewport.centerOnSearchMatch(point),
-					),
+				query: (query, restoreSearchCamera) =>
+					this.search.setQuery(query, restoreSearchCamera),
+				submitSearch: () => this.search.submit(),
 				scope: (scope) => {
 					void this.changeSearchScope(scope);
 				},
@@ -210,14 +202,14 @@ export class GraphRenderer {
 				grid: (enabled) => {
 					void this.changeGrid(enabled);
 				},
-				folders: (collapsed) => {
+				folders: (mode) => {
 					const { paths, hasRootFiles } =
 						this.layout.densityTargets();
 					void this.changeFolders(
 						paths,
-						collapsed,
+						mode,
 						undefined,
-						hasRootFiles ? collapsed : undefined,
+						hasRootFiles && mode !== "folded",
 					);
 				},
 				panel: (expanded) => {
@@ -265,6 +257,13 @@ export class GraphRenderer {
 			this.scene,
 			this.viewport,
 			this.controls,
+		);
+		this.search = new GraphSearch(
+			this.scene,
+			this.layout,
+			this.viewport,
+			this.controls,
+			this.abort.signal,
 		);
 		this.controls.viewport.addEventListener(
 			"keydown",
@@ -323,11 +322,7 @@ export class GraphRenderer {
 		this.scene.localize();
 		this.propertiesDialog.localize();
 		this.controls.updateSliders(this.layout.desired);
-		this.controls.setStatus(
-			this.scene.layout,
-			this.layout.status,
-			this.layout.grid,
-		);
+		this.layout.refreshStatus();
 	}
 
 	/** Update the release overlay without touching graph geometry or camera state. */
@@ -570,7 +565,7 @@ export class GraphRenderer {
 		) {
 			this.searchScope = scope;
 			this.controls.setScope(scope);
-			this.scene.setSearch(this.query, scope);
+			this.search.setScope(scope);
 		}
 	}
 
@@ -646,40 +641,49 @@ export class GraphRenderer {
 	/** Apply one folder or a bulk command through the host, or in memory in the demo. */
 	private async changeFolders(
 		paths: readonly string[],
-		collapsed: boolean,
+		mode: FolderDisplayMode,
 		anchorPath?: string,
-		rootCollapsed?: boolean,
+		updateRoot = false,
 	): Promise<void> {
-		if (!this.editable || (!paths.length && rootCollapsed === undefined)) {
+		if (!this.editable || (!paths.length && !updateRoot)) {
 			return;
 		}
-		const { setFoldersCollapsed } = this.actions;
+		if (mode === "folded") {
+			this.search.closeRevealedPath(paths);
+		}
+		const anchorToHeading =
+			mode === "folded" ||
+			(anchorPath !== undefined &&
+				this.layout.foldedFolders.includes(anchorPath));
+		const { setFoldersDisplay } = this.actions;
 		await this.changeLayout(
-			{
-				collapsedFolders: updateCollapsedFolders(
-					this.layout.collapsedFolders,
-					paths,
-					collapsed,
-				),
-				grid:
-					rootCollapsed === undefined
-						? this.layout.grid
-						: { ...this.layout.grid, rootCollapsed },
-			},
-			setFoldersCollapsed &&
-				(() => setFoldersCollapsed(paths, collapsed, rootCollapsed)),
-			({ collapsedFolders, grid }) => {
-				const collapsedPaths = new Set(collapsedFolders);
+			updateFolderDisplay(this.layout, paths, mode, updateRoot),
+			setFoldersDisplay &&
+				(() => setFoldersDisplay(paths, mode, updateRoot)),
+			({ collapsedFolders, foldedFolders, grid }) => {
+				const folded = new Set(foldedFolders);
+				if (mode === "folded") {
+					return paths.every((path) => folded.has(path));
+				}
+				const compact = new Set(collapsedFolders);
 				return (
-					(rootCollapsed === undefined ||
-						grid.rootCollapsed === rootCollapsed) &&
+					(!updateRoot ||
+						grid.rootCollapsed === (mode === "compact")) &&
 					paths.every(
-						(path) => collapsedPaths.has(path) === collapsed,
+						(path) =>
+							!folded.has(path) &&
+							compact.has(path) === (mode === "compact"),
 					)
 				);
 			},
 			anchorPath
-				? { kind: "folder", path: anchorPath, control: "density" }
+				? {
+						kind: "folder",
+						path: anchorPath,
+						...(anchorToHeading
+							? {}
+							: { control: "density", displayMode: mode }),
+					}
 				: undefined,
 		);
 	}
@@ -775,6 +779,7 @@ export class GraphRenderer {
 			return Promise.resolve();
 		}
 		this.scene.setNotePropertySummaries(summaries);
+		this.search.setSnapshot(snapshot);
 		const path = this.propertiesDialog.path;
 		if (path && !summaries.has(path)) {
 			this.propertiesDialog.close();

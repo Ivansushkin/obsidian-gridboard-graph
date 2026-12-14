@@ -1,15 +1,15 @@
 {
-	"version": "1.4.0",
+	"version": "1.5.0",
 	"en": [
-		"Use Shift+1 to fit the graph, Shift+2 to fit pins, and Shift+Backspace to clear pins. Find the full list in Obsidian Settings → Grid Board → Keyboard shortcuts.",
-		"Folder buttons stay in view at the current zoom when you switch between list and grid or change card density.",
-		"Move from a keyboard-focused folder or card to the graph controls to keep that item in view while switching views, changing display options, or sorting.",
-		"After Fit pins to window, changing a fitted item, its contents, or the graph’s image previews or note properties fits the pins again. Pins follow items renamed or moved in Obsidian."
+		"Choose Full, Compact, or Hide in a folder header or in the graph toolbar.",
+		"Hide leaves the folder header with room for two lines. Hiding all folders keeps the vault root files visible.",
+		"Search finds items in hidden folders and temporarily reveals the path to the selected result.",
+		"Image previews fill square cards in both Full and Compact grid views."
 	],
 	"ru": [
-		"Нажмите Shift+1, чтобы вписать граф, Shift+2, чтобы вписать пины, или Shift+Backspace, чтобы снять все пины. Полный список есть в разделе «Настройки Obsidian → Grid Board → Горячие клавиши».",
-		"При смене вида или плотности папки нажатая кнопка остаётся в поле зрения, а масштаб сохраняется.",
-		"Если перейти к панели графа с папки или карточки в клавиатурном фокусе, она останется видна при смене вида, настроек отображения или сортировки.",
-		"После команды «Вписать пины» граф повторяет вписывание при изменении вписанной сущности, её вложений, превью изображений или показа свойств. Пины сохраняются при переименовании и переносе в Obsidian."
+		"Выберите «Полный», «Сжатый» или «Скрыть» в заголовке папки или на панели графа.",
+		"В режиме «Скрыть» название папки может занимать две строки. При сворачивании всех папок корневые файлы остаются на графе.",
+		"Поиск находит файлы и папки внутри свернутых веток и временно раскрывает путь к выбранному результату.",
+		"Превью изображений заполняют квадратные карточки в полном и сжатом режимах сетки."
 	]
 }

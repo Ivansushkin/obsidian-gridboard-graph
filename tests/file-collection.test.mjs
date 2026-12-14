@@ -1400,6 +1400,7 @@ test("the graph view passes the preview and commit phases to the renderer during
 	let view;
 	const options = {
 		collapsedFolders: ["A"],
+		foldedFolders: ["B"],
 		grid: { enabled: false, exceptions: [], rootCollapsed: false },
 		imagePreviews: true,
 		showNoteProperties: true,

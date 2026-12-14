@@ -249,7 +249,7 @@ export async function runPins({ checkGraph }) {
 		"folder pin is a native focus stop and survives layout only while its path exists",
 		async ({ host, graph }) => {
 			const folder = host.querySelector('[data-folder="Projects"]');
-			const heading = folder.querySelector(".gg-folder-toggle");
+			const heading = folder.querySelector('[data-display-mode="full"]');
 			const pin = folderPin(host, "Projects");
 			assert(pin, "folder pin is missing");
 			const box = pin.closest("foreignObject");
@@ -279,11 +279,13 @@ export async function runPins({ checkGraph }) {
 				...host.querySelectorAll('.gg-canvas [tabindex="0"]'),
 			];
 			assert(
-				stops.length === 3 &&
+				stops.length === 5 &&
 					stops[0] ===
 						folder.querySelector(".gg-folder-grid-toggle") &&
 					stops[1] === heading &&
-					stops[2] === pin &&
+					stops[2].dataset.displayMode === "compact" &&
+					stops[3].dataset.displayMode === "folded" &&
+					stops[4] === pin &&
 					visible(),
 				"Tab order or focus visibility is wrong",
 			);
@@ -304,7 +306,7 @@ export async function runPins({ checkGraph }) {
 			pin.click();
 			assert(
 				!host.querySelector(".gg-canvas.is-dragging") &&
-					heading.getAttribute("aria-expanded") === "true",
+					heading.getAttribute("aria-pressed") === "true",
 				"using the pin started a drag or changed folder density",
 			);
 			const layout = { layoutBalance: 0, blockSpacing: 112 };
@@ -343,7 +345,12 @@ export async function runPins({ checkGraph }) {
 		async ({ host, opened }) => {
 			host.scrollIntoView({ block: "center" });
 			const [upper, lower] = host.querySelectorAll(".gg-note");
-			const toggle = host.querySelector(".gg-folder-toggle");
+			const compact = host.querySelector(
+				'.gg-folder-display [data-display-mode="compact"]',
+			);
+			const full = host.querySelector(
+				'.gg-folder-display [data-display-mode="full"]',
+			);
 			const pin = lower.querySelector(".gg-note-pin");
 			const box = pin.closest("foreignObject");
 			const checkPin = () => {
@@ -364,7 +371,7 @@ export async function runPins({ checkGraph }) {
 					new PointerEvent("pointerout", { bubbles: true }),
 				);
 			};
-			toggle.click();
+			compact.click();
 			await settle(host);
 			assert(
 				lower.classList.contains("is-compact"),
@@ -372,13 +379,13 @@ export async function runPins({ checkGraph }) {
 			);
 			const compactTop = box.y.baseVal.value;
 			checkPin();
-			toggle.click();
+			full.click();
 			await settle(host);
 			assert(
 				box.y.baseVal.value < compactTop,
 				"expanding did not restore the corner pin position",
 			);
-			toggle.click();
+			compact.click();
 			await settle(host);
 			checkPin();
 		},

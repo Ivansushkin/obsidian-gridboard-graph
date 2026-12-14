@@ -116,6 +116,7 @@ export interface GridFolder {
 	grid: boolean;
 	contentWidth: number;
 	collapsed: boolean;
+	folded: boolean;
 	x: number;
 	y: number;
 	width: number;
@@ -132,7 +133,14 @@ export const GRID = {
 	top: 80,
 };
 export const COMPACT = { height: 24, row: 24 + 2 };
-export const FOLDER = { padding: 16, gap: 8, header: 28 };
+export const FOLDER = {
+	padding: 16,
+	gap: 8,
+	header: 28,
+	foldedContentWidth: 244,
+	foldedHeaderHeight: 40,
+	foldedHeight: 56,
+};
 export const BLOCK = {
 	gap: 32,
 	edgePadding: 80,

@@ -64,6 +64,7 @@ export class LayoutClient {
 		showNoteProperties = false,
 		grid = DEFAULT_GRID_PREFERENCES,
 		gridColumns = DEFAULT_GRID_COLUMNS,
+		foldedFolders: readonly string[] = [],
 	): Promise<GridLayout> {
 		if (this.disposed) {
 			return Promise.reject(cancelled());
@@ -79,6 +80,7 @@ export class LayoutClient {
 			showNoteProperties,
 			grid,
 			gridColumns,
+			foldedFolders,
 		);
 	}
 
@@ -101,6 +103,7 @@ export class LayoutClient {
 		showNoteProperties = false,
 		grid = DEFAULT_GRID_PREFERENCES,
 		gridColumns = DEFAULT_GRID_COLUMNS,
+		foldedFolders: readonly string[] = [],
 	): Promise<GridLayout> {
 		if (this.disposed) {
 			return Promise.reject(cancelled());
@@ -118,6 +121,7 @@ export class LayoutClient {
 				blockSpacing,
 				gridColumns,
 				collapsedFolders: [...collapsedFolders],
+				foldedFolders: [...foldedFolders],
 				grid: { ...grid, exceptions: [...grid.exceptions] },
 				imagePreviews,
 				fileSortOrder,
@@ -155,6 +159,7 @@ export class LayoutClient {
 				active.collapsedFolders,
 				pending.collapsedFolders,
 			) &&
+			sameFolderPaths(active.foldedFolders, pending.foldedFolders) &&
 			Math.abs(pending.balance) !== 100;
 		if (!canReuseBank) {
 			this.closeWorker();
@@ -213,6 +218,7 @@ export class LayoutClient {
 				blockSpacing: request.blockSpacing,
 				gridColumns: request.gridColumns,
 				collapsedFolders: request.collapsedFolders,
+				foldedFolders: request.foldedFolders,
 				grid: request.grid,
 				imagePreviews: request.imagePreviews,
 				fileSortOrder: request.fileSortOrder,

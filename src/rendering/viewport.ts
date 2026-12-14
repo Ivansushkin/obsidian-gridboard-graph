@@ -354,11 +354,7 @@ export class GraphViewport {
 			return false;
 		}
 		this.actions.cancelPendingCameraFit();
-		this.searchOrigin ??= {
-			scale: this.scale,
-			maximumScale: this.maximumScale,
-			offset: { ...this.offset },
-		};
+		this.rememberSearchOrigin();
 		this.offset = {
 			x: viewport.width / 2 - point.x * this.scale,
 			y: (viewport.height + top) / 2 - point.y * this.scale,
@@ -366,6 +362,15 @@ export class GraphViewport {
 		this.fitPending = false;
 		this.transform();
 		return true;
+	}
+
+	/** Capture the camera before opening a folded search result's path. */
+	rememberSearchOrigin(): void {
+		this.searchOrigin ??= {
+			scale: this.scale,
+			maximumScale: this.maximumScale,
+			offset: { ...this.offset },
+		};
 	}
 
 	/** End search navigation and restore the starting view when canceled. */
@@ -586,11 +591,11 @@ export class GraphViewport {
 }
 
 function layoutAnchorPoint(target: LayoutAnchorTarget, box: DOMRect): Point {
+	if (target.kind === "folder" && !target.control) {
+		return { x: box.left, y: box.top };
+	}
 	return {
-		x:
-			target.kind === "folder" && !target.control
-				? box.left
-				: box.left + box.width / 2,
+		x: box.left + box.width / 2,
 		y: box.top + box.height / 2,
 	};
 }

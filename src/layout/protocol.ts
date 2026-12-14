@@ -10,6 +10,7 @@ export interface LayoutWorkerRequest {
 	blockSpacing: number;
 	gridColumns: number;
 	collapsedFolders: readonly string[];
+	foldedFolders: readonly string[];
 	grid: GridPreferences;
 	imagePreviews: boolean;
 	fileSortOrder: FileSortOrder;

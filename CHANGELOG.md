@@ -1,5 +1,26 @@
 # Changelog
 
+## 1.5.0
+
+### Added
+
+- **Hide folders.** Leave a folder header on the graph while hiding its
+  files, subfolders, and their links. Long names wrap onto two lines.
+  Use **Hide** in the graph toolbar to hide all folders and keep files at
+  the vault root visible. Opening a parent folder after this leaves its
+  subfolders hidden.
+- **Search hidden folders.** Search includes files and folders inside hidden
+  branches. Selecting a result temporarily reveals its parent folders.
+- **Image previews in grid view.** Previews fill square cards with a
+  centered crop in both **Full** and **Compact**. Hover to see the file name.
+  Use the existing **Show image previews** setting to control them.
+
+### Changed
+
+- The folder and graph toolbars now offer **Full**, **Compact**, and
+  **Hide**. **Full** and **Compact** in the graph toolbar reopen all folders
+  and apply the chosen density to their files and the vault root.
+
 ## 1.4.0
 
 ### Added

@@ -30,6 +30,7 @@ import {
 	type GraphPreferences,
 	type LayoutPreferences,
 	type LayoutPreferenceInput,
+	type FolderDisplayMode,
 	type SearchScope,
 } from "./model";
 
@@ -50,6 +51,7 @@ export class SettingsController {
 	searchScope = DEFAULT_SEARCH_SCOPE;
 	fileSortOrder = DEFAULT_FILE_SORT_ORDER;
 	collapsedFolders: string[] = [];
+	foldedFolders: string[] = [];
 	grid = DEFAULT_GRID_PREFERENCES;
 	imagePreviews = DEFAULT_IMAGE_PREVIEWS;
 	showNoteProperties = DEFAULT_SHOW_NOTE_PROPERTIES;
@@ -329,6 +331,17 @@ export class SettingsController {
 		);
 	}
 
+	/** Save the explicit display mode of the targeted paths. */
+	async setFoldersDisplay(
+		paths: readonly string[],
+		mode: FolderDisplayMode,
+		updateRoot = false,
+	): Promise<void> {
+		await this.persist((store, revision) =>
+			store.setFoldersDisplay(paths, mode, revision, updateRoot),
+		);
+	}
+
 	async setGridMode(enabled: boolean, path?: string): Promise<void> {
 		await this.persist((store, revision) =>
 			store.setGridMode(enabled, path, revision),
@@ -421,6 +434,9 @@ export class SettingsController {
 			!sameFolderPaths(this.collapsedFolders, snapshot.collapsedFolders)
 		) {
 			this.collapsedFolders = snapshot.collapsedFolders;
+		}
+		if (!sameFolderPaths(this.foldedFolders, snapshot.foldedFolders)) {
+			this.foldedFolders = snapshot.foldedFolders;
 		}
 		if (!sameGridPreferences(this.grid, snapshot.grid)) {
 			this.grid = snapshot.grid;

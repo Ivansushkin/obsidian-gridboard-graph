@@ -371,6 +371,68 @@ test("collapsing a folder compacts its direct files independently of descendants
 	);
 });
 
+test("folded folders share a size and omit their descendants and incident links", () => {
+	const rootLink = ["root.md", "Visible/note.md"];
+	const source = data(
+		["root.md", "A/direct.md", "A/Nested/deep.md", "Visible/note.md"],
+		[
+			rootLink,
+			["root.md", "A/direct.md"],
+			["A/Nested/deep.md", "Visible/note.md"],
+		],
+		["B", "A/Empty", "A/Nested/Leaf"],
+	);
+	const grid = { enabled: true, exceptions: ["B"], rootCollapsed: true };
+	const folded = layoutGraph(source, {
+		foldedFolders: ["A", "A/Nested", "B"],
+		grid,
+	});
+	assert.deepEqual(
+		Array.from(folded.folders, ({ id }) => id),
+		["A", "B", "Visible"],
+	);
+	const [a, b] = folded.folders;
+	assert.equal(a.folded, true);
+	assert.equal(a.hasDirectFiles, true);
+	assert.equal(b.hasDirectFiles, false);
+	assert.equal(a.width, b.width);
+	assert.equal(a.height, b.height);
+	assert.deepEqual(
+		Array.from(folded.notes, ({ id, mode }) => [id, mode]),
+		[
+			["root.md", "compact-grid"],
+			["Visible/note.md", "grid"],
+		],
+	);
+	assert.deepEqual(
+		Array.from(folded.links, ({ source, target }) => [source, target]),
+		[rootLink],
+	);
+
+	const reveal = layoutGraph(source, {
+		foldedFolders: ["A/Nested", "B"],
+		collapsedFolders: ["A"],
+		grid,
+	});
+	assert.equal(
+		reveal.folders.find(({ id }) => id === "A/Nested").folded,
+		true,
+	);
+	assert.equal(
+		reveal.folders.some(({ id }) => id === "A/Nested/Leaf"),
+		false,
+	);
+	assert.equal(
+		reveal.notes.find(({ id }) => id === "A/direct.md").mode,
+		"compact-grid",
+	);
+	assert.equal(
+		reveal.notes.some(({ id }) => id === "A/Nested/deep.md"),
+		false,
+	);
+	assert.equal(reveal.links.length, 2);
+});
+
 test("saved root density compacts list cards and removes their previews", () => {
 	const graph = layoutGraph(data(["photo.png", "A/photo.png"], []), {
 		grid: { enabled: false, exceptions: [], rootCollapsed: true },

@@ -40,6 +40,10 @@ function measureFolder(
 ): void {
 	const folder = branch.folder;
 	folder.width = folder.contentWidth + 2 * FOLDER.padding;
+	if (folder.folded) {
+		folder.height = FOLDER.foldedHeight;
+		return;
+	}
 	const notesHeight = measureNotes(
 		branch.notes,
 		folder.grid,
@@ -135,20 +139,30 @@ export function buildLayout(
 	placeBlocks: (blocks: GridBlock[]) => void,
 	grid: GridPreferences,
 	gridColumns: number,
+	foldedFolders: ReadonlySet<string>,
 ): GridLayout {
 	const { notes, links, folders: folderPaths } = data;
 	const compare = compareFiles(fileSortOrder);
 	const exceptions = new Set(grid.exceptions);
-	const folders = folderPaths.map((id): GridFolder => {
+	const folders: GridFolder[] = [];
+	const branches = new Map<string, FolderBranch>();
+	const roots: FolderBranch[] = [];
+	// The canonical paths are sorted, so every parent precedes its children.
+	for (const id of folderPaths) {
 		const separator = id.lastIndexOf("/");
-		const level = id.split("/").length;
-		return {
+		const parentId = separator < 0 ? null : id.slice(0, separator);
+		const parent = parentId === null ? undefined : branches.get(parentId);
+		if (parentId !== null && (!parent || parent.folder.folded)) {
+			continue;
+		}
+		const folder: GridFolder = {
 			id,
 			label: id.slice(separator + 1),
-			parentId: separator < 0 ? null : id.slice(0, separator),
-			level,
+			parentId,
+			level: (parent?.folder.level ?? 0) + 1,
 			hasDirectFiles: false,
-			collapsed: false,
+			collapsed: collapsedFolders.has(id),
+			folded: foldedFolders.has(id),
 			grid: grid.enabled !== exceptions.has(id),
 			contentWidth: GRID.width,
 			x: 0,
@@ -156,29 +170,21 @@ export function buildLayout(
 			width: 0,
 			height: 0,
 		};
-	});
-	const branches = new Map(
-		folders.map((folder): [string, FolderBranch] => [
-			folder.id,
-			{
-				folder,
-				children: [],
-				notes: [],
-			},
-		]),
-	);
-	const roots: FolderBranch[] = [];
-	for (const branch of branches.values()) {
-		const parentId = branch.folder.parentId;
-		if (parentId === null) {
-			roots.push(branch);
-		} else {
-			branches.get(parentId)!.children.push(branch);
-		}
+		folders.push(folder);
+		const branch: FolderBranch = { folder, children: [], notes: [] };
+		branches.set(id, branch);
+		(parent?.children ?? roots).push(branch);
 	}
 	const rootNotes: GridNote[] = [];
 	for (const note of notes) {
-		const branch = branches.get(note.folder);
+		const atRoot = !note.folder || note.folder === "/";
+		const branch = atRoot ? undefined : branches.get(note.folder);
+		if (branch) {
+			branch.folder.hasDirectFiles = true;
+		}
+		if (!atRoot && (!branch || branch.folder.folded)) {
+			continue;
+		}
 		const level = branch?.folder.level ?? 0;
 		(branch?.notes ?? rootNotes).push({
 			...note,
@@ -198,13 +204,13 @@ export function buildLayout(
 
 	const depthWidths = new Map<string, number[]>();
 	for (const { folder, notes } of branches.values()) {
-		folder.hasDirectFiles = notes.length > 0;
-		folder.collapsed =
-			folder.hasDirectFiles && collapsedFolders.has(folder.id);
-		if (folder.grid) {
-			const size = folder.collapsed
-				? SQUARE_GRID.collapsed
-				: SQUARE_GRID.expanded;
+		if (folder.folded) {
+			folder.contentWidth = FOLDER.foldedContentWidth;
+		} else if (folder.grid) {
+			const size =
+				folder.hasDirectFiles && folder.collapsed
+					? SQUARE_GRID.collapsed
+					: SQUARE_GRID.expanded;
 			const columns = Math.max(
 				GRID_FOLDER_MIN_COLUMNS,
 				Math.min(notes.length, gridColumns),
@@ -306,12 +312,20 @@ export function buildLayout(
 		}
 		columns[note.level]!++;
 	}
+	let visibleLinks = links;
+	if (positioned.length !== notes.length) {
+		const visibleNotes = new Set(positioned.map(({ id }) => id));
+		visibleLinks = links.filter(
+			({ source, target }) =>
+				visibleNotes.has(source) && visibleNotes.has(target),
+		);
+	}
 
 	return {
 		hasRootFiles: rootNotes.length > 0,
 		folders,
 		notes: positioned,
-		links,
+		links: visibleLinks,
 		columns,
 		blocks,
 		width: blocks.reduce(

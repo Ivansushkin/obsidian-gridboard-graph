@@ -48,6 +48,10 @@
 	--gg-faint: var(--text-faint, var(--gg-fallback-faint));
 	--gg-border: var(--background-modifier-border, var(--gg-fallback-border));
 	--gg-accent: var(--interactive-accent, var(--gg-fallback-accent));
+	--gg-canvas-surface: rgb(from var(--gg-bg) r g b / 1);
+	--gg-display-surface: rgb(from var(--gg-panel) r g b / 1);
+	--gg-display-ink: color-mix(in srgb, var(--gg-muted) 85%, var(--gg-text));
+	--gg-display-focus: var(--gg-text);
 	--gg-default-color-weight: 78%;
 	--gg-card-tint: 12%;
 	--gg-folder-source: var(--gg-accent);
@@ -240,6 +244,34 @@
 	display: none;
 }
 
+.gg-density-panel {
+	display: inline-flex;
+	flex: none;
+	align-items: center;
+	height: var(--gg-toolbar-button-size);
+	border: 1px solid var(--gg-border);
+	border-radius: 6px;
+	background: var(--gg-display-surface);
+	pointer-events: auto;
+}
+
+.gg-root .gg-view-buttons .gg-density-panel .gg-density-toggle {
+	width: calc(var(--gg-toolbar-button-size) - 2px);
+	min-width: 0;
+	height: calc(var(--gg-toolbar-button-size) - 2px);
+	border: 0;
+	border-radius: 5px;
+}
+
+.gg-density-icon-grid,
+[data-display-layout="grid"] .gg-density-icon-list {
+	display: none;
+}
+
+[data-display-layout="grid"] .gg-density-icon-grid {
+	display: inline;
+}
+
 .gg-zoom-controls {
 	max-height: 100%;
 	overflow: auto;
@@ -364,6 +396,22 @@
 @container gg-viewport (width < 280px) and (max-height: 184px) {
 	.gg-controls:has(.gg-release-notes:not([hidden])) {
 		inset-block: 4px;
+	}
+
+	.gg-view-buttons {
+		--gg-toolbar-button-size: 24px;
+	}
+
+	.gg-quick-actions-panel {
+		gap: 3px;
+		flex-wrap: nowrap;
+		overflow-x: auto;
+		scrollbar-width: none;
+	}
+
+	.gg-root :is(.gg-quick-actions-panel, .gg-zoom-controls) .gg-button,
+	.gg-root .gg-view-buttons > .gg-settings-toggle {
+		min-width: 0;
 	}
 }
 
@@ -717,8 +765,18 @@
 	cursor: grabbing;
 }
 
+.gg-stage {
+	--gg-folder-fill-color: rgb(from var(--gg-color-folder) r g b / 1);
+	--gg-folder-match-fill-color: rgb(from var(--gg-search-match) r g b / 1);
+	--gg-folder-pin-fill-color: rgb(from var(--gg-folder-pin-color) r g b / 1);
+}
+
 .gg-folder-frame {
-	fill: color-mix(in srgb, var(--gg-color-folder) 10%, transparent);
+	fill: color-mix(
+		in srgb,
+		var(--gg-folder-fill-color) calc(var(--gg-folder-tint-opacity) * 100%),
+		transparent
+	);
 	stroke: none;
 	pointer-events: visiblePainted;
 }
@@ -733,14 +791,50 @@
 }
 
 .gg-folder-header {
+	--gg-folder-control-height: 24px;
+	--gg-display-surface: var(--gg-folder-control-surface);
+	--gg-display-ink: color-mix(
+		in srgb,
+		var(--gg-display-focus) 72%,
+		var(--gg-display-surface)
+	);
 	display: flex;
 	align-items: center;
-	gap: 6px;
+	gap: 3px;
 	height: 100%;
+}
+
+@supports (color: oklch(from white round(up, calc(0.58 - l), 1) 0 0)) {
+	.gg-folder-header {
+		--gg-display-focus: oklch(
+			from var(--gg-display-surface) round(up, calc(0.58 - l), 1) 0 0
+		);
+	}
+}
+
+@supports (color: contrast-color(black)) {
+	.gg-folder-header {
+		--gg-display-focus: contrast-color(var(--gg-display-surface));
+	}
 }
 
 .gg-folder-header .gg-folder-label {
 	height: 16px;
+	margin-inline-end: 3px;
+}
+
+.gg-folder-header.is-folded {
+	align-items: flex-start;
+}
+
+.gg-folder-header.is-folded .gg-folder-label {
+	display: -webkit-box;
+	height: auto;
+	margin-block-start: 4px;
+	-webkit-box-orient: vertical;
+	-webkit-line-clamp: 2;
+	white-space: normal;
+	overflow-wrap: anywhere;
 }
 
 .gg-folder-pin-hover {
@@ -749,42 +843,121 @@
 }
 
 .gg-root :is(.gg-folder-toggle, .gg-folder-grid-toggle) {
-	--gg-toggle-accent: var(--gg-color-folder);
-	--gg-toggle-surface: color-mix(
-		in srgb,
-		var(--gg-toggle-accent) var(--gg-folder-tint),
-		rgb(from var(--gg-bg) r g b / 1)
-	);
 	display: inline-flex;
-	flex: 0 0 28px;
 	align-items: center;
 	justify-content: center;
-	height: 24px;
 	padding: 0;
 	border: none;
 	border-radius: 5px;
-	background: var(--gg-toggle-surface);
-	color: var(--gg-muted);
 	box-shadow: none;
 	cursor: pointer;
 }
 
-.gg-root
-	:is(.gg-folder-toggle, .gg-folder-grid-toggle):not(
-		[aria-disabled="true"]
-	):hover,
-.gg-root :is(.gg-folder-toggle, .gg-folder-grid-toggle):focus-visible {
-	background: color-mix(
-		in srgb,
-		var(--gg-text) 12%,
-		var(--gg-toggle-surface)
-	);
-	color: var(--gg-text);
+.gg-root .gg-folder-grid-toggle {
+	flex: 0 0 25px;
+	min-width: 0;
+	height: var(--gg-folder-control-height);
+	background: var(--gg-display-surface);
+	color: var(--gg-display-ink);
 }
 
-.gg-root :is(.gg-folder-toggle, .gg-folder-grid-toggle):focus-visible {
+.gg-folder-display {
+	display: inline-flex;
+	flex: none;
+	align-items: center;
+	height: var(--gg-folder-control-height);
+	padding-inline: 1px;
+	border-radius: 5px;
+	background: var(--gg-display-surface);
+	box-shadow: inset 0 0 0 1px
+		color-mix(in srgb, var(--gg-display-ink) 16%, var(--gg-display-surface));
+}
+
+.gg-root .gg-folder-display .gg-folder-toggle {
+	flex: 0 0 24px;
+	width: 24px;
+	height: calc(var(--gg-folder-control-height) - 2px);
+}
+
+.gg-root :is(.gg-display-option, .gg-folder-grid-toggle) {
+	--gg-display-hover: color-mix(
+		in srgb,
+		var(--gg-display-focus) 6%,
+		var(--gg-display-surface)
+	);
+}
+
+.gg-root .gg-display-option {
+	background: transparent;
+	color: var(--gg-display-ink);
+}
+
+.gg-root
+	:is(.gg-display-option, .gg-folder-grid-toggle):not(
+		[aria-disabled="true"],
+		.gg-display-option[aria-pressed="true"]
+	):hover {
+	background: var(--gg-display-hover);
+}
+
+.gg-folder-header
+	:is(.gg-folder-toggle, .gg-folder-grid-toggle):not(
+		[aria-disabled="true"],
+		.gg-folder-toggle[aria-pressed="true"]
+	):hover {
+	--gg-display-ink: color-mix(
+		in srgb,
+		var(--gg-display-focus) 80%,
+		var(--gg-display-surface)
+	);
+}
+
+.gg-root .gg-display-option[aria-pressed="true"] {
+	background: color-mix(
+		in srgb,
+		var(--gg-accent) 20%,
+		var(--gg-display-hover)
+	);
+}
+
+.gg-root .gg-folder-toggle[aria-pressed="true"] {
+	--gg-display-ink: color-mix(
+		in srgb,
+		var(--gg-display-focus) 86%,
+		var(--gg-display-surface)
+	);
+	background: color-mix(
+		in srgb,
+		var(--gg-display-focus) 11%,
+		var(--gg-display-surface)
+	);
+}
+
+.gg-root .gg-display-option:hover {
+	color: var(--gg-display-ink);
+}
+
+.gg-root :is(.gg-display-option, .gg-folder-grid-toggle):focus-visible {
+	color: var(--gg-display-focus);
 	outline: 2px solid currentColor;
 	outline-offset: -2px;
+}
+
+@media (forced-colors: active) {
+	.gg-folder-display {
+		outline: 1px solid ButtonBorder;
+		outline-offset: -1px;
+	}
+
+	.gg-root .gg-display-option[aria-pressed="true"] {
+		forced-color-adjust: none;
+		background: Highlight;
+		color: HighlightText;
+	}
+
+	.gg-root .gg-display-option[aria-pressed="true"]:focus-visible {
+		outline-color: HighlightText;
+	}
 }
 
 .gg-root :is(.gg-folder-toggle, .gg-folder-grid-toggle)[aria-disabled="true"] {
@@ -808,12 +981,22 @@
 }
 
 .gg-folder-frame.is-match {
-	fill: color-mix(in srgb, var(--gg-search-match) 16%, transparent);
+	fill: color-mix(
+		in srgb,
+		var(--gg-folder-match-fill-color)
+			calc(var(--gg-folder-emphasis-opacity) * 100%),
+		transparent
+	);
 	stroke: var(--gg-search-match);
 }
 
 .gg-folder-frame.is-pin-highlighted {
-	fill: color-mix(in srgb, var(--gg-folder-pin-color) 16%, transparent);
+	fill: color-mix(
+		in srgb,
+		var(--gg-folder-pin-fill-color)
+			calc(var(--gg-folder-emphasis-opacity) * 100%),
+		transparent
+	);
 }
 
 .gg-folder-frame.is-pin-highlighted:not(.is-match) {
@@ -836,7 +1019,7 @@
 .gg-folder-frame.is-dim:not(.is-pin-highlighted),
 .gg-folder.is-dim:not(.is-pin-highlighted)
 	.gg-folder-label:not(:focus-visible) {
-	opacity: 0.3;
+	opacity: var(--gg-folder-dim-opacity);
 }
 
 .gg-edge {
@@ -951,12 +1134,16 @@
 	fill: currentColor;
 }
 
-.gg-note-card {
-	fill: color-mix(
+.gg-note {
+	--gg-card-surface: color-mix(
 		in srgb,
 		var(--gg-card-accent) var(--gg-card-tint),
 		var(--gg-panel)
 	);
+}
+
+.gg-note-card {
+	fill: var(--gg-card-surface);
 	stroke: var(--gg-card-accent);
 	stroke-width: 1;
 }
@@ -1020,6 +1207,28 @@
 	place-items: center;
 	width: 100%;
 	height: 100%;
+}
+
+.gg-grid-image-preview-content {
+	overflow: hidden;
+	border-radius: 8px;
+	background: var(--gg-card-surface);
+}
+
+.gg-root .gg-grid-image-preview-content .gg-image-preview {
+	width: 100%;
+	height: 100%;
+	border-radius: 0;
+	object-fit: cover;
+	object-position: center;
+}
+
+.gg-note.has-grid-image-preview .gg-note-card {
+	fill: transparent;
+}
+
+.gg-note.has-grid-image-preview :is(.gg-note-icon, .gg-note-label) {
+	display: none;
 }
 
 .gg-note.is-related .gg-note-card {

@@ -1,8 +1,411 @@
 import { GraphRenderer } from "../../src/renderer.ts";
 import { getTranslator } from "../../src/i18n.ts";
-import { assert, fixture, note, pressKey, sceneChanges } from "./fixture.mjs";
+import {
+	assert,
+	fixture,
+	note,
+	pressKey,
+	sceneChanges,
+	settle,
+} from "./fixture.mjs";
 
 export async function runSearchFocus({ check, checkGraph }) {
+	await checkGraph(
+		"bulk Hide folds every folder, retains root cards, and restores hidden pins",
+		async ({ host }) => {
+			const folder = (path) =>
+				host.querySelector(`[data-folder="${path}"]`);
+			const card = (path) => host.querySelector(`[data-note="${path}"]`);
+			const mode = (group, value) =>
+				group.querySelector(`button[data-display-mode="${value}"]`);
+			const toolbar = host.querySelector(".gg-density-panel");
+			const file = "Atlas/Deep/target.md";
+			card(file).querySelector(".gg-note-pin").click();
+
+			mode(toolbar, "compact").click();
+			await settle(host);
+			const root = card("root.md");
+			const rootShape = root
+				.querySelector(".gg-note-card")
+				.getAttribute("height");
+
+			card(file).querySelector(".gg-note-link").focus();
+			mode(toolbar, "folded").click();
+			await settle(host);
+			assert(
+				root === card("root.md") &&
+					root
+						.querySelector(".gg-note-card")
+						.getAttribute("height") === rootShape,
+				"bulk Hide changed or replaced the root card",
+			);
+			assert(
+				!folder("Atlas/Deep") &&
+					!card(file) &&
+					!host.querySelector(".gg-edge"),
+				"folded descendants or their links remained on the canvas",
+			);
+			const fitPins = host.querySelector(".gg-fit-pins");
+			const clearPins = host.querySelector(".gg-clear-pins");
+			assert(
+				fitPins.hidden &&
+					clearPins.getAttribute("aria-disabled") === "false" &&
+					!pressKey(host.querySelector(".gg-canvas"), "@", {
+						shiftKey: true,
+						code: "Digit2",
+					}),
+				"a hidden pin kept Fit available or disabled Clear",
+			);
+			assert(
+				document.activeElement.closest("[data-folder]") ===
+					folder("Atlas"),
+				"folding did not return focus to the visible ancestor",
+			);
+
+			mode(folder("Atlas"), "full").click();
+			await settle(host);
+			assert(
+				mode(folder("Atlas/Deep"), "folded").getAttribute(
+					"aria-pressed",
+				) === "true" && !card(file),
+				"opening the parent also unfolded its child",
+			);
+			assert(
+				[...toolbar.querySelectorAll("button")].every(
+					(button) => button.getAttribute("aria-pressed") === "false",
+				),
+				"mixed graph modes selected a bulk action",
+			);
+
+			mode(toolbar, "full").click();
+			await settle(host);
+			assert(
+				card(file).querySelector(".gg-note-pin").checked &&
+					host.querySelector(".gg-edge") &&
+					!fitPins.hidden,
+				"unfolding failed to restore the pin, link or Fit action",
+			);
+			mode(toolbar, "folded").click();
+			await settle(host);
+			assert(
+				pressKey(host.querySelector(".gg-canvas"), "Backspace", {
+					shiftKey: true,
+				}) && clearPins.getAttribute("aria-disabled") === "true",
+				"the Clear shortcut could not remove a hidden pin",
+			);
+			mode(toolbar, "full").click();
+			await settle(host);
+			assert(
+				!card(file).querySelector(".gg-note-pin").checked,
+				"a cleared hidden pin returned after unfolding",
+			);
+		},
+		{
+			folders: ["Atlas", "Atlas/Deep", "Empty"],
+			notes: [note("root.md"), note("Atlas/Deep/target.md")],
+			links: [{ source: "root.md", target: "Atlas/Deep/target.md" }],
+		},
+	);
+
+	await checkGraph(
+		"hiding an open parent cancels a search reveal inside its child",
+		async ({ host }) => {
+			const mode = (path, value) =>
+				host.querySelector(
+					`[data-folder="${path}"] [data-display-mode="${value}"]`,
+				);
+			const result = () =>
+				host.querySelector('[data-note="A/Deep/target.md"]');
+			const search = host.querySelector(".gg-search");
+			mode("A/Deep", "folded").click();
+			await settle(host);
+			search.focus();
+			search.value = "target";
+			search.dispatchEvent(new Event("input"));
+			pressKey(search, "Enter");
+			await settle(host);
+			assert(
+				result()?.contains(document.activeElement),
+				"search did not temporarily reveal the child",
+			);
+			mode("A", "folded").click();
+			await settle(host);
+			mode("A", "full").click();
+			await settle(host);
+			assert(
+				!result() &&
+					mode("A/Deep", "folded")?.getAttribute("aria-pressed") ===
+						"true",
+				"opening the parent restored a stale search reveal",
+			);
+		},
+		{
+			folders: [],
+			notes: [note("A/Deep/target.md")],
+			links: [],
+		},
+	);
+
+	await checkGraph(
+		"search traversal updates its canvas order after vault and sort changes",
+		async ({ graph, host }) => {
+			const search = host.querySelector(".gg-search");
+			const focused = () =>
+				document.activeElement.closest("[data-note]")?.dataset.note;
+			const hidden = "Folder/B target.md";
+			const first = "A target.md";
+			const added = "C target.md";
+			host.querySelector(
+				'[data-folder="Folder"] [data-display-mode="folded"]',
+			).click();
+			await settle(host);
+			search.focus();
+			search.value = "target";
+			search.dispatchEvent(new Event("input"));
+			assert(
+				pressKey(search, "Enter") && focused() === first,
+				"first result",
+			);
+			await graph.setData({
+				folders: [],
+				notes: [first, added, hidden].map(note),
+				links: [],
+			});
+			pressKey(document.activeElement, "ArrowDown");
+			await settle(host);
+			assert(
+				focused() === added,
+				"the new visible match followed a hidden one",
+			);
+
+			const layout = { layoutBalance: 0, blockSpacing: 112 };
+			await graph.applyLayoutState(layout, layout, "idle", {
+				fileSortOrder: "name-desc",
+			});
+			assert(
+				focused() === added,
+				"changing the sort order lost result focus",
+			);
+			pressKey(document.activeElement, "ArrowDown");
+			await settle(host);
+			assert(focused() === first, "traversal ignored the new sort order");
+			pressKey(document.activeElement, "ArrowDown");
+			await settle(host);
+			assert(
+				focused() === hidden,
+				"hidden matches must still follow visible matches",
+			);
+		},
+		{
+			folders: [],
+			notes: [note("A target.md"), note("Folder/B target.md")],
+			links: [],
+		},
+	);
+
+	await checkGraph(
+		"search counts hidden matches, reveals one path at a time, and restores folding on Escape",
+		async ({ host, graph }) => {
+			const search = host.querySelector(".gg-search");
+			const folder = (path) =>
+				host.querySelector(`[data-folder="${path}"]`);
+			const focused = () =>
+				document.activeElement.closest("[data-note]")?.dataset.note;
+			const status = host.querySelector(
+				'.gg-search-panel [role="status"]',
+			);
+			const count = getTranslator("ru", "ru")("searchMatchCount", {
+				count: 3,
+			});
+			host.querySelector(
+				'.gg-density-panel [data-display-mode="folded"]',
+			).click();
+			await settle(host);
+			search.focus();
+			search.value = "target";
+			search.dispatchEvent(new Event("input"));
+			assert(
+				status.textContent === count && !folder("A/Deep"),
+				"search input omitted hidden results or opened folders",
+			);
+
+			assert(
+				pressKey(search, "Enter") && focused() === "Z-target.md",
+				"visible result did not take priority over hidden results",
+			);
+			assert(
+				pressKey(document.activeElement, "ArrowDown"),
+				"search traversal ignored a hidden result",
+			);
+			await settle(host);
+			assert(
+				focused() === "A/Deep/target.md" && folder("A/Deep"),
+				"search did not reveal the selected nested result",
+			);
+			assert(
+				!host.querySelector('[data-note="B/target.md"]') &&
+					status.textContent === count,
+				"search revealed an unrelated branch or changed the total count",
+			);
+
+			pressKey(document.activeElement, "ArrowDown");
+			await settle(host);
+			assert(
+				focused() === "B/target.md" && !folder("A/Deep"),
+				"selecting a different hidden result left the first path open",
+			);
+
+			assert(
+				pressKey(document.activeElement, "Escape") &&
+					document.activeElement === search,
+				"Escape did not return to the search field",
+			);
+			await settle(host);
+			assert(
+				!host.querySelector('[data-note="B/target.md"]') &&
+					status.textContent === count,
+				"Escape did not restore the saved folding and keep search results",
+			);
+
+			pressKey(search, "Enter");
+			pressKey(document.activeElement, "End");
+			await settle(host);
+			assert(
+				focused() === "B/target.md",
+				"End did not reach a hidden result",
+			);
+			graph.setSearchScope("files");
+			await settle(host);
+			assert(
+				!host.querySelector('[data-note="B/target.md"]'),
+				"changing the filter did not close the temporary path",
+			);
+			assert(
+				status.textContent ===
+					getTranslator("ru", "ru")("searchNoMatches"),
+				`changing the filter left an incorrect count: ${status.textContent}`,
+			);
+		},
+		{
+			folders: ["A", "A/Deep", "B"],
+			notes: [
+				note("Z-target.md"),
+				note("A/Deep/target.md"),
+				note("B/target.md"),
+			],
+			links: [],
+		},
+	);
+
+	await checkGraph(
+		"search arrows follow the focused result and queue steps during a reveal",
+		async ({ host }) => {
+			const search = host.querySelector(".gg-search");
+			const focused = () =>
+				document.activeElement.closest("[data-note]")?.dataset.note;
+			host.querySelector(
+				'.gg-density-panel [data-display-mode="folded"]',
+			).click();
+			await settle(host);
+			search.focus();
+			search.value = "target";
+			search.dispatchEvent(new Event("input"));
+			assert(
+				pressKey(search, "Enter") && focused() === "1-target.md",
+				"search did not start at the first visible result",
+			);
+			host.querySelector(
+				'[data-note="2-target.md"] .gg-note-pin',
+			).focus();
+			assert(
+				pressKey(document.activeElement, "ArrowDown") &&
+					focused() === "3-target.md",
+				"an arrow stepped from the old result instead of the focused pin",
+			);
+
+			const third = document.activeElement;
+			assert(
+				pressKey(third, "ArrowDown") &&
+					host
+						.querySelector(".gg-canvas")
+						.getAttribute("aria-busy") === "true" &&
+					pressKey(third, "ArrowDown", { repeat: true }),
+				"the hidden-result step and its repeat must be handled during layout",
+			);
+			await settle(host);
+			assert(
+				focused() === "B/target.md" &&
+					!host.querySelector('[data-note="A/target.md"]'),
+				"a repeat rediscovered the first hidden result or left its path open",
+			);
+		},
+		{
+			folders: ["A", "B"],
+			notes: [
+				note("1-target.md"),
+				note("2-target.md"),
+				note("3-target.md"),
+				note("A/target.md"),
+				note("B/target.md"),
+			],
+			links: [],
+		},
+	);
+
+	await checkGraph(
+		"a pending search reveal respects keyboard and pointer handoffs",
+		async ({ host }) => {
+			const search = host.querySelector(".gg-search");
+			const settings = host.querySelector(".gg-settings-toggle");
+			const canvas = host.querySelector(".gg-canvas");
+			const stage = host.querySelector(".gg-stage");
+			const position = () => stage.getAttribute("transform");
+			const start = () => {
+				search.focus();
+				search.value = "needle";
+				search.dispatchEvent(new Event("input"));
+				assert(
+					pressKey(search, "Enter") &&
+						canvas.getAttribute("aria-busy") === "true",
+					"the hidden result must still be waiting for layout",
+				);
+			};
+			host.querySelector(
+				'.gg-density-panel [data-display-mode="folded"]',
+			).click();
+			await settle(host);
+
+			const beforeReveal = position();
+			start();
+			settings.focus();
+			await settle(host);
+			assert(
+				document.activeElement === settings &&
+					position() === beforeReveal,
+				"an asynchronous result stole keyboard focus or moved the camera",
+			);
+
+			search.value = "";
+			search.dispatchEvent(new Event("input"));
+			await settle(host);
+			start();
+			canvas.dispatchEvent(
+				new PointerEvent("pointerdown", { button: 2, bubbles: true }),
+			);
+			await settle(host);
+			assert(
+				document.activeElement === search &&
+					position() === beforeReveal,
+				"an asynchronous result stole focus after pointer input on the canvas",
+			);
+		},
+		{
+			folders: ["A"],
+			notes: [note("A/needle.md")],
+			links: [],
+		},
+	);
+
 	await checkGraph(
 		"search waits for IME composition to finish",
 		({ host }) => {

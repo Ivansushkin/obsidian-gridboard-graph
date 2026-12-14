@@ -116,6 +116,7 @@ test("local settings seed once, promote together and reopen by full vault path",
 		blockSpacing: 500,
 		colorOverrides: { light: {}, dark: { folder: "#224466" } },
 		collapsedFolders: ["Projects"],
+		foldedFolders: ["Archive"],
 		searchScope: "folders",
 		fileSortOrder: "name-desc",
 		imagePreviews: false,
@@ -133,6 +134,7 @@ test("local settings seed once, promote together and reopen by full vault path",
 		blockSpacing: 0,
 		colorOverrides: { light: { folder: "#335577" }, dark: {} },
 		collapsedFolders: ["Projects/First"],
+		foldedFolders: ["Projects/First"],
 		searchScope: "files",
 		fileSortOrder: "modified-desc",
 		showNoteProperties: false,
@@ -144,6 +146,7 @@ test("local settings seed once, promote together and reopen by full vault path",
 		blockSpacing: 56,
 		colorOverrides: { light: {}, dark: { folder: "#446688" } },
 		collapsedFolders: ["Projects/Second"],
+		foldedFolders: ["Projects/Second"],
 		searchScope: "notes",
 		fileSortOrder: "extension-desc",
 		imagePreviews: true,
@@ -321,6 +324,49 @@ test("aborting a bulk folder expansion retains all committed paths and allows a 
 	]);
 	await store.setFoldersCollapsed(["B", "A"], false, 0);
 	assert.deepEqual(Array.from((await store.read()).collapsedFolders), ["C"]);
+});
+
+test("folder display actions preserve legacy density while folded and update both path sets atomically", async (t) => {
+	const { create, factory } = fixture(t);
+	await seedProfile(factory, [["preferences", { collapsedFolders: ["A"] }]]);
+	const first = create();
+	const second = create(() => {}, "/synthetic/second");
+	const old = await first.read();
+	assert.deepEqual(Array.from(old.foldedFolders), []);
+	assert.deepEqual(Array.from(old.collapsedFolders), ["A"]);
+	await Promise.all([
+		first.setFoldersDisplay(
+			["A", "A/Child"],
+			"folded",
+			old.scopeRevision,
+			true,
+		),
+		second.setFoldersDisplay(["B"], "folded", old.scopeRevision),
+	]);
+	const folded = await second.read();
+	assert.deepEqual(Array.from(folded.foldedFolders), ["A", "A/Child", "B"]);
+	assert.deepEqual(Array.from(folded.collapsedFolders), ["A"]);
+	assert.equal(folded.grid.rootCollapsed, false);
+
+	const patch = abortAfterPut(t, "preferences");
+	await assert.rejects(
+		first.setFoldersDisplay(["A", "B"], "compact", old.scopeRevision, true),
+	);
+	patch.mock.restore();
+	assertFields(await second.read(), {
+		foldedFolders: ["A", "A/Child", "B"],
+		collapsedFolders: ["A"],
+		grid: folded.grid,
+	});
+	const compact = await first.setFoldersDisplay(
+		["A", "B"],
+		"compact",
+		old.scopeRevision,
+		true,
+	);
+	assert.deepEqual(Array.from(compact.foldedFolders), ["A/Child"]);
+	assert.deepEqual(Array.from(compact.collapsedFolders), ["A", "B"]);
+	assert.equal(compact.grid.rootCollapsed, true);
 });
 
 test("a transaction abort after request success preserves the committed value and permits retry", async (t) => {

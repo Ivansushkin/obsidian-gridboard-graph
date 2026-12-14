@@ -122,6 +122,7 @@ export class GridBoardView extends ItemView {
 			state.phase,
 			{
 				collapsedFolders: this.settings.collapsedFolders,
+				foldedFolders: this.settings.foldedFolders,
 				grid: this.settings.grid,
 				imagePreviews: this.settings.imagePreviews,
 				showNoteProperties: this.settings.showNoteProperties,
@@ -226,12 +227,8 @@ export class GridBoardView extends ItemView {
 				setImagePreviews: (value) =>
 					this.settings.setImagePreviews(value),
 				setSplitOnOpen: (value) => this.settings.setSplitOnOpen(value),
-				setFoldersCollapsed: (paths, collapsed, rootCollapsed) =>
-					this.settings.setFoldersCollapsed(
-						paths,
-						collapsed,
-						rootCollapsed,
-					),
+				setFoldersDisplay: (paths, mode, updateRoot) =>
+					this.settings.setFoldersDisplay(paths, mode, updateRoot),
 				setGridMode: (enabled, path) =>
 					this.settings.setGridMode(enabled, path),
 				refreshSettings: () => this.settings.refreshSettings(),

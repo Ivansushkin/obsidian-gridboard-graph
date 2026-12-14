@@ -217,7 +217,7 @@ export async function runImagePreviews({ checkGraph }) {
 			);
 
 			host.querySelector(
-				'[data-folder="A"] .gg-folder-toggle',
+				'[data-folder="A"] [data-display-mode="compact"]',
 			).dispatchEvent(new MouseEvent("click", { bubbles: true }));
 			await settle(host);
 			assert(
@@ -265,5 +265,144 @@ export async function runImagePreviews({ checkGraph }) {
 				return images.get(path);
 			},
 		},
+	);
+
+	const gridImages = new Map([
+		["wide.png", imageData(320, 100)],
+		["A/tall.png", imageData(100, 240)],
+		["A/broken.png", "data:image/png,invalid"],
+	]);
+	await checkGraph(
+		"grid image previews cover both square sizes and fall back when unavailable",
+		async ({ host, graph, opened }) => {
+			const card = (path) => host.querySelector(`[data-note="${path}"]`);
+			const preview = (path) =>
+				card(path).querySelector(".gg-image-preview");
+			const preferences = { layoutBalance: 0, blockSpacing: 112 };
+			const select = (compact, enabled) =>
+				graph.applyLayoutState(preferences, preferences, "idle", {
+					grid: {
+						enabled: true,
+						exceptions: [],
+						rootCollapsed: compact,
+					},
+					collapsedFolders: compact ? ["A"] : [],
+					imagePreviews: enabled,
+				});
+			const ready = (path) =>
+				card(path).classList.contains("has-grid-image-preview");
+			const paths = ["wide.png", "A/tall.png"];
+			host.scrollIntoView({ block: "start" });
+
+			for (const compact of [false, true]) {
+				await select(compact, true);
+				host.querySelector(
+					'[aria-label="Вписать граф в окно"]',
+				).click();
+				for (const path of paths) {
+					const image = preview(path);
+					await waitForImage(image);
+					assert(
+						image?.naturalWidth > 0 && ready(path),
+						`preview not ready in grid: ${path}`,
+					);
+					const frame = card(path).querySelector(".gg-note-card");
+					const box = image.closest("foreignObject");
+					const style = getComputedStyle(image);
+					assert(
+						box.x.baseVal.value === 0 &&
+							box.y.baseVal.value === 0 &&
+							box.width.baseVal.value ===
+								frame.width.baseVal.value &&
+							box.height.baseVal.value ===
+								frame.height.baseVal.value &&
+							image.width === box.width.baseVal.value &&
+							image.height === box.height.baseVal.value &&
+							frame.width.baseVal.value === (compact ? 63 : 88) &&
+							box.nextElementSibling === frame &&
+							style.objectFit === "cover" &&
+							style.objectPosition === "50% 50%" &&
+							image.loading === "lazy",
+						`preview did not cover the square under its outline: ${path}`,
+					);
+					assert(
+						getComputedStyle(
+							card(path).querySelector(".gg-note-icon"),
+						).display === "none" &&
+							getComputedStyle(
+								card(path).querySelector(".gg-note-label"),
+							).display === "none" &&
+							card(path)
+								.querySelector(".gg-note-link")
+								.getAttribute("aria-label")
+								.includes(path),
+						`full-card preview obscured the file name or fallback contents: ${path}`,
+					);
+				}
+				await waitForImage(preview("A/broken.png"));
+				assert(
+					!preview("A/broken.png") &&
+						!ready("A/broken.png") &&
+						!preview("A/missing.png") &&
+						!ready("A/missing.png") &&
+						getComputedStyle(
+							card("A/broken.png").querySelector(".gg-note-icon"),
+						).display !== "none",
+					"missing or broken image removed the ordinary card fallback",
+				);
+			}
+
+			const portrait = card("A/tall.png");
+			const bounds = portrait
+				.querySelector(".gg-note-card")
+				.getBoundingClientRect();
+			const hit = document.elementFromPoint(
+				bounds.left + bounds.width / 2,
+				bounds.top + bounds.height / 2,
+			);
+			assert(
+				hit?.closest("[data-note]") === portrait,
+				"preview blocked the card hit target",
+			);
+			hit.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+			assert(
+				opened.path === "A/tall.png",
+				"clicking the grid preview did not open the file",
+			);
+
+			const edge = host.querySelector(".gg-edge");
+			const route = edge.getAttribute("d");
+			gridImages.set("A/broken.png", imageData(30, 60));
+			graph.refreshImagePreview("A/broken.png");
+			await waitForImage(preview("A/broken.png"));
+			assert(
+				ready("A/broken.png") &&
+					preview("A/broken.png").naturalWidth === 30,
+				"refresh did not recover a grid preview",
+			);
+
+			await select(true, false);
+			assert(
+				!host.querySelector(".gg-image-preview") &&
+					getComputedStyle(portrait.querySelector(".gg-note-icon"))
+						.display !== "none" &&
+					edge.getAttribute("d") === route,
+				"turning off a grid preview did not restore the icon with the same geometry",
+			);
+			await select(true, true);
+			await waitForImage(preview("A/tall.png"));
+			assert(
+				ready("A/tall.png") && edge.getAttribute("d") === route,
+				"enabling previews in the same grid lost the image or moved the edge",
+			);
+		},
+		{
+			folders: ["A"],
+			notes: [...gridImages.keys(), "A/missing.png", "A/note.md"].map(
+				note,
+			),
+			links: [{ source: "wide.png", target: "A/tall.png" }],
+		},
+		{ imageResource: (path) => gridImages.get(path) },
 	);
 }

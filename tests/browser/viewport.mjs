@@ -13,6 +13,8 @@ const repackingScene = {
 	),
 	links: [],
 };
+const longFolder =
+	"A/Expedition planning and reference material for remote field teams";
 
 const displaySettingsScene = {
 	folders: ["A"],
@@ -480,7 +482,9 @@ export async function runViewport({ check, checkGraph }) {
 			const child = host.querySelector('[data-folder="A/history"]');
 			const pin = folder.querySelector(".gg-folder-pin");
 			const toggle = child.querySelector(".gg-folder-grid-toggle");
-			const density = child.querySelector(".gg-folder-toggle");
+			const density = child.querySelector(
+				'[data-display-mode="compact"]',
+			);
 			const stage = host.querySelector(".gg-stage");
 			const transform = () => stage.getAttribute("transform");
 			pin.click();
@@ -512,7 +516,7 @@ export async function runViewport({ check, checkGraph }) {
 				"a late fit overrode manual panning",
 			);
 			const manualScale = stage.getScreenCTM().a;
-			density.click();
+			child.querySelector('[data-display-mode="full"]').click();
 			await settle(host);
 			assert(
 				stage.getScreenCTM().a === manualScale,
@@ -850,6 +854,92 @@ export async function runViewport({ check, checkGraph }) {
 	);
 
 	await checkGraph(
+		"a folded grid folder wraps its longer title without moving the first line",
+		async ({ host }) => {
+			const folder = host.querySelector(`[data-folder="${longFolder}"]`);
+			const view = folder.querySelector(".gg-folder-grid-toggle");
+			const group = folder.querySelector(".gg-folder-display");
+			const label = folder.querySelector(".gg-folder-label");
+			const stage = host.querySelector(".gg-stage");
+			const full = group.querySelector('[data-display-mode="full"]');
+			const hide = group.querySelector('[data-display-mode="folded"]');
+			view.click();
+			await settle(host);
+
+			const zoom = stage.getScreenCTM().a;
+			const alignedControls = () => {
+				const button = view.getBoundingClientRect();
+				const panel = group.getBoundingClientRect();
+				return (
+					Math.abs(button.top - panel.top) < 0.1 &&
+					Math.abs(button.bottom - panel.bottom) < 0.1 &&
+					button.width <= button.height * 1.05
+				);
+			};
+			const position = () => {
+				const range = document.createRange();
+				range.setStart(label.firstChild, 0);
+				range.setEnd(label.firstChild, 1);
+				const { left, top } = range.getBoundingClientRect();
+				return { x: left, y: top };
+			};
+			const title = position();
+			const width = label.getBoundingClientRect().width;
+			assert(
+				group.children.length === 3 &&
+					group.getAttribute("role") === "group" &&
+					alignedControls() &&
+					getComputedStyle(group).backgroundColor ===
+						getComputedStyle(view).backgroundColor &&
+					getComputedStyle(group).boxShadow !== "none" &&
+					Math.abs(
+						(group.getBoundingClientRect().left -
+							view.getBoundingClientRect().right) /
+							zoom -
+							3,
+					) < 0.1,
+				"the three states must share a distinct surface next to the view switch",
+			);
+			hide.click();
+			await settle(host);
+			assert(
+				hide.getAttribute("aria-pressed") === "true" &&
+					alignedControls() &&
+					width > label.getBoundingClientRect().width &&
+					!label.querySelector("svg") &&
+					samePosition(position(), title) &&
+					stage.getScreenCTM().a === zoom,
+				"the folded title shifted, gained an icon, or changed zoom",
+			);
+			assert(
+				label.clientHeight ===
+					2 * parseFloat(getComputedStyle(label).lineHeight) &&
+					label.scrollHeight > label.clientHeight &&
+					label.title === longFolder,
+				"the title should use two lines and keep the full path in its tooltip",
+			);
+
+			full.click();
+			await settle(host);
+			assert(
+				full.getAttribute("aria-pressed") === "true" &&
+					samePosition(position(), title) &&
+					stage.getScreenCTM().a === zoom,
+				"reopening moved the folder title or changed zoom",
+			);
+		},
+		{
+			...repackingScene,
+			folders: repackingScene.folders.map((path) =>
+				path.replace("A/history", longFolder),
+			),
+			notes: repackingScene.notes.map(({ id }) =>
+				note(id.replace("A/history", longFolder)),
+			),
+		},
+	);
+
+	await checkGraph(
 		"a keyboard-activated folder button remains visible when its header outgrows the pane",
 		async ({ host }) => {
 			host.style.cssText = "width:300px;height:340px";
@@ -903,7 +993,9 @@ export async function runViewport({ check, checkGraph }) {
 			const link = target.querySelector(".gg-note-link");
 			const card = target.querySelector(".gg-note-card");
 			const grid = host.querySelector(".gg-grid-toggle");
-			const density = host.querySelector(".gg-density-toggle");
+			const density = host.querySelector(
+				'.gg-density-panel [data-display-mode="compact"]',
+			);
 			const sort = host.querySelector(".gg-file-sort-toggle");
 			const stage = host.querySelector(".gg-stage");
 			link.focus();
@@ -1197,20 +1289,24 @@ export async function runViewport({ check, checkGraph }) {
 				links: [],
 			});
 			const folder = host.querySelector('[data-folder="A/history"]');
-			const button = folder.querySelector(".gg-folder-toggle");
+			const compact = folder.querySelector(
+				'[data-display-mode="compact"]',
+			);
+			const full = folder.querySelector('[data-display-mode="full"]');
 			const stage = host.querySelector(".gg-stage");
 			const canvas = host.querySelector(".gg-canvas");
 			canvas.dispatchEvent(new KeyboardEvent("keydown", { key: "+" }));
-			const position = () => button.getBoundingClientRect();
+			const position = () => compact.getBoundingClientRect();
 			const original = position();
 			const world = folder.getAttribute("transform");
 			const zoom = stage.getScreenCTM().a;
-			for (const expanded of [false, true]) {
+			for (const button of [compact, full]) {
+				const expanded = button === full;
 				button.click();
 				await settle(host);
 				assert(
-					button.getAttribute("aria-expanded") === String(expanded),
-					"folder did not toggle",
+					button.getAttribute("aria-pressed") === "true",
+					"folder mode was not selected",
 				);
 				assert(
 					(folder.getAttribute("transform") === world) === expanded,
@@ -1226,7 +1322,7 @@ export async function runViewport({ check, checkGraph }) {
 					"folder toggle changed zoom",
 				);
 			}
-			button.click();
+			compact.click();
 			canvas.dispatchEvent(
 				new KeyboardEvent("keydown", { key: "ArrowRight" }),
 			);
@@ -1238,7 +1334,7 @@ export async function runViewport({ check, checkGraph }) {
 			);
 			// An external settings update reverses the next local click before its worker responds.
 			const sliders = { layoutBalance: 0, blockSpacing: 112 };
-			button.click();
+			full.click();
 			await graph.applyLayoutState(sliders, sliders, "idle", {
 				collapsedFolders: ["A/history"],
 			});
@@ -1249,7 +1345,7 @@ export async function runViewport({ check, checkGraph }) {
 				stage.getAttribute("transform") === manual,
 				"a cancelled click moved a later external update",
 			);
-			button.click();
+			compact.click();
 			await graph.setLayoutBalance(100);
 			const fitted = stage.getAttribute("transform");
 			canvas.dispatchEvent(new KeyboardEvent("keydown", { key: "0" }));

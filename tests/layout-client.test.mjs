@@ -45,6 +45,24 @@ test("the embedded worker applies preferences without resending the snapshot unt
 	assert.ok(photo.height > original.notes[1].height);
 	assert.ok(three.height < original.notes[2].height);
 	assert.ok(two.y < three.y);
+	const folded = await client.layoutSnapshot(
+		0,
+		112,
+		false,
+		[],
+		false,
+		"name-asc",
+		false,
+		undefined,
+		undefined,
+		["C"],
+	);
+	assert.equal(folded.folders.find(({ id }) => id === "C").folded, true);
+	assert.equal(
+		folded.notes.some(({ folder }) => folder === "C"),
+		false,
+	);
+	assert.deepEqual(folded.links, []);
 	assert.deepEqual(await client.layoutSnapshot(0, 112), original);
 
 	client.setSnapshot(emptySnapshot);
@@ -52,7 +70,7 @@ test("the embedded worker applies preferences without resending the snapshot unt
 	assert.equal(instances.length, 1);
 	assert.deepEqual(
 		instances[0].messages.map(({ data }) => data),
-		[snapshot, undefined, undefined, emptySnapshot],
+		[snapshot, undefined, undefined, undefined, emptySnapshot],
 	);
 });
 

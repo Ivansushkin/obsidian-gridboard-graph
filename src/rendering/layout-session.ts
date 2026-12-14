@@ -14,6 +14,7 @@ import {
 	sameGridPreferences,
 	DEFAULT_SHOW_NOTE_PROPERTIES,
 	sameFolderPaths,
+	type FolderDisplayMode,
 	type LayoutOptions,
 	type LayoutPreferences,
 } from "../settings/model";
@@ -25,6 +26,7 @@ interface LayoutSelection extends LayoutOptions {
 	snapshot: GraphData;
 	preferences: LayoutPreferences;
 	visibleCollapsed: readonly string[];
+	visibleFolded: readonly string[];
 }
 
 interface LayoutCameraIntent {
@@ -48,13 +50,17 @@ export function samePreferences(
 /** Schedule layout for one graph and retain its canonical snapshot across slider updates. */
 export class LayoutSession {
 	collapsedFolders: readonly string[] = [];
+	foldedFolders: readonly string[] = [];
 	grid = DEFAULT_GRID_PREFERENCES;
 	imagePreviews = DEFAULT_IMAGE_PREVIEWS;
 	fileSortOrder = DEFAULT_FILE_SORT_ORDER;
 	showNoteProperties = DEFAULT_SHOW_NOTE_PROPERTIES;
+	private folderPaths = new Set<string>();
 	private folderOwners = new Set<string>();
 	private hasRootFiles = false;
 	private visibleCollapsed: readonly string[] = [];
+	private visibleFolded: readonly string[] = [];
+	private revealedFolders = new Set<string>();
 	private readonly client = new LayoutClient();
 	private snapshot?: GraphData;
 	private workerSnapshot?: GraphData;
@@ -66,6 +72,8 @@ export class LayoutSession {
 		settled: Promise<void>;
 	};
 	status: "busy" | "failed" | "ready" = "ready";
+	/** Track layout inputs that can reorder results outside a search reveal. */
+	searchOrderRevision = 0;
 	private disposed = false;
 	previewActive = false;
 	private previewRunning = false;
@@ -337,41 +345,46 @@ export class LayoutSession {
 	}
 
 	private setDesired(value: LayoutPreferences): void {
+		if (!samePreferences(this.desired, value)) {
+			this.searchOrderRevision++;
+		}
 		this.desired = { ...value };
 		this.controls.updateSliders(this.desired);
 	}
 
-	/** Keep equivalent settings notifications on the same layout selection. */
-	private selectFolders(paths: readonly string[]): boolean {
-		if (sameFolderPaths(paths, this.collapsedFolders)) {
-			return false;
-		}
-		this.collapsedFolders = paths;
-		return this.updateVisibleCollapsed();
-	}
-
-	/** Other vaults can share preferences for paths that have no geometry here. */
-	private updateVisibleCollapsed(): boolean {
-		const visible = this.collapsedFolders.filter((path) =>
-			this.folderOwners.has(path),
+	/** Filter shared paths to this vault and exempt the current search result's ancestors. */
+	private updateVisibleFolders(): boolean {
+		const collapsed = this.collapsedFolders.filter((path) =>
+			this.folderPaths.has(path),
 		);
-		if (sameFolderPaths(visible, this.visibleCollapsed)) {
-			return false;
-		}
-		this.visibleCollapsed = visible;
-		return true;
+		const folded = this.foldedFolders.filter(
+			(path) =>
+				this.folderPaths.has(path) && !this.revealedFolders.has(path),
+		);
+		const changed =
+			!sameFolderPaths(collapsed, this.visibleCollapsed) ||
+			!sameFolderPaths(folded, this.visibleFolded);
+		this.visibleCollapsed = collapsed;
+		this.visibleFolded = folded;
+		return changed;
 	}
 
 	/** Apply saved layout options and report whether they change the visible selection. */
 	private selectOptions({
 		collapsedFolders = this.collapsedFolders,
+		foldedFolders = this.foldedFolders,
 		grid = this.grid,
 		imagePreviews = this.imagePreviews,
 		fileSortOrder = this.fileSortOrder,
 		showNoteProperties = this.showNoteProperties,
 	}: Partial<LayoutOptions> = {}): boolean {
 		const confirmed = this.layoutAnchor?.matches(this);
-		const foldersChanged = this.selectFolders(collapsedFolders);
+		const pathsChanged =
+			!sameFolderPaths(collapsedFolders, this.collapsedFolders) ||
+			!sameFolderPaths(foldedFolders, this.foldedFolders);
+		this.collapsedFolders = collapsedFolders;
+		this.foldedFolders = foldedFolders;
+		const foldersChanged = pathsChanged && this.updateVisibleFolders();
 		const gridChanged = !sameGridPreferences(this.grid, grid);
 		if (gridChanged) {
 			this.grid = grid;
@@ -389,21 +402,29 @@ export class LayoutSession {
 		if (sortChanged || propertiesChanged) {
 			this.syncWorkerSnapshot();
 		}
-		return (
-			foldersChanged ||
-			gridChanged ||
-			sortChanged ||
-			imagesChanged ||
-			propertiesChanged
-		);
+		const otherOptionsChanged =
+			gridChanged || sortChanged || imagesChanged || propertiesChanged;
+		if (pathsChanged || otherOptionsChanged) {
+			this.searchOrderRevision++;
+		}
+		return foldersChanged || otherOptionsChanged;
 	}
 
 	/** Use the latest snapshot for bulk density changes, even before it is rendered. */
 	densityTargets(): { paths: string[]; hasRootFiles: boolean } {
 		return {
-			paths: [...this.folderOwners],
+			paths: [...this.folderPaths],
 			hasRootFiles: this.hasRootFiles,
 		};
+	}
+
+	/** Temporarily exclude folded ancestors from layout without changing saved options. */
+	revealFolders(paths: readonly string[]): Promise<void> {
+		this.revealedFolders = new Set(paths);
+		this.updateVisibleFolders();
+		const fit = this.queuedFit || Boolean(this.flight?.fit);
+		this.clearQueuedPreview();
+		return this.requestLayout(fit, true);
 	}
 
 	finish(
@@ -482,16 +503,18 @@ export class LayoutSession {
 			return;
 		}
 		this.workerSnapshot = next;
+		this.searchOrderRevision++;
+		this.folderPaths = new Set(next.folders);
 		this.folderOwners.clear();
 		this.hasRootFiles = false;
-		for (const note of next.notes) {
-			if (note.folder && note.folder !== "/") {
-				this.folderOwners.add(note.folder);
+		for (const { folder } of next.notes) {
+			if (folder && folder !== "/") {
+				this.folderOwners.add(folder);
 			} else {
 				this.hasRootFiles = true;
 			}
 		}
-		this.updateVisibleCollapsed();
+		this.updateVisibleFolders();
 		this.client.setSnapshot(next);
 	}
 
@@ -507,6 +530,7 @@ export class LayoutSession {
 				selection.visibleCollapsed,
 				this.visibleCollapsed,
 			) &&
+			sameFolderPaths(selection.visibleFolded, this.visibleFolded) &&
 			samePreferences(selection.preferences, this.desired)
 		);
 	}
@@ -526,7 +550,10 @@ export class LayoutSession {
 				this.flight = undefined;
 				this.client.cancel();
 			}
-			this.scene.applyPinPathChanges(this.takePathChanges());
+			this.scene.applyPinPathChanges(
+				this.takePathChanges(),
+				this.snapshot,
+			);
 			this.takeLayoutAnchor(this);
 			this.viewport.resize(fit && !this.pinFitReady);
 			this.setStatus("ready");
@@ -544,7 +571,9 @@ export class LayoutSession {
 			snapshot: this.workerSnapshot,
 			preferences: this.desired,
 			collapsedFolders: this.collapsedFolders,
+			foldedFolders: this.foldedFolders,
 			visibleCollapsed: this.visibleCollapsed,
+			visibleFolded: this.visibleFolded,
 			grid: this.grid,
 			imagePreviews: this.imagePreviews,
 			fileSortOrder: this.fileSortOrder,
@@ -565,12 +594,18 @@ export class LayoutSession {
 				selection.showNoteProperties,
 				selection.grid,
 				selection.preferences.gridColumns,
+				selection.visibleFolded,
 			)
 			.then((layout) => {
 				if (this.flight !== selection) {
 					return;
 				}
-				this.scene.applyLayout(layout, this.takePathChanges());
+				this.scene.applyLayout(
+					layout,
+					selection.imagePreviews,
+					this.takePathChanges(),
+					this.snapshot,
+				);
 				const panelTarget = this.viewport.panelLayoutTarget;
 				if (
 					panelTarget &&
@@ -638,10 +673,48 @@ export class LayoutSession {
 		return selection.settled;
 	}
 
+	/** Refresh control labels with committed modes and the current layout status. */
+	refreshStatus(): void {
+		const folded = new Set(this.foldedFolders);
+		const collapsed = new Set(this.collapsedFolders);
+		const modes = new Set<FolderDisplayMode>();
+		for (const path of this.folderPaths) {
+			modes.add(
+				folded.has(path)
+					? "folded"
+					: collapsed.has(path)
+						? "compact"
+						: "full",
+			);
+		}
+		const allFolded = modes.size === 1 && modes.has("folded");
+		if (!allFolded && this.hasRootFiles) {
+			modes.add(this.grid.rootCollapsed ? "compact" : "full");
+		}
+		const { enabled, exceptions } = this.grid;
+		const ownerCount = this.folderOwners.size + Number(this.hasRootFiles);
+		const overrides = exceptions.filter((path) =>
+			this.folderOwners.has(path),
+		).length;
+		const mixedGrid = overrides > 0 && overrides < ownerCount;
+		const gridIcons = overrides > 0 && !mixedGrid ? !enabled : enabled;
+		this.controls.setStatus(
+			this.status,
+			{
+				mode:
+					modes.size === 1 ? modes.values().next().value : undefined,
+				hasFolders: this.folderPaths.size > 0,
+				hasFiles: ownerCount > 0,
+			},
+			mixedGrid ? "mixed" : gridIcons ? "true" : "false",
+			gridIcons,
+		);
+	}
+
 	private setStatus(status: typeof this.status): void {
 		this.status = status;
 		this.scene.svg.setAttribute("aria-busy", String(status === "busy"));
-		this.controls.setStatus(this.scene.layout, status, this.grid);
+		this.refreshStatus();
 		if (status !== "busy" && this.pinFitReady) {
 			this.queuedPinFit = false;
 			this.fitPinnedSelection();

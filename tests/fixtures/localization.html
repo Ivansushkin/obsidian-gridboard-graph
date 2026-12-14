@@ -102,25 +102,35 @@
 				for (const language of Object.keys(LANGUAGE_NAMES)) {
 					translate = getTranslator(language, "en");
 					graph.localize();
-					const density = host.querySelector(".gg-folder-toggle");
+					const display = host.querySelector(".gg-folder-display");
+					const bulk = host.querySelector(".gg-density-panel");
+					const folder =
+						display.closest("[data-folder]").dataset.folder;
 					assert(
-						density.title === t("collapseFolder") &&
-							density.getAttribute("aria-label") ===
-								t("collapseFolder") +
-									" — " +
-									density.closest("[data-folder]").dataset
-										.folder,
-						`${language}: folder density tooltip and accessible name`,
+						display.getAttribute("aria-label") ===
+							t("displayFolder") &&
+							bulk.getAttribute("aria-label") ===
+								t("displayGraph"),
+						`${language}: display panel names`,
 					);
-					const bulk = host.querySelector(".gg-density-toggle");
-					assert(
-						bulk?.title === t("collapseAll"),
-						`${language}: bulk tooltip`,
-					);
-					assert(
-						bulk?.getAttribute("aria-label") === t("collapseAll"),
-						`${language}: bulk accessible name`,
-					);
+					for (const [mode, localKey, globalKey] of [
+						["full", "displayFull", "displayFullAll"],
+						["compact", "displayCompact", "displayCompactAll"],
+						["folded", "displayHide", "displayHideAll"],
+					]) {
+						const selector = `[data-display-mode="${mode}"]`;
+						const local = display.querySelector(selector);
+						const global = bulk.querySelector(selector);
+						assert(
+							local.title === t(localKey) &&
+								local.getAttribute("aria-label") ===
+									`${t(localKey)} — ${folder}` &&
+								global.title === t(globalKey) &&
+								global.getAttribute("aria-label") ===
+									t(globalKey),
+							`${language}: ${mode} tooltip and accessible name`,
+						);
+					}
 					assert(
 						host.querySelector("h2").textContent ===
 							t("graphSettings"),
@@ -203,9 +213,11 @@
 						".gg-zoom-controls button",
 					);
 					assert(
-						fit.title === t("fitDescription") &&
+						fit.title === `${t("fitDescription")} (Shift+1 / 0)` &&
 							fit.getAttribute("aria-label") ===
-								t("fitDescription"),
+								t("fitDescription") &&
+							fit.getAttribute("aria-keyshortcuts") ===
+								"Shift+1 0",
 						`${language}: fit`,
 					);
 					assert(

@@ -16,6 +16,7 @@ import {
 } from "../layout/file-sort";
 
 export type SearchScope = "all" | "notes" | "folders" | "files";
+export type FolderDisplayMode = "full" | "compact" | "folded";
 
 export interface GridPreferences {
 	enabled: boolean;
@@ -39,6 +40,7 @@ export interface GraphPreferences {
 	searchScope: SearchScope;
 	fileSortOrder: FileSortOrder;
 	collapsedFolders: string[];
+	foldedFolders: string[];
 	imagePreviews: boolean;
 	showNoteProperties: boolean;
 	splitOnOpen: boolean;
@@ -55,6 +57,7 @@ export type LayoutOptions = Pick<
 	"imagePreviews" | "fileSortOrder" | "showNoteProperties" | "grid"
 > & {
 	collapsedFolders: readonly string[];
+	foldedFolders: readonly string[];
 };
 
 export type LayoutPreferenceInput = Omit<LayoutPreferences, "gridColumns"> &
@@ -90,7 +93,7 @@ function isFolderPath(value: unknown): value is string {
 	);
 }
 
-function isCollapsedFolders(value: unknown): value is string[] {
+function isFolderPathSet(value: unknown): value is string[] {
 	if (!Array.isArray(value)) {
 		return false;
 	}
@@ -112,7 +115,7 @@ function isGridPreferences(value: unknown): value is GridPreferences {
 	return (
 		typeof grid.enabled === "boolean" &&
 		typeof grid.rootCollapsed === "boolean" &&
-		isCollapsedFolders(grid.exceptions)
+		isFolderPathSet(grid.exceptions)
 	);
 }
 
@@ -181,6 +184,34 @@ export function updateCollapsedFolders(
 		}
 	}
 	return [...selected].sort();
+}
+
+/** Update only the targeted paths, retaining card density while a folder is hidden. */
+export function updateFolderDisplay(
+	current: Pick<LayoutOptions, "collapsedFolders" | "foldedFolders" | "grid">,
+	paths: readonly string[],
+	mode: FolderDisplayMode,
+	updateRoot = false,
+) {
+	if (mode !== "full" && mode !== "compact" && mode !== "folded") {
+		throw new Error("Invalid folder display mode");
+	}
+	const folded = mode === "folded";
+	const compact = mode === "compact";
+	return {
+		foldedFolders: updateCollapsedFolders(
+			current.foldedFolders,
+			paths,
+			folded,
+		),
+		collapsedFolders: folded
+			? [...current.collapsedFolders]
+			: updateCollapsedFolders(current.collapsedFolders, paths, compact),
+		grid:
+			updateRoot && !folded
+				? { ...current.grid, rootCollapsed: compact }
+				: current.grid,
+	};
 }
 
 /** Accept only the mutually exclusive object types offered by graph search. */
@@ -274,7 +305,13 @@ const preferenceDefinitions: {
 		get defaultValue() {
 			return [];
 		},
-		isValid: isCollapsedFolders,
+		isValid: isFolderPathSet,
+	},
+	foldedFolders: {
+		get defaultValue() {
+			return [];
+		},
+		isValid: isFolderPathSet,
 	},
 	layoutBalance: {
 		defaultValue: DEFAULT_LAYOUT_BALANCE,

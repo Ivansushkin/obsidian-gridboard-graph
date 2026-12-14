@@ -11,10 +11,15 @@ import {
 	isGridCard,
 	remapGraphTarget,
 	type CardMode,
+	type GraphData,
 	type GraphEntityTarget,
 	type GraphPathChange,
 } from "../layout/model";
-import { DEFAULT_SEARCH_SCOPE, type SearchScope } from "../settings/model";
+import {
+	DEFAULT_SEARCH_SCOPE,
+	type FolderDisplayMode,
+	type SearchScope,
+} from "../settings/model";
 import { getFileType } from "../file-types";
 import type { GraphDom } from "./dom";
 import type { Translate } from "../i18n";
@@ -23,7 +28,10 @@ import { NotePropertySummaryView } from "./note-properties";
 import {
 	GraphKeyboardNavigation,
 	type NavigationItem,
+	type SearchNavigationStep,
 } from "./keyboard-navigation";
+import { FolderDisplayControls } from "./folder-display";
+import { matchesGraphSearchText } from "./graph-search";
 
 interface NoteView {
 	mode?: CardMode;
@@ -36,6 +44,7 @@ interface NoteView {
 	pin: HTMLInputElement;
 	pinBox: SVGForeignObjectElement;
 	folderId: string;
+	previewEnabled?: boolean;
 	imagePreview?: SVGForeignObjectElement;
 	properties?: {
 		box: SVGForeignObjectElement;
@@ -52,14 +61,14 @@ interface FolderView {
 	header: HTMLDivElement;
 	label: HTMLDivElement;
 	pin: HTMLInputElement;
-	button?: HTMLButtonElement;
+	display: FolderDisplayControls;
 	gridToggle?: HTMLButtonElement;
-	updateDensityIcon?: (collapsed: boolean) => void;
 	searchText: string[];
 }
 
 export type LayoutAnchorTarget = GraphEntityTarget & {
 	control?: "grid" | "density";
+	displayMode?: FolderDisplayMode;
 };
 export type GraphMenuTarget = GraphEntityTarget | { kind: "root" };
 
@@ -89,12 +98,15 @@ interface SceneActions {
 	imageResource?: (path: string) => string | undefined;
 	openNoteProperties(path: string, pointer?: Point): void;
 	hideNoteProperties(path: string): void;
-	setFolderCollapsed(path: string, collapsed: boolean): void;
+	setFolderDisplay(path: string, mode: FolderDisplayMode): void;
 	setGridMode(enabled: boolean, path: string): void;
-	pinsChanged(hasPins: boolean): void;
-	searchChanged(matches: number | undefined): void;
+	pinsChanged(hasPins: boolean, hasVisiblePins: boolean): void;
 	revealFocus(target: Element): void;
 	returnToSearch(): void;
+	searchNavigate?(
+		step: SearchNavigationStep,
+		focused: GraphEntityTarget,
+	): boolean;
 }
 
 const IMAGE_INSET = 8;
@@ -108,10 +120,37 @@ const FOLDER_HEADER_TOP = 4;
 const PIN_SIZE = 22;
 const PIN_OFFSET = -8;
 const DIMMED_NOTE_OPACITY = 0.2;
+const FOLDER_TINT_OPACITY = 0.1;
+const EMPHASIZED_FOLDER_TINT_OPACITY = 0.16;
+const DIMMED_FOLDER_OPACITY = 0.3;
+const folderTintColors = [
+	"--gg-folder-fill-color",
+	"--gg-folder-match-fill-color",
+	"--gg-folder-pin-fill-color",
+] as const;
+const emptyFolderTint = [0, 0, 0] as const;
 type PinKind = "note" | "folder";
 type MovableGroup = SVGGElement & {
 	moveBefore?(node: Node, before: Node | null): void;
 };
+
+function folderDisplayMode(folder: GridFolder): FolderDisplayMode {
+	return folder.folded ? "folded" : folder.collapsed ? "compact" : "full";
+}
+
+/** Express the composited folder fill as an opaque, theme-aware CSS color. */
+function folderControlSurface(tints: readonly number[]): string {
+	let weight = Math.max(0, 1 - tints.reduce((sum, tint) => sum + tint, 0));
+	let color = "var(--gg-canvas-surface)";
+	for (const [index, tint] of tints.entries()) {
+		if (!tint) {
+			continue;
+		}
+		weight += tint;
+		color = `color-mix(in srgb, var(${folderTintColors[index]!}) ${((tint / weight) * 100).toFixed(5)}%, ${color})`;
+	}
+	return color;
+}
 
 interface HighlightLayers {
 	backgroundNotes: SVGGElement;
@@ -195,8 +234,6 @@ export class GraphScene {
 	private readonly dirtyTagRows = new Set<NotePropertySummaryView>();
 	private readonly folders = new Map<string, FolderView>();
 	private foldersEditable = true;
-	private collapseLabel: string;
-	private expandLabel: string;
 	private readonly pinLabels: Record<PinKind, string>;
 	private readonly edges = new Map<string, SVGPathElement>();
 	private readonly neighbors = new Map<string, Set<string>>();
@@ -241,8 +278,6 @@ export class GraphScene {
 		private readonly signal: AbortSignal,
 		private readonly t: Translate,
 	) {
-		this.collapseLabel = t("collapseFolder");
-		this.expandLabel = t("expandFolder");
 		this.pinLabels = { note: t("pinFile"), folder: t("pinFolder") };
 		this.svg = this.dom.vector("svg", {
 			class: "gg-canvas",
@@ -257,6 +292,7 @@ export class GraphScene {
 			},
 			() => actions.returnToSearch(),
 			signal,
+			(step, focused) => actions.searchNavigate?.(step, focused) ?? false,
 		);
 		const defs = this.dom.vector("defs");
 		for (const [id, size] of [
@@ -282,6 +318,18 @@ export class GraphScene {
 		}
 		this.svg.append(defs);
 		this.stage = this.dom.vector("g", { class: "gg-stage" });
+		this.stage.style.setProperty(
+			"--gg-folder-tint-opacity",
+			String(FOLDER_TINT_OPACITY),
+		);
+		this.stage.style.setProperty(
+			"--gg-folder-emphasis-opacity",
+			String(EMPHASIZED_FOLDER_TINT_OPACITY),
+		);
+		this.stage.style.setProperty(
+			"--gg-folder-dim-opacity",
+			String(DIMMED_FOLDER_OPACITY),
+		);
 		this.svg.append(this.stage);
 		this.frameLayer = this.dom.vector("g", {
 			class: "gg-folder-frames",
@@ -367,10 +415,12 @@ export class GraphScene {
 							id,
 						);
 					} else {
-						this.actions.setFolderCollapsed(
-							id,
-							button.getAttribute("aria-expanded") === "true",
-						);
+						const mode = this.folders
+							.get(id)
+							?.display.modeAt(button);
+						if (mode) {
+							this.actions.setFolderDisplay(id, mode);
+						}
 					}
 				}
 			},
@@ -393,7 +443,7 @@ export class GraphScene {
 					this.folderPins.delete(id);
 				}
 				this.updateFolderPinHighlights();
-				this.actions.pinsChanged(this.hasPins);
+				this.notifyPinsChanged();
 			},
 			{ signal },
 		);
@@ -555,8 +605,10 @@ export class GraphScene {
 			target.control === "grid"
 				? folder.gridToggle
 				: target.control === "density"
-					? folder.button
-					: folder.headerBox;
+					? target.displayMode
+						? folder.display.button(target.displayMode)
+						: folder.display.element
+					: folder.label;
 		return anchor && { bounds: folder.headerBox, anchor };
 	}
 
@@ -582,7 +634,9 @@ export class GraphScene {
 	/** Patch existing SVG elements, capturing focus when the asynchronous scene is applied. */
 	applyLayout(
 		layout: GridLayout,
+		imagePreviews: boolean,
 		pathChanges: readonly GraphPathChange[] = [],
+		canonical?: GraphData,
 	): void {
 		this.finishSearchFades();
 		const activeElement = this.dom.root.ownerDocument.activeElement;
@@ -591,25 +645,27 @@ export class GraphScene {
 		this.incidentEdges.clear();
 		this.neighbors.clear();
 		const byId = new Map(this.layout.notes.map((note) => [note.id, note]));
-		const pinCount = this.pins.size + this.folderPins.size;
 		const hadFolderPins =
 			this.folderPins.size > 0 ||
 			this.creationHighlight?.kind === "folder";
-		const pinsChanged =
-			pathChanges.length > 0 &&
-			this.remapPins(pathChanges, (target) =>
-				target.kind === "folder"
-					? layout.folders.some(({ id }) => id === target.path)
-					: byId.has(target.path),
-			);
+		const exists = (target: GraphEntityTarget): boolean =>
+			target.kind === "folder"
+				? (canonical?.folders.includes(target.path) ??
+					layout.folders.some(({ id }) => id === target.path))
+				: byId.has(target.path) ||
+					(canonical?.notes.some(({ id }) => id === target.path) ??
+						false);
+		const pinsChanged = this.hasPins && this.remapPins(pathChanges, exists);
 		for (const [id, view] of this.nodes) {
 			if (!byId.has(id)) {
 				if (view.properties) {
 					this.dirtyTagRows.delete(view.properties.summary);
 				}
-				view.element.remove();
 				this.nodes.delete(id);
-				this.pins.delete(id);
+				view.element.remove();
+				if (view.properties) {
+					this.actions.hideNoteProperties(id);
+				}
 			}
 		}
 
@@ -671,7 +727,7 @@ export class GraphScene {
 		}
 		const nextCards = new Map<SVGGElement, Element | null>();
 		for (const note of this.layout.notes) {
-			this.renderNote(note);
+			this.renderNote(note, imagePreviews);
 			const card = this.nodes.get(note.id)!.element;
 			const parent = card.parentNode as SVGGElement;
 			const nextCard = nextCards.get(parent);
@@ -690,14 +746,16 @@ export class GraphScene {
 		if (this.focusedId && !byId.has(this.focusedId)) {
 			this.focusedId = undefined;
 		}
-		this.keyboard.replace(this.navigationItems(), activeElement);
+		this.keyboard.replace(this.navigationItems(), activeElement, exists);
 		this.syncVisibleFocus(this.svg.ownerDocument.activeElement);
 		if (this.query) {
 			this.updateSearch();
+		} else {
+			this.updateFolderControlSurfaces();
 		}
 		this.updateActive(true);
-		if (pinsChanged || pinCount !== this.pins.size + this.folderPins.size) {
-			this.actions.pinsChanged(this.hasPins);
+		if (pinsChanged || this.hasPins) {
+			this.notifyPinsChanged();
 		}
 		this.fitNotePropertyTags();
 	}
@@ -717,30 +775,42 @@ export class GraphScene {
 				};
 			},
 		);
-		const folders = this.layout.folders.map(
-			({ id, x, y, contentWidth }): NavigationItem => {
-				const { button, gridToggle, label, pin } =
-					this.folders.get(id)!;
-				return {
-					path: id,
-					kind: "folder",
-					target: button ?? label,
-					gridToggle,
-					pin,
-					box: {
-						x: x + FOLDER.padding,
-						y: y + FOLDER_HEADER_TOP,
-						width: contentWidth,
-						height: FOLDER_HEADER_HEIGHT,
-					},
-				};
-			},
-		);
+		const folders = this.layout.folders.map((folder): NavigationItem => {
+			const { id, x, y, contentWidth, hasDirectFiles, folded } = folder;
+			const { display, gridToggle, label, pin } = this.folders.get(id)!;
+			return {
+				path: id,
+				kind: "folder",
+				target:
+					hasDirectFiles || folded
+						? display.button(folderDisplayMode(folder))
+						: label,
+				gridToggle,
+				pin,
+				displayButtons: display.buttons,
+				box: {
+					x: x + FOLDER.padding,
+					y: y + FOLDER_HEADER_TOP,
+					width: contentWidth,
+					height: folded
+						? FOLDER.foldedHeaderHeight
+						: FOLDER_HEADER_HEIGHT,
+				},
+			};
+		});
 		return [...notes, ...folders];
 	}
 
 	private get hasPins(): boolean {
 		return this.pins.size > 0 || this.folderPins.size > 0;
+	}
+
+	/** Keep fitting available when at least one explicit pin is on the canvas. */
+	private notifyPinsChanged(): void {
+		const visible =
+			[...this.pins].some((path) => this.nodes.has(path)) ||
+			[...this.folderPins].some((path) => this.folders.has(path));
+		this.actions.pinsChanged(this.hasPins, visible);
 	}
 
 	/** Capture the explicit pins addressed by a successful selection fit. */
@@ -764,18 +834,23 @@ export class GraphScene {
 	}
 
 	/** Update explicit pins and visible controls when Obsidian moves or removes a path. */
-	applyPinPathChanges(changes: readonly GraphPathChange[]): void {
+	applyPinPathChanges(
+		changes: readonly GraphPathChange[],
+		canonical?: GraphData,
+	): void {
 		if (
 			changes.length &&
 			this.remapPins(changes, (target) =>
-				(target.kind === "folder" ? this.folders : this.nodes).has(
-					target.path,
-				),
+				target.kind === "folder"
+					? (canonical?.folders.includes(target.path) ??
+						this.folders.has(target.path))
+					: (canonical?.notes.some(({ id }) => id === target.path) ??
+						this.nodes.has(target.path)),
 			)
 		) {
 			this.updateFolderPinHighlights();
 			this.updateActive(true);
-			this.actions.pinsChanged(this.hasPins);
+			this.notifyPinsChanged();
 		}
 	}
 
@@ -821,9 +896,11 @@ export class GraphScene {
 			[this.folderPins, this.folders],
 		] as const) {
 			for (const id of pins) {
-				const view = views.get(id)!;
-				view.pin.checked = false;
-				cleared.push(view.element);
+				const view = views.get(id);
+				if (view) {
+					view.pin.checked = false;
+					cleared.push(view.element);
+				}
 			}
 			pins.clear();
 		}
@@ -834,7 +911,7 @@ export class GraphScene {
 		for (const element of cleared) {
 			element.classList.remove("is-pinned");
 		}
-		this.actions.pinsChanged(false);
+		this.notifyPinsChanged();
 	}
 
 	/** Follow canonical path order, which places each parent before its descendants. */
@@ -883,6 +960,41 @@ export class GraphScene {
 				);
 			}
 		}
+		this.updateFolderControlSurfaces();
+	}
+
+	/** Match the translucent frame stack with a solid surface above graph edges. */
+	private updateFolderControlSurfaces(): void {
+		const byPath = new Map<string, number[]>();
+		for (const { id, parentId } of this.layout.folders) {
+			const { frame, header } = this.folders.get(id)!;
+			const pinned = frame.classList.contains("is-pin-highlighted");
+			const matched = frame.classList.contains("is-match");
+			const dimmed = !pinned && frame.classList.contains("is-dim");
+			const alpha =
+				(pinned || matched
+					? EMPHASIZED_FOLDER_TINT_OPACITY
+					: FOLDER_TINT_OPACITY) *
+				(dimmed ? DIMMED_FOLDER_OPACITY : 1);
+			const parent = parentId === null ? undefined : byPath.get(parentId);
+			const tints = (parent ?? emptyFolderTint).map(
+				(tint) => tint * (1 - alpha),
+			);
+			const index = pinned ? 2 : matched ? 1 : 0;
+			tints[index] = tints[index]! + alpha;
+			byPath.set(id, tints);
+
+			const surface = folderControlSurface(tints);
+			if (
+				header.style.getPropertyValue("--gg-folder-control-surface") !==
+				surface
+			) {
+				header.style.setProperty(
+					"--gg-folder-control-surface",
+					surface,
+				);
+			}
+		}
 	}
 
 	/** Show pin emphasis without updating explicit pins or their controls. */
@@ -909,7 +1021,6 @@ export class GraphScene {
 				view.frame.remove();
 				view.pinOutline.remove();
 				this.folders.delete(id);
-				this.folderPins.delete(id);
 			}
 		}
 		let next = this.folderLayer.firstElementChild;
@@ -924,6 +1035,7 @@ export class GraphScene {
 			}
 			const transform = `translate(${folder.x}, ${folder.y})`;
 			setAttributeIfChanged(view.element, "transform", transform);
+			view.header.classList.toggle("is-folded", folder.folded);
 			for (const rect of [view.frame, view.pinOutline]) {
 				setAttributeIfChanged(rect, "transform", transform);
 				setAttributeIfChanged(rect, "width", String(folder.width));
@@ -933,6 +1045,15 @@ export class GraphScene {
 				view.headerBox,
 				"width",
 				String(folder.contentWidth),
+			);
+			setAttributeIfChanged(
+				view.headerBox,
+				"height",
+				String(
+					folder.folded
+						? FOLDER.foldedHeaderHeight
+						: FOLDER_HEADER_HEIGHT,
+				),
 			);
 			this.updateFolderButton(folder, view);
 			if (view.element === next) {
@@ -966,11 +1087,6 @@ export class GraphScene {
 			rx: "8",
 		});
 		element.append(title);
-		// Match the opaque control surface to the stacked 10% folder backdrops.
-		element.style.setProperty(
-			"--gg-folder-tint",
-			`${100 * (1 - 0.9 ** folder.level)}%`,
-		);
 		element.append(
 			this.dom.vector("rect", {
 				class: "gg-folder-pin-hover",
@@ -999,6 +1115,15 @@ export class GraphScene {
 		label.setAttribute("aria-level", String(folder.level + 1));
 		label.setAttribute("aria-label", folder.id);
 		this.labelContextShortcut(label);
+		const display = new FolderDisplayControls(
+			this.dom,
+			header,
+			this.t,
+			folder.id,
+		);
+		for (const button of display.buttons) {
+			this.labelContextShortcut(button);
+		}
 		const { pin } = this.createPin("folder", element, folder.id);
 		return {
 			element,
@@ -1007,19 +1132,23 @@ export class GraphScene {
 			headerBox,
 			header,
 			label,
+			display,
 			pin,
 			searchText: [folder.id.toLocaleLowerCase()],
 		};
 	}
 
-	/** Reuse each native button while its folder has files of its own. */
+	/** Preserve the three display buttons and add the layout toggle for file owners. */
 	private updateFolderButton(folder: GridFolder, view: FolderView): void {
+		view.display.sync(
+			folderDisplayMode(folder),
+			folder.grid,
+			this.foldersEditable,
+			this.foldersEditable,
+		);
 		if (!folder.hasDirectFiles) {
 			view.gridToggle?.remove();
 			view.gridToggle = undefined;
-			view.button?.remove();
-			view.button = undefined;
-			view.updateDensityIcon = undefined;
 			return;
 		}
 		if (!view.gridToggle) {
@@ -1033,22 +1162,8 @@ export class GraphScene {
 			toggle.setAttribute("aria-disabled", String(!this.foldersEditable));
 			this.labelContextShortcut(toggle);
 			this.dom.addGridIcon(toggle, 16);
+			view.header.insertBefore(toggle, view.display.element);
 			view.gridToggle = toggle;
-		}
-		if (!view.button) {
-			view.button = this.dom.html(
-				"button",
-				"gg-folder-toggle",
-				view.header,
-			);
-			view.button.type = "button";
-			view.button.tabIndex = -1;
-			this.labelContextShortcut(view.button);
-			view.updateDensityIcon = this.dom.addDensityIcon(view.button, 16);
-			view.button.setAttribute(
-				"aria-disabled",
-				String(!this.foldersEditable),
-			);
 		}
 		setAttributeIfChanged(
 			view.gridToggle,
@@ -1056,25 +1171,6 @@ export class GraphScene {
 			String(folder.grid),
 		);
 		this.labelFolderGridButton(view.gridToggle, folder.id);
-		const expanded = String(!folder.collapsed);
-		if (view.button.getAttribute("aria-expanded") !== expanded) {
-			view.button.setAttribute("aria-expanded", expanded);
-			view.updateDensityIcon!(folder.collapsed);
-		}
-		this.labelFolderButton(view.button, folder);
-	}
-
-	private labelFolderButton(
-		button: HTMLButtonElement,
-		folder: GridFolder,
-	): void {
-		const label = folder.grid
-			? this.t(folder.collapsed ? "expandGrid" : "collapseGrid")
-			: folder.collapsed
-				? this.expandLabel
-				: this.collapseLabel;
-		setAttributeIfChanged(button, "title", label);
-		setAttributeIfChanged(button, "aria-label", `${label} — ${folder.id}`);
 	}
 
 	private labelFolderGridButton(
@@ -1107,15 +1203,9 @@ export class GraphScene {
 				}
 			}
 		}
-		const collapse = this.t("collapseFolder");
-		const expand = this.t("expandFolder");
-		this.collapseLabel = collapse;
-		this.expandLabel = expand;
 		for (const folder of this.layout.folders) {
 			const view = this.folders.get(folder.id);
-			if (view?.button) {
-				this.labelFolderButton(view.button, folder);
-			}
+			view?.display.localize();
 			if (view?.gridToggle) {
 				this.labelFolderGridButton(view.gridToggle, folder.id);
 			}
@@ -1127,8 +1217,14 @@ export class GraphScene {
 			return;
 		}
 		this.foldersEditable = editable;
-		for (const view of this.folders.values()) {
-			view.button?.setAttribute("aria-disabled", String(!editable));
+		for (const folder of this.layout.folders) {
+			const view = this.folders.get(folder.id)!;
+			view.display.sync(
+				folderDisplayMode(folder),
+				folder.grid,
+				editable,
+				editable,
+			);
 			view.gridToggle?.setAttribute("aria-disabled", String(!editable));
 		}
 	}
@@ -1385,24 +1481,27 @@ export class GraphScene {
 			signal,
 			capture: true,
 		});
-		this.noteLayer.addEventListener(
-			"error",
-			(event) => {
-				const card = this.noteAt(event.target);
-				const view = this.nodes.get(
-					card?.getAttribute("data-note") ?? "",
-				);
-				if (view?.imagePreview?.contains(event.target as Node)) {
-					view.imagePreview.remove();
-					view.imagePreview = undefined;
-					this.positionNoteHeader(
-						view,
-						view.frame.height.baseVal.value,
-					);
-				}
-			},
-			{ signal, capture: true },
-		);
+		const previewSettled = (event: Event) => {
+			const path = this.noteAt(event.target)?.dataset.note;
+			const view = path && this.nodes.get(path);
+			if (!view || !view.imagePreview?.contains(event.target as Node)) {
+				return;
+			}
+			if (event.type === "error") {
+				view.imagePreview.remove();
+				view.imagePreview = undefined;
+				view.element.classList.toggle("has-grid-image-preview", false);
+				this.positionNoteHeader(view, view.frame.height.baseVal.value);
+			} else if (view.mode && isGridCard(view.mode)) {
+				view.element.classList.add("has-grid-image-preview");
+			}
+		};
+		for (const type of ["load", "error"] as const) {
+			this.noteLayer.addEventListener(type, previewSettled, {
+				signal,
+				capture: true,
+			});
+		}
 		this.noteLayer.addEventListener(
 			"pointerover",
 			(event) => {
@@ -1499,13 +1598,13 @@ export class GraphScene {
 				}
 				this.updateActive(true);
 				card.classList.toggle("is-pinned", pin.checked);
-				this.actions.pinsChanged(this.hasPins);
+				this.notifyPinsChanged();
 			},
 			{ signal },
 		);
 	}
 
-	private renderNote(note: GridNote): void {
+	private renderNote(note: GridNote, imagePreviews: boolean): void {
 		let view = this.nodes.get(note.id);
 		if (!view) {
 			const fileType = getFileType(note.id);
@@ -1586,12 +1685,12 @@ export class GraphScene {
 		view.folderId = note.folder;
 		this.renderNoteProperties(view, note);
 		const height = String(note.height);
-		if (
+		const square = isGridCard(note.mode);
+		const geometryChanged =
 			view.mode !== note.mode ||
-			view.frame.getAttribute("height") !== height
-		) {
+			view.frame.getAttribute("height") !== height;
+		if (geometryChanged) {
 			view.mode = note.mode;
-			const square = isGridCard(note.mode);
 			view.frame.setAttribute("height", height);
 			setAttributeIfChanged(view.frame, "width", String(note.width));
 			setAttributeIfChanged(
@@ -1634,11 +1733,18 @@ export class GraphScene {
 				"y",
 				String(notePinTop(note.height)),
 			);
-			this.updateImagePreview(view, note.id, note.height);
 			view.element.classList.toggle(
 				"is-compact",
 				note.mode === "compact-list",
 			);
+		}
+		const previewEnabled =
+			imagePreviews &&
+			view.element.dataset.fileType === "image" &&
+			(square || (note.mode === "list" && note.height > GRID.height));
+		if (geometryChanged || view.previewEnabled !== previewEnabled) {
+			view.previewEnabled = previewEnabled;
+			this.updateImagePreview(view, note.id, note.height);
 		}
 		setAttributeIfChanged(
 			view.element,
@@ -1743,11 +1849,7 @@ export class GraphScene {
 	/** Replace a visible file resource without changing the scene geometry. */
 	refreshImagePreview(path: string): void {
 		const view = this.nodes.get(path);
-		if (
-			view?.mode === "list" &&
-			view.element.dataset.fileType === "image" &&
-			view.frame.height.baseVal.value > GRID.height
-		) {
+		if (view?.previewEnabled) {
 			this.updateImagePreview(
 				view,
 				path,
@@ -1763,19 +1865,18 @@ export class GraphScene {
 	): void {
 		view.imagePreview?.remove();
 		view.imagePreview = undefined;
-		if (
-			view.mode === "list" &&
-			height > GRID.height &&
-			view.element.dataset.fileType === "image"
-		) {
+		view.element.classList.toggle("has-grid-image-preview", false);
+		if (view.previewEnabled) {
 			this.renderImagePreview(view, path, height);
 		}
 		this.positionNoteHeader(view, height);
 	}
 
-	/** Reserve a compact header when this card has a preview. */
+	/** Reserve a compact header for the list preview. */
 	private positionNoteHeader(view: NoteView, cardHeight: number): void {
-		const headerHeight = view.imagePreview
+		const hasListPreview =
+			view.mode === "list" && Boolean(view.imagePreview);
+		const headerHeight = hasListPreview
 			? IMAGE_HEADER
 			: view.properties
 				? GRID.height
@@ -1803,10 +1904,7 @@ export class GraphScene {
 			"height",
 			String(expandedSquare ? GRID_LABEL_HEIGHT : headerHeight),
 		);
-		view.element.classList.toggle(
-			"has-image-preview",
-			Boolean(view.imagePreview),
-		);
+		view.element.classList.toggle("has-image-preview", hasListPreview);
 	}
 
 	/** Let Chromium load the vault resource when the preview nears the viewport. */
@@ -1819,14 +1917,22 @@ export class GraphScene {
 		if (!resource) {
 			return;
 		}
+		const square = view.mode !== undefined && isGridCard(view.mode);
 		const { box, content } = this.textBox(
 			view.link,
-			"gg-image-preview-content",
-			IMAGE_INSET,
-			IMAGE_HEADER,
-			GRID.width - 2 * IMAGE_INSET,
-			height - IMAGE_HEADER - IMAGE_INSET,
+			square
+				? "gg-image-preview-content gg-grid-image-preview-content"
+				: "gg-image-preview-content",
+			square ? 0 : IMAGE_INSET,
+			square ? 0 : IMAGE_HEADER,
+			square
+				? view.frame.width.baseVal.value
+				: GRID.width - 2 * IMAGE_INSET,
+			square ? height : height - IMAGE_HEADER - IMAGE_INSET,
 		);
+		if (square) {
+			view.link.insertBefore(box, view.frame);
+		}
 		const image = this.dom.html("img", "gg-image-preview", content);
 		image.alt = "";
 		image.loading = "lazy";
@@ -1859,20 +1965,18 @@ export class GraphScene {
 			dim: boolean;
 			fade?: SearchFade;
 		}[] = [];
-		const count = this.keyboard.updateMatches(({ kind, path }) => {
+		this.keyboard.updateMatches(({ kind, path }) => {
 			const view = (kind === "folder" ? this.folders : this.nodes).get(
 				path,
 			)!;
 			const folderFrame = kind === "folder" ? view.frame : undefined;
-			const type = folderFrame
-				? "folders"
-				: /\.md$/i.test(path)
-					? "notes"
-					: "files";
-			const match =
-				searching &&
-				(this.searchScope === "all" || this.searchScope === type) &&
-				view.searchText.some((text) => text.includes(this.query));
+			const match = matchesGraphSearchText(
+				this.query,
+				this.searchScope,
+				kind,
+				path,
+				view.searchText,
+			);
 			const dim = searching && !match;
 			const card = view.element;
 			const fade =
@@ -1895,7 +1999,7 @@ export class GraphScene {
 			card.classList.toggle("is-dim", dim);
 		}
 		this.edgeLayer.classList.toggle("has-search-query", searching);
-		this.actions.searchChanged(searching ? count : undefined);
+		this.updateFolderControlSurfaces();
 	}
 
 	/** Use the rendered alpha when a new query reverses an unfinished fade. */
@@ -1977,7 +2081,9 @@ export class GraphScene {
 		if (!reconcile && transient === this.transientId) {
 			return;
 		}
-		const active = new Set(this.pins);
+		const active = new Set(
+			[...this.pins].filter((path) => this.nodes.has(path)),
+		);
 		if (
 			this.creationHighlight?.kind === "file" &&
 			this.nodes.has(this.creationHighlight.path)
@@ -2041,7 +2147,14 @@ export class GraphScene {
 		dim = card.classList.contains("is-dim"),
 	): void {
 		const layers = this.highlightLayers;
-		if (!layers || !this.noteLayer.contains(card)) {
+		const path = card.dataset.note;
+		// Removing a focused card can synchronously blur it before DOM removal completes.
+		if (
+			!layers ||
+			!path ||
+			this.nodes.get(path)?.element !== card ||
+			!this.noteLayer.contains(card)
+		) {
 			return;
 		}
 		const target = this.noteTarget(card, dim, layers);

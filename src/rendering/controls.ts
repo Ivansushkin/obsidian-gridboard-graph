@@ -1,10 +1,9 @@
 import { FILE_TYPES } from "../file-types";
 import type { Messages, Translate } from "../i18n";
-import type { GridLayout } from "../layout";
 import type { FileSortOrder } from "../layout/file-sort";
 import {
 	DEFAULT_SEARCH_SCOPE,
-	type GridPreferences,
+	type FolderDisplayMode,
 	type LayoutPreferences,
 	type SearchScope,
 } from "../settings/model";
@@ -12,8 +11,9 @@ import {
 	layoutSliders,
 	type LayoutSliderKey,
 } from "../settings/layout-sliders";
-import type { GraphDom } from "./dom";
+import { GraphDom } from "./dom";
 import { FileSortMenu } from "./file-sort-menu";
+import { FolderDisplayControls } from "./folder-display";
 import { PaletteControls } from "./palette-controls";
 import { ReleaseNotesPanel, type LocalizedReleaseNotes } from "./release-notes";
 import { graphShortcut, type GraphShortcut } from "./shortcuts";
@@ -34,7 +34,7 @@ interface ControlActions {
 		value: string,
 	): void;
 	resetPalette(theme: PaletteTheme): void;
-	folders(collapsed: boolean): void;
+	folders(mode: FolderDisplayMode): void;
 	grid(enabled: boolean): void;
 	panel(expanded: boolean): void;
 	input(key: LayoutSliderKey, value: number): void;
@@ -43,6 +43,12 @@ interface ControlActions {
 	fit(): void;
 	fitPins(): void;
 	clearPins(): void;
+}
+
+export interface GraphDisplayStatus {
+	mode?: FolderDisplayMode;
+	hasFolders: boolean;
+	hasFiles: boolean;
 }
 
 /** Render the toolbar, panel and accessible labels without replacing focused controls. */
@@ -75,13 +81,16 @@ export class GraphControls {
 		SearchScope,
 		HTMLButtonElement
 	>();
-	private readonly densityToggle: HTMLButtonElement;
+	private readonly displayControls: FolderDisplayControls;
 	private readonly gridToggle: HTMLButtonElement;
 	private readonly clearPins: HTMLButtonElement;
 	private readonly fit: HTMLButtonElement;
 	private readonly fitPins: HTMLButtonElement;
-	private readonly updateDensityIcon: (collapsed: boolean) => void;
-	private densityAction: "collapseAll" | "expandAll" | undefined;
+	private displayStatus: GraphDisplayStatus = {
+		hasFolders: false,
+		hasFiles: false,
+	};
+	private gridIcons = false;
 	private editable = true;
 
 	constructor(
@@ -112,21 +121,22 @@ export class GraphControls {
 		this.gridToggle.classList.add("gg-grid-toggle");
 		this.gridToggle.setAttribute("aria-pressed", "false");
 		this.dom.addGridIcon(this.gridToggle, 18);
-		this.densityToggle = this.button(
+		this.displayControls = new FolderDisplayControls(
+			this.dom,
 			quickActionsPanel,
-			"",
-			undefined,
-			() => {
-				if (this.editable && this.densityAction) {
-					this.actions.folders(this.densityAction === "collapseAll");
+			this.t,
+		);
+		this.displayControls.element.addEventListener(
+			"click",
+			(event) => {
+				const mode = this.displayControls.modeAt(event.target);
+				if (mode) {
+					this.actions.folders(mode);
 				}
 			},
+			{ signal },
 		);
-		this.densityToggle.classList.add("gg-density-toggle");
-		this.updateDensityIcon = this.dom.addDensityIcon(
-			this.densityToggle,
-			18,
-		);
+		this.updateDisplayControls();
 		this.fileSortMenu = new FileSortMenu(
 			this.dom,
 			quickActionsPanel,
@@ -178,7 +188,7 @@ export class GraphControls {
 		this.fitPins = this.shortcutButton(zoom, "fitPins");
 		this.fitPins.classList.add("gg-fit-pins");
 		this.addFitIcon(this.fitPins, true);
-		this.setHasPins(false);
+		this.setPinAvailability(false, false);
 		const panels = this.dom.html("div", "gg-right-panels", buttons);
 		if (actions.dismissReleaseNotes) {
 			this.releaseNotes = new ReleaseNotesPanel(
@@ -291,6 +301,7 @@ export class GraphControls {
 			this.t,
 			(text) => {
 				paletteTheme.textContent = text;
+				this.refreshDisplaySurfaces();
 			},
 		);
 		const folderColorInput = this.addColorPicker(palette, "folderColor");
@@ -315,6 +326,59 @@ export class GraphControls {
 			this.viewport,
 		);
 		this.layoutStatus.setAttribute("role", "status");
+	}
+
+	/** Resolve translucent theme colors over the painted backgrounds behind the graph. */
+	private refreshDisplaySurfaces(): void {
+		const root = this.dom.root;
+		const window = root.ownerDocument.defaultView;
+		const canvas = GraphDom.canvas(root);
+		canvas.width = canvas.height = 1;
+		const context = canvas.getContext("2d", { willReadFrequently: true });
+		if (!window || !context) {
+			return;
+		}
+		const style = window.getComputedStyle(root);
+		const paint = (color: string) => {
+			if (color.trim()) {
+				context.fillStyle = color;
+				context.fillRect(0, 0, 1, 1);
+			}
+		};
+		const sample = () => context.getImageData(0, 0, 1, 1).data;
+		const rgb = ([red, green, blue]: Uint8ClampedArray) =>
+			`rgb(${red} ${green} ${blue})`;
+		const setSurface = (name: string, value: string) => {
+			if (root.style.getPropertyValue(name) !== value) {
+				root.style.setProperty(name, value);
+			}
+		};
+		paint(style.backgroundColor);
+		const translucent = sample()[3] !== 255;
+		if (translucent) {
+			context.globalCompositeOperation = "destination-over";
+			for (
+				let parent = root.parentElement;
+				parent && sample()[3] !== 255;
+				parent = parent.parentElement
+			) {
+				paint(window.getComputedStyle(parent).backgroundColor);
+			}
+			paint(style.getPropertyValue("--color-base-00"));
+			paint(style.getPropertyValue("--gg-fallback-bg"));
+		}
+		const canvasSurface = rgb(sample());
+		context.globalCompositeOperation = "source-over";
+		context.clearRect(0, 0, 1, 1);
+		paint(style.getPropertyValue("--gg-panel"));
+		const translucentPanel = sample()[3] !== 255;
+		if (translucentPanel) {
+			context.globalCompositeOperation = "destination-over";
+			paint(canvasSurface);
+		}
+		const panelSurface = translucentPanel ? rgb(sample()) : "";
+		setSurface("--gg-canvas-surface", translucent ? canvasSurface : "");
+		setSurface("--gg-display-surface", panelSurface);
 	}
 
 	/** Build the search field and its persistent category controls. */
@@ -579,7 +643,7 @@ export class GraphControls {
 		this.labelPanelToggle();
 		this.labelGridToggle();
 		this.releaseNotes?.localize();
-		this.updateDensityToggle();
+		this.displayControls.localize();
 		this.fileSortMenu.localize();
 		this.palette.localize();
 		this.setSearchMatches(this.searchMatches);
@@ -610,37 +674,16 @@ export class GraphControls {
 	}
 
 	setStatus(
-		layout: GridLayout,
 		state: "busy" | "failed" | "ready",
-		grid: GridPreferences,
+		display: GraphDisplayStatus,
+		grid: "true" | "false" | "mixed",
+		gridIcons: boolean,
 	): void {
-		let action: typeof this.densityAction = layout.hasRootFiles
-			? grid.rootCollapsed
-				? "expandAll"
-				: "collapseAll"
-			: undefined;
-		let on = layout.hasRootFiles && grid.enabled;
-		let off = layout.hasRootFiles && !grid.enabled;
-		const exceptions = new Set(grid.exceptions);
-		for (const folder of layout.folders) {
-			if (folder.hasDirectFiles) {
-				const enabled = grid.enabled !== exceptions.has(folder.id);
-				on ||= enabled;
-				off ||= !enabled;
-				if (action !== "collapseAll") {
-					action = folder.collapsed ? "expandAll" : "collapseAll";
-				}
-			}
-		}
-		this.gridToggle.setAttribute(
-			"aria-pressed",
-			on && off ? "mixed" : String(on || (!off && grid.enabled)),
-		);
+		this.gridToggle.setAttribute("aria-pressed", grid);
 		this.labelGridToggle();
-		if (action !== this.densityAction) {
-			this.densityAction = action;
-			this.updateDensityToggle();
-		}
+		this.displayStatus = display;
+		this.gridIcons = gridIcons;
+		this.updateDisplayControls();
 		this.layoutStatus.textContent =
 			state === "ready"
 				? ""
@@ -655,7 +698,11 @@ export class GraphControls {
 
 	/** Use the same actions and pin availability for buttons and shortcuts. */
 	runShortcut(action: GraphShortcut): boolean {
-		if (action !== "fit" && this.fitPins.hidden) {
+		if (
+			(action === "fitPins" && this.fitPins.hidden) ||
+			(action === "clearPins" &&
+				this.clearPins.getAttribute("aria-disabled") === "true")
+		) {
 			return false;
 		}
 		this.actions[action]();
@@ -678,16 +725,21 @@ export class GraphControls {
 		return button;
 	}
 
-	/** Keep focus on a visible control when the last pin is cleared. */
-	setHasPins(hasPins: boolean): void {
-		this.clearPins.setAttribute("aria-disabled", String(!hasPins));
+	/** Keep clearing available for hidden pins and move focus before hiding Fit. */
+	setPinAvailability(hasPins: boolean, hasVisiblePins: boolean): void {
+		const clearDisabled = String(!hasPins);
+		if (this.clearPins.getAttribute("aria-disabled") !== clearDisabled) {
+			this.clearPins.setAttribute("aria-disabled", clearDisabled);
+		}
 		if (
-			!hasPins &&
+			!hasVisiblePins &&
 			this.fitPins.ownerDocument.activeElement === this.fitPins
 		) {
 			this.fit.focus();
 		}
-		this.fitPins.hidden = !hasPins;
+		if (this.fitPins.hidden === hasVisiblePins) {
+			this.fitPins.hidden = !hasVisiblePins;
+		}
 	}
 
 	/** Use the same frame for both actions, with a centered dot for pinned items. */
@@ -738,7 +790,7 @@ export class GraphControls {
 		this.editable = editable;
 		this.gridToggle.setAttribute("aria-disabled", String(!editable));
 		this.fileSortMenu.setEditable(editable);
-		this.updateDensityToggle();
+		this.updateDisplayControls();
 		this.imagePreviewsToggle.setAttribute(
 			"aria-disabled",
 			String(!editable),
@@ -771,15 +823,14 @@ export class GraphControls {
 		this.gridToggle.setAttribute("aria-label", this.t("squareGrid"));
 	}
 
-	private updateDensityToggle(): void {
-		const label = this.t(this.densityAction ?? "collapseAll");
-		this.densityToggle.title = label;
-		this.densityToggle.setAttribute("aria-label", label);
-		this.densityToggle.setAttribute(
-			"aria-disabled",
-			String(!this.editable || !this.densityAction),
+	private updateDisplayControls(): void {
+		const { mode, hasFolders, hasFiles } = this.displayStatus;
+		this.displayControls.sync(
+			mode,
+			this.gridIcons,
+			this.editable && (hasFiles || hasFolders),
+			this.editable && hasFolders,
 		);
-		this.updateDensityIcon(this.densityAction === "expandAll");
 	}
 
 	/** Retain text targets so language changes never replace focused elements. */

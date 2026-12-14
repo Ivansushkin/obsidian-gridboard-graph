@@ -169,7 +169,7 @@ export async function runControls({ check, checkGraph }) {
 	await checkGraph(
 		"file sort menu follows folder density and reorders cards without moving the camera",
 		async ({ host, graph }) => {
-			const density = host.querySelector(".gg-density-toggle");
+			const density = host.querySelector(".gg-density-panel");
 			const menuButton = host.querySelector(".gg-file-sort-toggle");
 			assert(
 				density.nextElementSibling === menuButton,
@@ -390,7 +390,7 @@ export async function runControls({ check, checkGraph }) {
 			const fit = buttons.querySelector(
 				'[aria-label="Вписать граф в окно"]',
 			);
-			const density = buttons.querySelector(".gg-density-toggle");
+			const density = buttons.querySelector(".gg-density-panel");
 			const sort = buttons.querySelector(".gg-file-sort-toggle");
 			const viewport = host.querySelector(".gg-viewport");
 			const viewportBounds = viewport.getBoundingClientRect();

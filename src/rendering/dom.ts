@@ -1,3 +1,5 @@
+import type { FolderDisplayMode } from "../settings/model";
+
 /** Build controls and SVG elements in the current document, including after window adoption. */
 export class GraphDom {
 	private static readonly fragments = new WeakMap<
@@ -71,29 +73,41 @@ export class GraphDom {
 		button.append(icon);
 	}
 
-	/** Mount one reusable glyph and update its arrows to indicate the next density action. */
+	/** Draw the selected layout's density glyphs and the shared Hide glyph. */
 	addDensityIcon(
 		button: HTMLButtonElement,
+		mode: FolderDisplayMode,
 		size: number,
-	): (collapsed: boolean) => void {
-		const icon = this.strokeIcon(2, {
+	): void {
+		const icon = this.strokeIcon(1.7, {
 			width: String(size),
 			height: String(size),
 		});
-		const arrows = this.vector("path");
-		icon.append(
-			arrows,
-			this.vector("path", { d: "M2 12h2m4 0h2m4 0h2m4 0h2" }),
-		);
-		button.append(icon);
-		return (collapsed) => {
-			arrows.setAttribute(
-				"d",
-				collapsed
-					? "M12 8V2m-3 3 3-3 3 3M12 16v6m-3-3 3 3 3-3"
-					: "M12 2v6M9 5l3 3 3-3M12 22v-6m-3 3 3-3 3 3",
+		if (mode === "folded") {
+			icon.append(
+				this.vector("path", {
+					d: "M3 5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z M3 9h18 m-12 7 3-3 3 3",
+				}),
 			);
-		};
+		} else {
+			icon.append(
+				this.vector("path", {
+					class: "gg-density-icon-grid",
+					d:
+						mode === "full"
+							? "M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z"
+							: "M3 3h18v18H3z M3 9h18 M3 15h18 M9 3v18 M15 3v18",
+				}),
+				this.vector("path", {
+					class: "gg-density-icon-list",
+					d:
+						mode === "full"
+							? "M3 4h18v7H3z M3 14h18v6H3z"
+							: "M3 5h18 M3 10h18 M3 15h18 M3 20h18",
+				}),
+			);
+		}
+		button.append(icon);
 	}
 
 	/** Build a decorative icon that inherits its control's text color. */

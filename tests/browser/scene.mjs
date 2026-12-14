@@ -4,21 +4,27 @@ export async function runScene({ checkGraph }) {
 	await checkGraph(
 		"bulk density compacts root-only lists and stays selected when switching layouts",
 		async ({ host }) => {
-			const density = host.querySelector(".gg-density-toggle");
+			const density = host.querySelector(".gg-density-panel");
+			const full = density.querySelector('[data-display-mode="full"]');
+			const compact = density.querySelector(
+				'[data-display-mode="compact"]',
+			);
+			const hide = density.querySelector('[data-display-mode="folded"]');
 			const grid = host.querySelector(".gg-grid-toggle");
 			const card = host.querySelector(
 				'[data-note="Root.md"] .gg-note-card',
 			);
 			assert(
-				density.getAttribute("aria-disabled") === "false" &&
-					density.title === "Свернуть все",
-				"a root-only list must offer the bulk density action",
+				full.getAttribute("aria-pressed") === "true" &&
+					compact.getAttribute("aria-disabled") === "false" &&
+					hide.getAttribute("aria-disabled") === "true",
+				"a root-only list must offer density but disable hiding",
 			);
-			density.click();
+			compact.click();
 			await settle(host);
 			assert(
 				card.height.baseVal.value === 24 &&
-					density.title === "Развернуть все",
+					compact.getAttribute("aria-pressed") === "true",
 				"bulk collapse skipped the list root",
 			);
 			grid.click();
@@ -27,7 +33,7 @@ export async function runScene({ checkGraph }) {
 			grid.click();
 			await settle(host);
 			assert(card.height.baseVal.value === 24, "list lost root density");
-			density.click();
+			full.click();
 			await settle(host);
 			assert(
 				card.height.baseVal.value === 48,
@@ -50,7 +56,9 @@ export async function runScene({ checkGraph }) {
 					"true",
 				"expected a pending layout before collapsing",
 			);
-			host.querySelector(".gg-density-toggle").click();
+			host.querySelector(
+				'.gg-density-panel [data-display-mode="compact"]',
+			).click();
 			await pending;
 			await settle(host);
 			const card = host.querySelector(
@@ -88,22 +96,23 @@ export async function runScene({ checkGraph }) {
 					global.title === "Показать сеткой",
 				"list mode should offer the grid at both levels",
 			);
-			const globalDensity = host.querySelector(".gg-density-toggle");
-			const density = host.querySelector(
-				'[data-folder="A"] .gg-folder-toggle',
+			const globalPanel = host.querySelector(".gg-density-panel");
+			const localPanel = host.querySelector(
+				'[data-folder="A"] .gg-folder-display',
 			);
-			const matchesDensityStyle = (button, densityButton) => {
-				const style = getComputedStyle(button);
-				const densityStyle = getComputedStyle(densityButton);
-				return (
-					style.color === densityStyle.color &&
-					style.backgroundColor === densityStyle.backgroundColor
-				);
-			};
+			const globalDensity = globalPanel.querySelector(
+				'[data-display-mode="compact"]',
+			);
+			const density = localPanel.querySelector(
+				'[data-display-mode="compact"]',
+			);
+			const getIcons = (panel) =>
+				[...panel.querySelectorAll("button")].map(glyph);
+			const listIcons = getIcons(localPanel);
 			assert(
-				matchesDensityStyle(global, globalDensity) &&
-					matchesDensityStyle(local, density),
-				"list mode should use the same colors as the density controls",
+				new Set(listIcons).size === 3 &&
+					getIcons(globalPanel).join("|") === listIcons.join("|"),
+				"both list panels must use the same three distinct icons",
 			);
 			const first = host.querySelector('[data-note="A/1.md"]');
 			const last = host.querySelector('[data-note="A/4.md"]');
@@ -133,10 +142,13 @@ export async function runScene({ checkGraph }) {
 				"toolbar did not reflect the folder override",
 			);
 			local.blur();
+			const gridIcons = getIcons(localPanel);
 			assert(
-				matchesDensityStyle(global, globalDensity) &&
-					matchesDensityStyle(local, density),
-				"mixed toolbar and grid folder should use neutral colors",
+				gridIcons[0] !== listIcons[0] &&
+					gridIcons[1] !== listIcons[1] &&
+					gridIcons[2] === listIcons[2] &&
+					getIcons(globalPanel).join("|") === listIcons.join("|"),
+				"switching one folder changes its Full and Compact icons but preserves Hide",
 			);
 			const listGlyph = glyph(local);
 			assert(
@@ -233,9 +245,9 @@ export async function runScene({ checkGraph }) {
 				"grid mode should offer the list at both levels",
 			);
 			assert(
-				matchesDensityStyle(global, globalDensity) &&
-					matchesDensityStyle(local, density),
-				"grid mode should use the same colors as the density controls",
+				getIcons(globalPanel).join("|") === gridIcons.join("|") &&
+					density.getAttribute("aria-pressed") === "true",
+				"grid mode changed the local density or used different toolbar icons",
 			);
 			globalDensity.click();
 			await settle(host);
@@ -294,7 +306,7 @@ export async function runScene({ checkGraph }) {
 				'[data-folder="Sparse"] .gg-folder-header',
 			);
 			const sparseLabel = sparseHeader.querySelector(".gg-folder-label");
-			const density = sparseHeader.querySelector(".gg-folder-toggle");
+			const density = sparseHeader.querySelector(".gg-folder-display");
 			assert(
 				sparseWidth < width() &&
 					sparseLabel.clientWidth >= sparseLabel.scrollWidth &&
@@ -341,7 +353,9 @@ export async function runScene({ checkGraph }) {
 				"Escape did not restore the saved width",
 			);
 			host.querySelector(".gg-settings-toggle").click();
-			host.querySelector('[data-folder="A"] .gg-folder-toggle').click();
+			host.querySelector(
+				'[data-folder="A"] [data-display-mode="compact"]',
+			).click();
 			await settle(host);
 			assert(width() === 245, "compact frame did not shrink");
 			host.querySelector(".gg-settings-toggle").click();
@@ -352,7 +366,9 @@ export async function runScene({ checkGraph }) {
 				width() === 470 && slider.value === "6",
 				"compact grid did not save six columns",
 			);
-			host.querySelector('[data-folder="A"] .gg-folder-toggle').click();
+			host.querySelector(
+				'[data-folder="A"] [data-display-mode="full"]',
+			).click();
 			await settle(host);
 			assert(
 				width() === 620 && slider.value === "6",
@@ -677,7 +693,7 @@ export async function runScene({ checkGraph }) {
 				"non-secondary click opened the menu",
 			);
 			assert(opened.path === "", "right-click opened a file");
-			nested.querySelector(".gg-folder-toggle").click();
+			nested.querySelector('[data-display-mode="compact"]').click();
 			await settle(host);
 			const attachment = card("A/B/file.pdf");
 			assert(
@@ -1129,7 +1145,7 @@ export async function runScene({ checkGraph }) {
 					`wrong heading gap in ${folder}`,
 				);
 				const button =
-					heading.parentElement.querySelector(".gg-folder-toggle");
+					heading.parentElement.querySelector(".gg-folder-display");
 				const frame = host.querySelector(
 					`[data-folder-frame="${folder}"]`,
 				);
@@ -1153,14 +1169,156 @@ export async function runScene({ checkGraph }) {
 		},
 	);
 
+	const nested = Array.from({ length: 8 }, (_, index) =>
+		Array.from({ length: index }, (_, depth) => `Layer ${depth + 1}`)
+			.concat(index === 7 ? "Target" : `Layer ${index + 1}`)
+			.join("/"),
+	);
+	await checkGraph(
+		"deep folder controls match the stacked fills and keep visible icons",
+		({ host, graph }) => {
+			const path = nested.at(-1);
+			const folder = host.querySelector(`[data-folder="${path}"]`);
+			const group = folder.querySelector(".gg-folder-display");
+			const toggle = folder.querySelector(".gg-folder-grid-toggle");
+			const active = group.querySelector('[aria-pressed="true"]');
+			const search = host.querySelector(".gg-search");
+			const context = document.createElement("canvas").getContext("2d");
+			const channels = () => [...context.getImageData(0, 0, 1, 1).data];
+			const pixel = (color) => {
+				context.clearRect(0, 0, 1, 1);
+				context.fillStyle = color;
+				context.fillRect(0, 0, 1, 1);
+				return channels();
+			};
+			const luminance = (color) =>
+				color.slice(0, 3).reduce((sum, channel, index) => {
+					const relative = channel / 255;
+					const linear =
+						relative <= 0.04045
+							? relative / 12.92
+							: ((relative + 0.055) / 1.055) ** 2.4;
+					return sum + linear * [0.2126, 0.7152, 0.0722][index];
+				}, 0);
+			function verify() {
+				pixel(getComputedStyle(host).backgroundColor);
+				context.fillStyle = getComputedStyle(
+					host.querySelector(".gg-root"),
+				).backgroundColor;
+				context.fillRect(0, 0, 1, 1);
+				let expected = channels().slice(0, 3);
+				for (const ancestor of nested) {
+					const frame = host.querySelector(
+						`[data-folder-frame="${ancestor}"]`,
+					);
+					const style = getComputedStyle(frame);
+					const alpha =
+						(pixel(style.fill)[3] / 255) * Number(style.opacity);
+					const tint = pixel(`rgb(from ${style.fill} r g b / 1)`);
+					expected = expected.map(
+						(channel, index) =>
+							channel * (1 - alpha) + tint[index] * alpha,
+					);
+				}
+				const surface = pixel(getComputedStyle(group).backgroundColor);
+				const switchSurface = pixel(
+					getComputedStyle(toggle).backgroundColor,
+				);
+				assert(
+					surface[3] === 255 &&
+						surface
+							.slice(0, 3)
+							.every(
+								(channel, index) =>
+									Math.abs(
+										channel - Math.round(expected[index]),
+									) <= 2,
+							) &&
+						switchSurface.join() === surface.join(),
+					`expected a shared folder surface ${expected.map(Math.round)}. Got group ${surface} and switch ${switchSurface}`,
+				);
+				const style = getComputedStyle(active);
+				const selected = pixel(style.backgroundColor);
+				const ink = luminance(pixel(style.color));
+				const fill = luminance(selected);
+				assert(
+					selected.some(
+						(channel, index) => channel !== surface[index],
+					) &&
+						(Math.max(ink, fill) + 0.05) /
+							(Math.min(ink, fill) + 0.05) >=
+							3,
+					"the selected folder action lost its fill or readable icon",
+				);
+			}
+			for (const [light, background, color] of [
+				[true, "#ffffff", "#9070bd"],
+				[false, "#1c1c1c", "#ffffff"],
+			]) {
+				host.classList.toggle("theme-light", light);
+				host.classList.toggle("theme-dark", !light);
+				host.style.setProperty("--background-primary", background);
+				graph.setColorOverrides({
+					light: { folder: color },
+					dark: { folder: color },
+				});
+				verify();
+				search.value = "Target";
+				search.dispatchEvent(new Event("input"));
+				verify();
+				const pin = host.querySelector(
+					'[data-folder="Layer 1"] .gg-folder-pin',
+				);
+				pin.click();
+				verify();
+				pin.click();
+				search.value = "";
+				search.dispatchEvent(new Event("input"));
+			}
+			host.style.backgroundColor = "#000";
+			host.style.setProperty(
+				"--background-primary",
+				"rgb(255 255 255 / 50%)",
+			);
+			host.style.setProperty(
+				"--background-secondary",
+				"rgb(255 255 255 / 25%)",
+			);
+			graph.refreshPalette();
+			verify();
+			const toolbar = host.querySelector(".gg-density-panel");
+			const toolbarSurface = pixel(
+				getComputedStyle(toolbar).backgroundColor,
+			);
+			assert(
+				toolbarSurface[3] === 255 &&
+					toolbarSurface
+						.slice(0, 3)
+						.every((channel) => Math.abs(channel - 160) <= 1),
+				"the translucent toolbar panel did not blend over the canvas color",
+			);
+		},
+		{
+			folders: nested,
+			notes: [note(`${nested.at(-1)}/entry.md`)],
+			links: [],
+		},
+	);
+
 	await checkGraph(
 		"folder buttons compact direct files independently and restore the same scene",
 		async ({ host, graph, opened }) => {
-			const parent = host.querySelector(
-				'[data-folder="A"] .gg-folder-toggle',
+			const parentGroup = host.querySelector(
+				'[data-folder="A"] .gg-folder-display',
+			);
+			const parent = parentGroup.querySelector(
+				'[data-display-mode="compact"]',
+			);
+			const full = parentGroup.querySelector(
+				'[data-display-mode="full"]',
 			);
 			const child = host.querySelector(
-				'[data-folder="A/B"] .gg-folder-toggle',
+				'[data-folder="A/B"] .gg-folder-display',
 			);
 			const card = host.querySelector('[data-note="A/one.md"]');
 			const frame = card.querySelector("rect");
@@ -1168,15 +1326,30 @@ export async function runScene({ checkGraph }) {
 				'[data-note="A/B/two.md"] rect',
 			);
 			assert(
-				parent &&
-					child &&
-					!host.querySelector('[data-folder="Empty"] button'),
+				parentGroup.querySelectorAll("button").length === 3 &&
+					child.querySelectorAll("button").length === 3 &&
+					host.querySelector(
+						'[data-folder="Empty"] [data-display-mode="folded"]',
+					) &&
+					!host.querySelector(
+						'[data-folder="Empty"] .gg-folder-grid-toggle',
+					),
 				"incorrect folder controls",
 			);
 			const camera = host
 				.querySelector(".gg-stage")
 				.getAttribute("transform");
 			const y = card.getAttribute("transform");
+			const bulkFull = host.querySelector(
+				'.gg-density-panel [data-display-mode="full"]',
+			);
+			const pixel = document.createElement("canvas").getContext("2d");
+			const sample = (color) => {
+				pixel.clearRect(0, 0, 1, 1);
+				pixel.fillStyle = color;
+				pixel.fillRect(0, 0, 1, 1);
+				return pixel.getImageData(0, 0, 1, 1).data.join(",");
+			};
 			parent.focus({ focusVisible: true });
 			for (const [accent, panel, ink] of [
 				["#ffffff", "#f5f5f5", "rgb(35, 35, 35)"],
@@ -1190,12 +1363,28 @@ export async function runScene({ checkGraph }) {
 				});
 				const style = getComputedStyle(parent);
 				assert(
-					style.color === ink &&
-						style.outlineColor === ink &&
+					sample(style.color) === sample(style.outlineColor) &&
 						style.outlineStyle === "solid",
 					"extreme folder color obscures the density icon or keyboard focus",
 				);
 			}
+			host.style.setProperty("--interactive-accent", "#c4b3ff");
+			bulkFull.focus({ focusVisible: true });
+			assert(
+				getComputedStyle(bulkFull).outlineColor ===
+					getComputedStyle(bulkFull).color &&
+					sample(getComputedStyle(bulkFull).backgroundColor) !==
+						sample(
+							getComputedStyle(bulkFull.parentElement)
+								.backgroundColor,
+						) &&
+					sample(getComputedStyle(full).backgroundColor) !==
+						sample(getComputedStyle(parentGroup).backgroundColor) &&
+					getComputedStyle(bulkFull, "::after").content === "none" &&
+					getComputedStyle(full, "::after").content === "none",
+				"selection should be marked by fill and focus must use a readable color",
+			);
+			host.style.removeProperty("--interactive-accent");
 			host.style.removeProperty("--background-secondary");
 			host.style.removeProperty("--text-normal");
 			graph.setColorOverrides({ light: {}, dark: {} });
@@ -1208,16 +1397,16 @@ export async function runScene({ checkGraph }) {
 				.querySelector(".gg-folder-label");
 			const headingWidth = heading.getBoundingClientRect().width;
 			const icon = parent.querySelector("svg");
-			const arrows = icon?.querySelector("path");
+			const glyph = icon?.querySelector("path");
 			assert(
-				arrows &&
+				glyph &&
 					icon.getAttribute("aria-hidden") === "true" &&
 					parent.textContent === "" &&
 					getComputedStyle(parent).borderTopStyle === "none" &&
-					getComputedStyle(parent).width === "28px",
+					getComputedStyle(parent).width === "24px",
 				"expected a compact, borderless density icon",
 			);
-			const compress = arrows.getAttribute("d");
+			const compress = glyph.getAttribute("d");
 			parent.focus();
 			graph.setSettingsState(true, true);
 			assert(
@@ -1226,14 +1415,13 @@ export async function runScene({ checkGraph }) {
 				),
 				"disabled or search-dimmed folder button allows edges to show through",
 			);
-			const pixel = document.createElement("canvas").getContext("2d");
 			for (const themePanel of [
 				"rgba(20, 20, 20, 0.4)",
 				"rgba(245, 245, 245, 0.6)",
 			]) {
 				host.style.setProperty("--background-secondary", themePanel);
 				pixel.clearRect(0, 0, 1, 1);
-				pixel.fillStyle = getComputedStyle(parent).backgroundColor;
+				pixel.fillStyle = getComputedStyle(parentGroup).backgroundColor;
 				pixel.fillRect(0, 0, 1, 1);
 				assert(
 					pixel.getImageData(0, 0, 1, 1).data[3] === 255,
@@ -1250,9 +1438,9 @@ export async function runScene({ checkGraph }) {
 			);
 			graph.setSettingsState(true, false);
 			assert(
-				parent.title === "Уплотнить список" &&
-					parent.getAttribute("aria-label") ===
-						"Уплотнить список — A",
+				parent.title === "Сжатый" &&
+					parent.getAttribute("aria-label") === "Сжатый — A" &&
+					full.getAttribute("aria-pressed") === "true",
 				"incorrect initial folder label",
 			);
 			parent.click();
@@ -1263,14 +1451,13 @@ export async function runScene({ checkGraph }) {
 					Math.abs(
 						heading.getBoundingClientRect().width - headingWidth,
 					) < 0.05 &&
-					arrows.getAttribute("d") !== compress,
-				"changing density resized the header or did not change its arrows",
+					glyph.getAttribute("d") === compress,
+				"changing density resized the header or redrew its icons",
 			);
 			const text = card.querySelector(".gg-note-label-text");
 			assert(
-				parent.title === "Вернуть карточки" &&
-					parent.getAttribute("aria-label") ===
-						"Вернуть карточки — A" &&
+				parent.getAttribute("aria-pressed") === "true" &&
+					full.getAttribute("aria-pressed") === "false" &&
 					document.activeElement === parent,
 				"toggle lost state or focus",
 			);
@@ -1286,7 +1473,7 @@ export async function runScene({ checkGraph }) {
 			);
 			assert(
 				Math.abs(
-					parent.getBoundingClientRect().right -
+					parentGroup.getBoundingClientRect().right -
 						frame.getBoundingClientRect().right,
 				) < 0.1,
 				"folder control outside its file column",
@@ -1300,12 +1487,10 @@ export async function runScene({ checkGraph }) {
 			);
 			card.dispatchEvent(new MouseEvent("click", { bubbles: true }));
 			assert(opened.path === "A/one.md", "compact file cannot be opened");
-			parent.click();
+			full.click();
 			await settle(host);
 			assert(
-				parent.title === "Уплотнить список" &&
-					parent.getAttribute("aria-label") ===
-						"Уплотнить список — A" &&
+				full.getAttribute("aria-pressed") === "true" &&
 					card.getAttribute("transform") === y &&
 					frame.height.baseVal.value === 48,
 				"expanding failed to restore the original position and size",
@@ -1323,9 +1508,16 @@ export async function runScene({ checkGraph }) {
 			await graph.setData(data);
 			const settings = host.querySelector(".gg-settings-toggle");
 			const panel = host.querySelector(".gg-settings-panel");
-			const bulk = host.querySelector(".gg-density-toggle");
+			const bulkGroup = host.querySelector(".gg-density-panel");
+			const bulk = bulkGroup.querySelector(
+				'[data-display-mode="compact"]',
+			);
+			const full = bulkGroup.querySelector('[data-display-mode="full"]');
+			const hide = bulkGroup.querySelector(
+				'[data-display-mode="folded"]',
+			);
 			assert(
-				bulk &&
+				bulkGroup.querySelectorAll("button").length === 3 &&
 					panel.hidden &&
 					!panel.contains(bulk) &&
 					bulk.querySelector("svg") &&
@@ -1346,7 +1538,10 @@ export async function runScene({ checkGraph }) {
 				"unavailable bulk action accepted input",
 			);
 			graph.setSettingsState(true, false);
-			assert(bulk.title === "Свернуть все", "wrong initial action");
+			assert(
+				full.getAttribute("aria-pressed") === "true",
+				"wrong initial selection",
+			);
 			const glyph = bulk.querySelector("path");
 			const inward = glyph.getAttribute("d");
 			bulk.focus();
@@ -1354,11 +1549,14 @@ export async function runScene({ checkGraph }) {
 			await settle(host);
 			assert(
 				panel.hidden &&
-					bulk.title === "Развернуть все" &&
-					glyph.getAttribute("d") !== inward,
-				"density action did not update in place",
+					bulk.getAttribute("aria-pressed") === "true" &&
+					bulk.querySelector("path") === glyph &&
+					glyph.getAttribute("d") === inward,
+				"density selection did not update in place",
 			);
-			const folderButton = host.querySelector(".gg-folder-toggle");
+			const folderButton = host.querySelector(
+				'.gg-folder-display [data-display-mode="compact"]',
+			);
 			const folderIcon = folderButton.firstChild;
 			graph.localize();
 			const panelToggle = host.querySelector(".gg-settings-toggle");
@@ -1366,7 +1564,7 @@ export async function runScene({ checkGraph }) {
 				panelToggle.title === "Открыть настройки графа" &&
 					panelToggle.getAttribute("aria-label") ===
 						panelToggle.title &&
-					folderButton.title === "Вернуть карточки" &&
+					folderButton.title === "Сжатый" &&
 					folderButton.firstChild === folderIcon,
 				"refresh rewrote the folder icon or mislabeled the open settings panel",
 			);
@@ -1388,24 +1586,22 @@ export async function runScene({ checkGraph }) {
 				"new folder inherited a past bulk command or changed existing cards",
 			);
 			assert(
-				bulk.title === "Свернуть все",
-				"new folder did not restore the mixed-state action",
+				!bulkGroup.querySelector('[aria-pressed="true"]'),
+				"new folder did not clear the selection for mixed modes",
 			);
 			bulk.click();
 			await settle(host);
 			assert(
-				height("New/f.md") === 24 && bulk.title === "Развернуть все",
+				height("New/f.md") === 24 &&
+					bulk.getAttribute("aria-pressed") === "true",
 				"mixed state did not compact remaining folders",
 			);
 			settings.click();
 			assert(
-				!panel.hidden &&
-					!panel.querySelector(
-						".gg-collapse-all, .gg-expand-all, .gg-density-toggle",
-					),
+				!panel.hidden && !panel.querySelector(".gg-density-panel"),
 				"settings still contains bulk density actions",
 			);
-			bulk.click();
+			full.click();
 			await settle(host);
 			assert(
 				[...host.querySelectorAll(".gg-note-card")].every(
@@ -1419,8 +1615,15 @@ export async function runScene({ checkGraph }) {
 				links: [],
 			});
 			assert(
-				bulk.getAttribute("aria-disabled") === "true",
-				"bulk button enabled without files",
+				hide.getAttribute("aria-disabled") === "false",
+				"folders without files cannot be hidden",
+			);
+			await graph.setData({ folders: [], notes: [], links: [] });
+			assert(
+				[...bulkGroup.querySelectorAll("button")].every(
+					(button) => button.getAttribute("aria-disabled") === "true",
+				),
+				"an empty graph still offered a bulk mode",
 			);
 		},
 	);
@@ -1559,7 +1762,9 @@ export async function runScene({ checkGraph }) {
 					);
 				}
 			}
-			host.querySelector(".gg-folder-toggle").click();
+			host.querySelector(
+				'.gg-folder-display [data-display-mode="compact"]',
+			).click();
 			await settle(host);
 			const longCard = host.querySelector('[data-note="A/file-3.md"]');
 			const line = longCard.querySelector(".gg-note-label-text");

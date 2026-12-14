@@ -1,9 +1,11 @@
 import {
 	normalizePreferences,
 	updateCollapsedFolders,
+	updateFolderDisplay,
 	updateGridMode,
 	validatePreferencesPatch,
 	type GraphPreferences,
+	type FolderDisplayMode,
 	type SettingsSnapshot,
 } from "./model";
 import {
@@ -113,6 +115,18 @@ export class SettingsStore {
 				collapsed,
 			),
 		}));
+	}
+
+	/** Apply a display mode to the current scope in one transaction. */
+	async setFoldersDisplay(
+		paths: readonly string[],
+		mode: FolderDisplayMode,
+		expectedScopeRevision: number,
+		updateRoot = false,
+	): Promise<SettingsSnapshot> {
+		return this.transact(expectedScopeRevision, (current) =>
+			updateFolderDisplay(current, paths, mode, updateRoot),
+		);
 	}
 
 	/** Merge a folder grid override with the committed settings in the active scope. */

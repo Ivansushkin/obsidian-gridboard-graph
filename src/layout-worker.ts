@@ -32,6 +32,7 @@ self.onmessage = (event: MessageEvent<LayoutWorkerRequest>) => {
 				request.showNoteProperties,
 				request.grid,
 				request.gridColumns,
+				request.foldedFolders,
 			),
 		};
 	} catch {
