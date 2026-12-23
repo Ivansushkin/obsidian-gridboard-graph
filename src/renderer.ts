@@ -29,6 +29,7 @@ import {
 import type { LayoutSliderKey } from "./settings/layout-sliders";
 import { GraphControls } from "./rendering/controls";
 import { GraphDom } from "./rendering/dom";
+import { GraphFileDrop, type FileDropActions } from "./rendering/file-drop";
 import { GraphSearch } from "./rendering/graph-search";
 import { NotePropertiesDialog } from "./rendering/note-properties";
 import type { NoteProperties, NotePropertySummary } from "./note-properties";
@@ -42,7 +43,7 @@ import { GraphViewport } from "./rendering/viewport";
 import { matchGraphShortcut } from "./rendering/shortcuts";
 import type { LocalizedReleaseNotes } from "./rendering/release-notes";
 
-interface GraphActions {
+interface GraphActions extends FileDropActions {
 	open: (id: string, newLeaf: boolean) => void;
 	hover?: (id: string, event: MouseEvent, target: SVGElement) => void;
 	contextMenu?: GraphContextMenuAction;
@@ -265,6 +266,17 @@ export class GraphRenderer {
 			this.controls,
 			this.abort.signal,
 		);
+		if (actions.beginMove || actions.importFiles) {
+			new GraphFileDrop(
+				dom,
+				this.scene,
+				this.viewport,
+				this.layout,
+				actions,
+				t,
+				this.abort.signal,
+			);
+		}
 		this.controls.viewport.addEventListener(
 			"keydown",
 			(event) => this.onGraphShortcut(event),
@@ -328,9 +340,9 @@ export class GraphRenderer {
 	/** Update the release overlay without touching graph geometry or camera state. */
 	setReleaseNotes(
 		notes: LocalizedReleaseNotes | undefined,
-		canDismiss: boolean,
+		autoShow: boolean,
 	): void {
-		this.controls.setReleaseNotes(notes, canDismiss);
+		this.controls.panels.updateRelease(notes, autoShow);
 	}
 
 	/** Apply the host's committed and transient choices in one transition per view. */
@@ -546,6 +558,17 @@ export class GraphRenderer {
 		} catch {
 			// The host reports storage failures and confirms the palette on success.
 		}
+	}
+
+	/** Let an active graph handle Escape before focus has entered its toolbar. */
+	closeUnfocusedPanel(): boolean {
+		return (
+			!this.disposed &&
+			!this.propertiesDialog.path &&
+			!this.actions.isContextMenuOpen?.() &&
+			!this.scene.svg.classList.contains("is-transferring") &&
+			this.controls.panels.closeActive()
+		);
 	}
 
 	/** Focus this view's search field when the host invokes its find shortcut. */
@@ -798,11 +821,17 @@ export class GraphRenderer {
 		refresh?: () => void,
 		origin?: GraphEntityTarget,
 	): (target: GraphEntityTarget) => void {
-		return this.layout.captureCreationReveal(refresh, origin);
+		const reveal = this.layout.captureEntityReveal(refresh, origin);
+		return (target) => reveal([target]);
+	}
+
+	/** Pan to the surviving targets after a vault edit without changing zoom. */
+	capturePanReveal(refresh?: () => void, origin?: GraphEntityTarget) {
+		return this.layout.captureEntityReveal(refresh, origin, "pan");
 	}
 
 	resize(): void {
-		this.controls.syncSettingsDismissal();
+		this.controls.panels.syncDocument();
 		this.controls.palette.refreshTheme();
 		this.scene.fitNotePropertyTags();
 		this.viewport.resize();

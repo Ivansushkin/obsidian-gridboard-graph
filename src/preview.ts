@@ -1,5 +1,7 @@
+import releaseNotes from "./release-notes.json";
 import { GraphRenderer } from "./renderer";
 import { GraphDom } from "./rendering/dom";
+import { localizeReleaseNotes } from "./rendering/release-notes";
 import type { GraphData } from "./layout";
 import {
 	summarizeNoteProperties,
@@ -250,6 +252,10 @@ function localize(): void {
 	document.title = t("previewTitle");
 	updateStatus();
 	graph.localize();
+	graph.setReleaseNotes(
+		localizeReleaseNotes(releaseNotes, document.documentElement.lang),
+		false,
+	);
 }
 
 localize();

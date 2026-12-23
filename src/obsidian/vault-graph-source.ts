@@ -141,6 +141,11 @@ export class VaultGraphSource {
 
 	constructor(private readonly app: App) {}
 
+	/** Include vault events that have not yet reached any graph tab. */
+	get pendingPathChanges(): readonly GraphPathChange[] {
+		return this.pathChanges;
+	}
+
 	/** Deliver the current snapshot immediately and stop observing after the last view closes. */
 	subscribe(
 		listener: GraphListener,
@@ -232,8 +237,8 @@ export class VaultGraphSource {
 		}
 	}
 
-	/** Publish the finished creation, including every descendant of a copied folder. */
-	refreshAfterCreation(): void {
+	/** Publish the finished edit, including every descendant of a copied or moved folder. */
+	refreshAfterEdit(): void {
 		if (this.listeners.size) {
 			this.publishSnapshot(this.updateSnapshot());
 		}

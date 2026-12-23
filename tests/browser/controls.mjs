@@ -140,7 +140,7 @@ export async function runControls({ check, checkGraph }) {
 				const panel = container.querySelector(".gg-settings-panel");
 				assert(
 					!panel.querySelector("kbd"),
-					"the shortcut reference should be exclusive to Obsidian settings",
+					"the shortcut reference belongs in the separate help panel",
 				);
 				const fit = container.querySelector(
 					'[aria-label="Вписать граф в окно"]',
@@ -199,7 +199,9 @@ export async function runControls({ check, checkGraph }) {
 				card.classList.contains("is-match"),
 				"search did not highlight card",
 			);
-			host.querySelector(".gg-zoom-controls button").click();
+			host.querySelector(
+				".gg-zoom-controls button:not(.gg-panel-toggle)",
+			).click();
 			const camera = stage.getAttribute("transform");
 
 			menuButton.focus();
@@ -432,6 +434,16 @@ export async function runControls({ check, checkGraph }) {
 							(zoomBounds[index - 1] ?? settingsBounds).bottom,
 				),
 				"zoom in, percentage, zoom out and Fit must stack under settings",
+			);
+			const shortcuts = zoom
+				.querySelector(".gg-shortcuts-toggle")
+				.getBoundingClientRect();
+			const innerGap = zoomBounds[1].top - zoomBounds[0].bottom;
+			const before = zoomBounds[0].top - shortcuts.bottom;
+			const after = zoomBounds[3].top - zoomBounds[2].bottom;
+			assert(
+				before > innerGap && Math.abs(before - after) < 1,
+				"the zoom group needs equal spacing from shortcuts and Fit",
 			);
 			const stage = host.querySelector(".gg-stage");
 			fit.click();
@@ -1478,8 +1490,14 @@ export async function runControls({ check, checkGraph }) {
 							bounds.left >= hostBounds.left,
 						`${width}x${height}: settings extend beyond pane`,
 					);
+					const body = panel.querySelector(".gg-settings-body");
+					const close = panel.querySelector(".gg-panel-close");
+					const closeOffset = () =>
+						close.getBoundingClientRect().top -
+						panel.getBoundingClientRect().top;
+					const initialOffset = closeOffset();
 					assert(
-						panel.scrollHeight > panel.clientHeight,
+						body.scrollHeight > body.clientHeight,
 						"short panel did not scroll",
 					);
 					panel.querySelector("summary").click();
@@ -1488,11 +1506,19 @@ export async function runControls({ check, checkGraph }) {
 					);
 					lastControl.scrollIntoView({ block: "nearest" });
 					const controlBounds = lastControl.getBoundingClientRect();
-					const visibleBounds = panel.getBoundingClientRect();
+					const visibleBounds = body.getBoundingClientRect();
 					assert(
 						controlBounds.top >= visibleBounds.top &&
 							controlBounds.bottom <= visibleBounds.bottom,
 						`${width}x${height}: last setting unreachable`,
+					);
+					assert(
+						closeOffset() === initialOffset &&
+							visibleBounds.left +
+								body.clientWidth -
+								controlBounds.right >=
+								12,
+						`${width}x${height}: scrolling hid the close button or covered the color picker`,
 					);
 					toggle.click();
 					assert(

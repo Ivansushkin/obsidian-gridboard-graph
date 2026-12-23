@@ -15,7 +15,7 @@ import { GraphDom } from "./dom";
 import { FileSortMenu } from "./file-sort-menu";
 import { FolderDisplayControls } from "./folder-display";
 import { PaletteControls } from "./palette-controls";
-import { ReleaseNotesPanel, type LocalizedReleaseNotes } from "./release-notes";
+import { GraphPanels } from "./panels";
 import { graphShortcut, type GraphShortcut } from "./shortcuts";
 import type { PaletteSlot, PaletteTheme } from "../settings/palette";
 
@@ -68,11 +68,7 @@ export class GraphControls {
 		LayoutSliderKey,
 		{ input: HTMLInputElement; output: HTMLOutputElement }
 	>();
-	private readonly settingsToggle: HTMLButtonElement;
-	private readonly settingsPanel: HTMLElement;
-	private settingsDocument?: Document;
-	private readonly releaseNotes?: ReleaseNotesPanel;
-	private readonly buttons: HTMLElement;
+	readonly panels: GraphPanels;
 	private readonly imagePreviewsToggle: HTMLButtonElement;
 	private readonly notePropertiesToggle: HTMLButtonElement;
 	private readonly splitOnOpenToggle?: HTMLButtonElement;
@@ -105,7 +101,6 @@ export class GraphControls {
 		const controls = this.dom.html("div", "gg-controls", this.viewport);
 		this.overlay = controls;
 		const buttons = this.dom.html("div", "gg-view-buttons", controls);
-		this.buttons = buttons;
 		const quickActionsPanel = this.dom.html(
 			"div",
 			"gg-quick-actions-panel",
@@ -168,75 +163,33 @@ export class GraphControls {
 		);
 		this.searchStatus.setAttribute("role", "status");
 		this.addSearchControls();
-		this.settingsToggle = this.button(buttons, "", undefined, () => {
-			this.setPanelExpanded(this.settingsPanel.hidden);
-		});
-		this.settingsToggle.classList.add("gg-settings-toggle");
-		const icon = this.dom.strokeIcon(1.6);
-		icon.append(
-			this.dom.vector("path", {
-				d: "M4 7h4m4 0h8M4 17h8m4 0h4M8 4v6m8 4v6",
-			}),
-		);
-		this.settingsToggle.append(icon);
 		const zoom = this.dom.html("div", "gg-zoom-controls", buttons);
-		this.button(zoom, "+", "zoomIn", () => this.actions.zoom(1.2));
-		this.zoomLabel = this.dom.html("span", "gg-zoom-label", zoom);
-		this.button(zoom, "−", "zoomOut", () => this.actions.zoom(1 / 1.2));
+		this.panels = new GraphPanels(
+			dom,
+			this.viewport,
+			buttons,
+			zoom,
+			markerId,
+			t,
+			signal,
+			(open) => {
+				if (open) {
+					this.palette.refreshTheme(true);
+				}
+				actions.panel(open);
+			},
+			actions.dismissReleaseNotes,
+		);
+		const scale = this.dom.html("div", "gg-zoom-level", zoom);
+		this.button(scale, "+", "zoomIn", () => this.actions.zoom(1.2));
+		this.zoomLabel = this.dom.html("span", "gg-zoom-label", scale);
+		this.button(scale, "−", "zoomOut", () => this.actions.zoom(1 / 1.2));
 		this.fit = this.shortcutButton(zoom, "fit");
 		this.addFitIcon(this.fit, false);
 		this.fitPins = this.shortcutButton(zoom, "fitPins");
 		this.fitPins.classList.add("gg-fit-pins");
 		this.addFitIcon(this.fitPins, true);
 		this.setPinAvailability(false, false);
-		const panels = this.dom.html("div", "gg-right-panels", buttons);
-		if (actions.dismissReleaseNotes) {
-			this.releaseNotes = new ReleaseNotesPanel(
-				this.dom,
-				panels,
-				markerId,
-				this.t,
-				actions.dismissReleaseNotes,
-				this.signal,
-			);
-		}
-		this.settingsPanel = this.dom.html(
-			"section",
-			"gg-settings-panel",
-			panels,
-		);
-		this.settingsPanel.id = `${markerId}-settings`;
-		this.settingsPanel.hidden = true;
-		this.settingsToggle.setAttribute(
-			"aria-controls",
-			this.settingsPanel.id,
-		);
-		this.settingsToggle.setAttribute("aria-expanded", "false");
-		const heading = this.dom.html(
-			"h2",
-			"gg-settings-heading",
-			this.settingsPanel,
-		);
-		heading.id = `${this.settingsPanel.id}-heading`;
-		this.label(heading, "graphSettings");
-		this.settingsPanel.setAttribute("aria-labelledby", heading.id);
-		controls.addEventListener(
-			"keydown",
-			(event) => {
-				if (
-					event.key === "Escape" &&
-					!event.repeat &&
-					!event.isComposing &&
-					!this.settingsPanel.hidden &&
-					!this.searchPanel.contains(event.target as Node)
-				) {
-					event.preventDefault();
-					event.stopPropagation();
-					this.setPanelExpanded(false);
-				}
-			},
-			{ signal: this.signal },
-		);
 		const layoutSettings = this.addSettingsSection("settingsLayout");
 		this.addSlider(layoutSettings, "layoutBalance");
 		this.addSlider(layoutSettings, "blockSpacing");
@@ -277,7 +230,7 @@ export class GraphControls {
 		const colorSettings = this.dom.html(
 			"details",
 			"gg-settings-section gg-color-settings",
-			this.settingsPanel,
+			this.panels.settings.body,
 		);
 		const colorSummary = this.dom.html(
 			"summary",
@@ -457,19 +410,13 @@ export class GraphControls {
 	focusSearch(): boolean {
 		const document = this.searchInput.ownerDocument;
 		if (
-			!this.settingsPanel.hidden &&
 			document.defaultView?.getComputedStyle(this.searchInput)
 				.visibility === "hidden"
 		) {
-			this.setPanelExpanded(false);
+			this.panels.dismissForFocus();
 		}
 		this.searchInput.focus({ preventScroll: true });
 		return document.activeElement === this.searchInput;
-	}
-
-	/** Clear an overlay that covers the keyboard target without taking its focus. */
-	dismissSettingsForGraphFocus(): void {
-		this.setPanelExpanded(false, false);
 	}
 
 	/** Attach a labeled native color input to the panel lifecycle. */
@@ -492,10 +439,10 @@ export class GraphControls {
 		const section = this.dom.html(
 			"section",
 			"gg-settings-section",
-			this.settingsPanel,
+			this.panels.settings.body,
 		);
 		const heading = this.dom.html("h3", "gg-settings-heading", section);
-		heading.id = `${this.settingsPanel.id}-${key}`;
+		heading.id = `${this.panels.settings.element.id}-${key}`;
 		this.label(heading, key);
 		section.setAttribute("aria-labelledby", heading.id);
 		return section;
@@ -573,76 +520,9 @@ export class GraphControls {
 			input.setAttribute("aria-valuetext", label);
 		}
 	}
-	/** Keep outside clicks bound to the document that owns the graph pane. */
-	syncSettingsDismissal(): void {
-		const document = this.settingsPanel.ownerDocument;
-		if (document === this.settingsDocument) {
-			return;
-		}
-		this.settingsDocument?.removeEventListener(
-			"click",
-			this.dismissOutsideSettings,
-			true,
-		);
-		this.settingsDocument = document;
-		document.addEventListener("click", this.dismissOutsideSettings, {
-			capture: true,
-			signal: this.signal,
-		});
-	}
-
-	private readonly dismissOutsideSettings = (event: MouseEvent): void => {
-		if (
-			this.settingsPanel.hidden ||
-			event.currentTarget !== this.settingsPanel.ownerDocument
-		) {
-			return;
-		}
-		const path = event.composedPath();
-		if (
-			!path.includes(this.settingsPanel) &&
-			!path.includes(this.settingsToggle)
-		) {
-			this.setPanelExpanded(false, false);
-		}
-	};
-
-	/** Toggle only the overlay, preserving the graph scene and every control's value. */
-	private setPanelExpanded(expanded: boolean, focusToggle = true): void {
-		this.settingsPanel.hidden = !expanded;
-		this.buttons.classList.toggle("is-settings-open", expanded);
-		this.settingsToggle.setAttribute("aria-expanded", String(expanded));
-		this.labelPanelToggle();
-		if (expanded) {
-			this.syncSettingsDismissal();
-			this.settingsPanel.scrollTop = 0;
-			this.palette.refreshTheme(true);
-			const firstControl = this.settingsPanel.querySelector<HTMLElement>(
-				':is(input, button):enabled:not([aria-disabled="true"]), summary',
-			);
-			(firstControl ?? this.settingsToggle).focus({
-				preventScroll: firstControl?.tagName !== "SUMMARY",
-			});
-		} else if (focusToggle) {
-			this.settingsToggle.focus({ preventScroll: true });
-		}
-		this.actions.panel(expanded);
-	}
-
-	private labelPanelToggle(): void {
-		const label = this.t(
-			this.settingsPanel.hidden
-				? "openGraphSettings"
-				: "closeGraphSettings",
-		);
-		this.settingsToggle.title = label;
-		this.settingsToggle.setAttribute("aria-label", label);
-	}
-
 	localize(): void {
-		this.labelPanelToggle();
+		this.panels.localize();
 		this.labelGridToggle();
-		this.releaseNotes?.localize();
 		this.displayControls.localize();
 		this.fileSortMenu.localize();
 		this.palette.localize();
@@ -650,13 +530,6 @@ export class GraphControls {
 		for (const update of this.labels) {
 			update();
 		}
-	}
-
-	setReleaseNotes(
-		notes: LocalizedReleaseNotes | undefined,
-		canDismiss: boolean,
-	): void {
-		this.releaseNotes?.update(notes, canDismiss, this.settingsToggle);
 	}
 
 	/** Keep the live region mounted and announce only a changed status. */

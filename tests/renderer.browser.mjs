@@ -5,6 +5,7 @@ import { runNoteProperties } from "./browser/note-properties.mjs";
 import { runReleaseNotes } from "./browser/release-notes.mjs";
 import { runImagePreviews } from "./browser/image-previews.mjs";
 import { runScene } from "./browser/scene.mjs";
+import { runFileDrop } from "./browser/file-drop.mjs";
 import { runSearchFocus } from "./browser/search-focus.mjs";
 import { runPins } from "./browser/pins.mjs";
 import { runKeyboardNavigation } from "./browser/keyboard-navigation.mjs";
@@ -45,6 +46,7 @@ async function runChecks() {
 	await runControls(suite);
 	await runLayoutPreview(suite);
 	await runScene(suite);
+	await runFileDrop(suite);
 	await runSearchFocus(suite);
 	await runKeyboardNavigation(suite);
 	await runPins(suite);

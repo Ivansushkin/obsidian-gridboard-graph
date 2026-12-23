@@ -1,15 +1,19 @@
 {
-	"version": "1.5.0",
+	"version": "1.6.0",
 	"en": [
-		"Choose Full, Compact, or Hide in a folder header or in the graph toolbar.",
-		"Hide leaves the folder header with room for two lines. Hiding all folders keeps the vault root files visible.",
-		"Search finds items in hidden folders and temporarily reveals the path to the selected result.",
-		"Image previews fill square cards in both Full and Compact grid views."
+		"Hold Shift and drag a file card or folder name to move it. Press Escape to cancel.",
+		"Hold Shift and drag any pinned item to move all pinned files and folders in this tab.",
+		"Drag files or folders from your desktop onto the graph to copy them into the vault.",
+		"If a name is taken, Grid Board adds a number and keeps both items.",
+		"The graph keeps your zoom when you import, move, or delete items.",
+		"Use the buttons above the zoom controls to reopen What’s new or view keyboard shortcuts."
 	],
 	"ru": [
-		"Выберите «Полный», «Сжатый» или «Скрыть» в заголовке папки или на панели графа.",
-		"В режиме «Скрыть» название папки может занимать две строки. При сворачивании всех папок корневые файлы остаются на графе.",
-		"Поиск находит файлы и папки внутри свернутых веток и временно раскрывает путь к выбранному результату.",
-		"Превью изображений заполняют квадратные карточки в полном и сжатом режимах сетки."
+		"Зажмите Shift и потяните за карточку файла или название папки. Для отмены нажмите Escape.",
+		"Чтобы переместить все закреплённые файлы и папки во вкладке, перетащите любой из них с зажатым Shift.",
+		"Перетащите файлы или папки с рабочего стола на граф, чтобы скопировать их в хранилище.",
+		"Если имя занято, Grid Board добавит номер и сохранит оба объекта.",
+		"При импорте, перемещении и удалении масштаб графа сохраняется.",
+		"Над кнопками масштаба можно снова открыть «Что нового» или посмотреть горячие клавиши."
 	]
 }

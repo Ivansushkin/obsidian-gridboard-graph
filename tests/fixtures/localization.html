@@ -61,6 +61,10 @@
 			let writer;
 			try {
 				await graph.setData(data);
+				graph.setReleaseNotes(
+					{ version: "1.6.0", language: "en", points: ["Example"] },
+					false,
+				);
 				assert(
 					host.querySelector("h2").textContent === "Graph settings",
 					"initial language is applied",
@@ -137,6 +141,21 @@
 						`${language}: title`,
 					);
 					assert(
+						host.querySelector(".gg-release-notes-toggle").title ===
+							t("openReleaseNotes") &&
+							host.querySelector(".gg-release-notes-heading")
+								.textContent ===
+								t("releaseNotesTitle", { version: "1.6.0" }) &&
+							host.querySelector(".gg-shortcuts-toggle").title ===
+								t("settingsShortcuts") &&
+							host.querySelector(
+								".gg-shortcuts-panel .gg-panel-close",
+							).title === t("closeShortcuts") &&
+							host.querySelector(".gg-shortcuts-list dt")
+								.textContent === t("shortcutMove"),
+						`${language}: panel buttons and shortcut reference`,
+					);
+					assert(
 						search.placeholder === t("searchPlaceholder") &&
 							search.getAttribute("aria-label") ===
 								t("searchLabel"),
@@ -210,7 +229,7 @@
 						`${language}: level headers stay absent`,
 					);
 					const [zoomIn, zoomOut, fit] = host.querySelectorAll(
-						".gg-zoom-controls button",
+						".gg-zoom-controls button:not(.gg-panel-toggle)",
 					);
 					assert(
 						fit.title === `${t("fitDescription")} (Shift+1 / 0)` &&

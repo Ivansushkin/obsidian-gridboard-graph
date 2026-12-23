@@ -7,11 +7,9 @@ from lists to square cards.
 
 **English** · [Русский](README_RU.md)
 
-[Installation](#installation) · [Getting started](#getting-started) · [Pins](#pins-and-connections) · [Layout](#layout-and-appearance) · [Keyboard shortcuts](#keyboard-navigation)
+[Installation](#installation) · [Getting started](#getting-started) · [Drag and drop](#drag-and-drop) · [Pins](#pins-and-connections) · [Layout](#layout-and-appearance) · [Keyboard shortcuts](#keyboard-navigation)
 
 ![Overview of a vault in Grid Board with nested folders, linked notes, file attachments, and image previews](docs/media/gridboard-vault-overview.png)
-
-_An example vault with 47 cards, 10 folders, and 24 links._
 
 ## Installation
 
@@ -36,6 +34,49 @@ You can also select **Add to Obsidian** on the
 3. **Explore the graph.** Drag the background to pan. Scroll or use the zoom
    buttons to change the scale. Select **Fit graph to window** to see the
    whole vault.
+
+Above the zoom controls, choose **Graph settings**, **What’s new**, or
+**Keyboard shortcuts**. Click the highlighted button again to close its
+panel, or choose another panel.
+
+**What’s new** opens automatically after an update. Once you close it or
+switch panels, use the **What’s new** button to reread that release’s notes.
+
+## Drag and drop
+
+- **From your computer.** Drag files or folders onto the graph. Grid Board
+  copies them into the vault, including subfolders. The originals stay in place.
+- **Within the graph.** Hold `Shift` and drag a file card or folder name.
+  Release the mouse button first to move the item. To cancel, release
+  `Shift` first or press `Escape`.
+- **As a group.** Hold `Shift` and drag a pinned item to move all pinned files
+  and folders in this tab, including hidden ones. The number beside the pointer
+  shows the group size.
+
+**Where to drop.** Drop on a folder header, inside its frame, or on one of
+its file cards. For the vault root, drop on the background or a root file
+card. Check the path beside the pointer before releasing the mouse button.
+
+Hover over a collapsed folder to open it temporarily. Drag near the edge
+of the graph to pan.
+
+![Destination path under the pointer while importing a file into Routes](docs/media/gridboard-drop.png)
+
+The graph keeps your zoom. When you drop items into a folder, the graph
+shows that folder if the group includes notes or won’t fit in the window.
+
+**If a name is taken**, Grid Board adds a number, such as `Map 1.pdf`.
+Folders with the same name stay separate. Imports leave note contents
+unchanged, so check links if a file was renamed. Moves within the vault
+follow Obsidian’s link update settings.
+
+**What you can import.** Grid Board accepts any file type. It skips names
+starting with a dot, `Thumbs.db`, and `desktop.ini`. Files hidden only by a
+system attribute can still be copied. If a copied file is missing from the
+graph, check **Show all file types** in Obsidian.
+
+If Grid Board can’t copy or move an item, it continues with the others.
+Select **Details** in the notification to see what went wrong.
 
 ## Pins and connections
 
@@ -62,7 +103,7 @@ cards. Use **Show as list** to switch back.
 
 ![The same vault in grid view, with square cards for notes, PDFs, images, and other attachments](docs/media/gridboard-grid-view.png)
 
-_Grid view with up to three cards per row. Archive is compact and Transport and access plans is hidden._
+_In this example, each folder shows up to three cards per row._
 
 - **Folder display.** Choose **Full**, **Compact**, or **Hide** in a folder
   header. **Hide** leaves a header with up to two lines for the folder name
@@ -101,12 +142,17 @@ Right-click a file or folder for its Obsidian context menu, or the empty
 canvas for the vault root menu. **New note** and **New folder** create an
 item with the first available untitled name.
 
+Deleting an item from the menu highlights its parent folder at the current
+zoom. Deleting from the vault root leaves the view in place.
+
 ## Keyboard navigation
 
-Find the full list under **Obsidian Settings → Grid Board → Keyboard shortcuts**.
+Select **Keyboard shortcuts** above the zoom controls to see the full list.
+The same list is in **Obsidian Settings → Grid Board → Keyboard shortcuts**.
 
 | Keys                                             | Action                                                                                                                                                          |
 | ------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **`Shift + D&D`**                                | Move a file, folder, or [group of pinned items](#drag-and-drop).                                                                                                |
 | `Cmd+F` on macOS, `Ctrl+F` on Windows and Linux  | Focus search in the active graph.                                                                                                                               |
 | `Tab` and `Shift+Tab`                            | Enter the graph at the last focused item or leave it. The current card has a separate stop for its pin.                                                         |
 | Arrow keys, `Home`, and `End`                    | Move to a neighboring item or jump to the first or last item. After `Enter` in search, move among matches.                                                      |

@@ -4,67 +4,52 @@ import type { GraphDom } from "./dom";
 const CHANGELOG_URL =
 	"https://github.com/Ivansushkin/obsidian-gridboard-graph/blob/main/CHANGELOG.md";
 
+export interface ReleaseNotes {
+	version: string;
+	en: readonly string[];
+	ru: readonly string[];
+}
+
 export interface LocalizedReleaseNotes {
 	version: string;
 	language: "en" | "ru";
 	points: readonly string[];
 }
 
-/** Show a persistent, non-modal release summary in the graph controls. */
+/** A release with no user-facing changes has no panel in the plugin or preview. */
+export function localizeReleaseNotes(
+	notes: ReleaseNotes,
+	locale: string,
+): LocalizedReleaseNotes | undefined {
+	if (!notes.en.length || !notes.ru.length) {
+		return;
+	}
+	const language = locale === "ru" ? "ru" : "en";
+	return { version: notes.version, language, points: notes[language] };
+}
+
+/** Render the release list and its fixed footer independently of automatic display. */
 export class ReleaseNotesPanel {
-	private readonly panel: HTMLElement;
-	private readonly heading: HTMLHeadingElement;
 	private readonly changelog: HTMLAnchorElement;
 	private readonly changelogLabel: HTMLSpanElement;
-	private readonly close: HTMLButtonElement;
-	private readonly list: HTMLUListElement;
+	private readonly list: HTMLElement;
 	private notes?: LocalizedReleaseNotes;
+
+	get version(): string | undefined {
+		return this.notes?.version;
+	}
 
 	constructor(
 		private readonly dom: GraphDom,
-		parent: HTMLElement,
-		id: string,
+		panel: { element: HTMLElement; body: HTMLElement },
 		private readonly t: Translate,
-		dismiss: () => Promise<void> | void,
-		signal: AbortSignal,
 	) {
-		this.panel = dom.html("section", "gg-release-notes", parent);
-		this.panel.hidden = true;
-		const header = dom.html(
-			"header",
-			"gg-release-notes-header",
-			this.panel,
-		);
-		this.heading = dom.html("h2", "gg-release-notes-heading", header);
-		this.heading.id = `${id}-release-notes-heading`;
-		this.panel.setAttribute("aria-labelledby", this.heading.id);
-		this.close = dom.html(
-			"button",
-			"gg-button gg-release-notes-close",
-			header,
-		);
-		this.close.type = "button";
-		const icon = dom.strokeIcon(1.8, { width: "16", height: "16" });
-		icon.append(dom.vector("path", { d: "m6 6 12 12M18 6 6 18" }));
-		this.close.append(icon);
-		this.close.addEventListener(
-			"click",
-			() => {
-				if (
-					!this.panel.hidden &&
-					this.close.getAttribute("aria-disabled") === "false"
-				) {
-					void dismiss();
-				}
-			},
-			{ signal },
-		);
-		this.list = dom.html("ul", "gg-release-notes-list", this.panel);
+		this.list = panel.body;
 		this.list.tabIndex = 0;
 		const footer = dom.html(
 			"footer",
 			"gg-release-notes-footer",
-			this.panel,
+			panel.element,
 		);
 		this.changelog = dom.html("a", "gg-release-notes-changelog", footer);
 		this.changelog.href = CHANGELOG_URL;
@@ -78,31 +63,12 @@ export class ReleaseNotesPanel {
 		const external = dom.strokeIcon(1.8, { width: "14", height: "14" });
 		external.append(dom.vector("path", { d: "M7 17 17 7M8 7h9v9" }));
 		this.changelog.append(external);
-		this.localize();
 	}
 
-	/** Change content in place and return focus only when the focused panel disappears. */
-	update(
-		notes: LocalizedReleaseNotes | undefined,
-		canDismiss: boolean,
-		focusFallback: HTMLElement,
-	): void {
-		const hadFocus = this.panel.contains(
-			this.panel.ownerDocument.activeElement,
-		);
-		this.panel.hidden = !notes;
-		if (!notes) {
-			if (hadFocus) {
-				focusFallback.focus({ preventScroll: true });
-			}
-			return;
-		}
-		this.close.setAttribute("aria-disabled", String(!canDismiss));
+	/** Preserve the scroll position across unrelated settings updates. */
+	update(notes: LocalizedReleaseNotes): void {
 		const previous = this.notes;
 		this.notes = notes;
-		if (notes.version !== previous?.version) {
-			this.localize();
-		}
 		if (
 			notes.points !== previous?.points ||
 			notes.language !== previous.language
@@ -121,17 +87,9 @@ export class ReleaseNotesPanel {
 	}
 
 	localize(): void {
-		if (this.notes) {
-			this.heading.textContent = this.t("releaseNotesTitle", {
-				version: this.notes.version,
-			});
-		}
 		const changelog = this.t("releaseNotesChangelog");
 		this.changelogLabel.textContent = changelog;
 		this.changelog.setAttribute("aria-label", changelog);
 		this.changelog.title = changelog;
-		const label = this.t("closeReleaseNotes");
-		this.close.setAttribute("aria-label", label);
-		this.close.title = label;
 	}
 }

@@ -9,6 +9,8 @@ const { text } = buildSync({
 	stdin: {
 		contents: `
 			export { GridBoardView } from "./obsidian/graph-view";
+			export { MoveSelection } from "./layout/move-selection";
+			export { FileTransfer } from "./obsidian/file-transfer";
 			export { VaultGraphSource } from "./obsidian/vault-graph-source";
 			export { SettingsController } from "./settings/controller";
 			export { normalizeNotePropertyValue } from "./note-properties";
@@ -65,7 +67,7 @@ class GraphSurface {
 	dispose() {}
 }
 
-const noSource = { subscribe: () => () => {}, refreshAfterCreation() {} };
+const noSource = { subscribe: () => () => {}, refreshAfterEdit() {} };
 
 function load(
 	app,
@@ -89,7 +91,8 @@ function load(
 			this.parent = parent;
 		}
 		register(modifiers, key, handler) {
-			this.bindings = [{ modifiers: [...modifiers], key, handler }];
+			this.bindings ??= [];
+			this.bindings.push({ modifiers: [...modifiers], key, handler });
 		}
 	}
 	const module = { exports: {} };
@@ -104,8 +107,14 @@ function load(
 			return {
 				ItemView,
 				Notice: class Notice {
+					containerEl = {};
+					messageEl = { createEl: () => (this.button = {}) };
 					constructor(message) {
 						app.notices?.push(message);
+						app.notice = this;
+					}
+					hide() {
+						this.hidden = true;
 					}
 				},
 				Scope,
@@ -140,7 +149,7 @@ async function folderMenuFixture(
 ) {
 	const root = new TFolder("/");
 	const folder = Object.assign(new TFolder("A"), { parent: root });
-	const empty = new TFolder("A/Empty");
+	const empty = Object.assign(new TFolder("A/Empty"), { parent: folder });
 	const attachment = new TFile("A/image.png", folder);
 	folder.children.push(empty, attachment);
 	const entries = new Map(
@@ -242,6 +251,7 @@ async function folderMenuFixture(
 	const app = {
 		notices,
 		obsidian: { Menu, Modal },
+		metadataCache: { getFirstLinkpathDest: () => null },
 		workspace: {
 			trigger(name, eventMenu, target, source) {
 				events.push([name, eventMenu, target, source]);
@@ -299,6 +309,7 @@ async function folderMenuFixture(
 			},
 		},
 		vault: {
+			configDir: "Config",
 			on(_event, listener) {
 				onCreate.add(listener);
 				return listener;
@@ -306,7 +317,15 @@ async function folderMenuFixture(
 			offref: (listener) => onCreate.delete(listener),
 			getRoot: () => root,
 			getAbstractFileByPath: (path) => entries.get(path),
+			getFileByPath: (path) => entries.get(path),
 			getFolderByPath: (path) => entries.get(path),
+			async createBinary(path, bytes) {
+				assert.ok(!entries.has(path));
+				mutations.push(["binary", path, new Uint8Array(bytes)[0]]);
+				const file = new TFile(path, entries.get(posix.dirname(path)));
+				entries.set(path, file);
+				return file;
+			},
 			async create(path, data) {
 				assert.ok(!entries.has(path));
 				mutations.push(["create", path, data]);
@@ -343,7 +362,7 @@ async function folderMenuFixture(
 			},
 		},
 	};
-	const { GridBoardView, getTranslator } = load(
+	const { GridBoardView, getTranslator, FileTransfer, MoveSelection } = load(
 		app,
 		class extends GraphSurface {
 			constructor(container, callbacks) {
@@ -356,9 +375,25 @@ async function folderMenuFixture(
 					revealed.push({ ...target, after: mutations.length });
 				};
 			}
+			capturePanReveal(refresh) {
+				return (targets) => {
+					refresh();
+					revealed.push({
+						targets: Array.from(targets, (target) => ({
+							...target,
+						})),
+						after: mutations.length,
+					});
+				};
+			}
 		},
 	);
 	const russian = getTranslator("ru", "en");
+	const transfers = new FileTransfer(app, (key, params) =>
+		params ? JSON.stringify(params) : key,
+	);
+	t.after(() => transfers.dispose());
+	const pendingPathChanges = [];
 	const view = new GridBoardView(
 		{},
 		(key) =>
@@ -366,20 +401,39 @@ async function folderMenuFixture(
 				? russian(key)
 				: key,
 		{ layoutStateFor: () => ({}) },
-		noSource,
+		{ ...noSource, pendingPathChanges },
 		"Grid Board",
+		undefined,
+		transfers,
 	);
 	t.after(() => view.onClose());
 	await view.onOpen();
-	const openMenu = (anchor = { x: 10, y: 20 }) => {
-		actions.contextMenu(
-			atRoot ? { kind: "root" } : { kind: "folder", path: folder.path },
-			anchor,
-		);
+	const openMenu = (
+		anchor = { x: 10, y: 20 },
+		target = atRoot
+			? { kind: "root" }
+			: { kind: "folder", path: folder.path },
+	) => {
+		actions.contextMenu(target, anchor);
 		return menu;
 	};
 	openMenu();
 	return {
+		app,
+		actions,
+		entries,
+		transfers,
+		MoveSelection,
+		pendingPathChanges,
+		selection: (...targets) => new MoveSelection(targets[0], targets),
+		report: () =>
+			dialog?.contentEl.children
+				.slice(0, -1)
+				.map((item) => item.textContent),
+		details: () =>
+			dialog?.contentEl.children
+				.at(-1)
+				.children.map((item) => item.textContent),
 		folder,
 		root,
 		menu,
@@ -469,6 +523,55 @@ test("the folder menu immediately creates and opens notes and numbers both kinds
 	]);
 	assert.deepEqual(opened, ["A/Без названия.md", "A/Без названия 2.md"]);
 	assert.equal(dialogsOpened(), 0);
+});
+
+test("deletion reveals the original parent only after the selected file or folder disappears", async (t) => {
+	const { app, openMenu, entries, revealed } = await folderMenuFixture(t);
+	for (const [kind, path] of [
+		["file", "A/image.png"],
+		["folder", "A/Empty"],
+	]) {
+		const remove = openMenu(undefined, { kind, path }).items.get(
+			"deleteGraphItem",
+		);
+		const before = revealed.length;
+		app.fileManager.promptForDeletion = async () => false;
+		await remove();
+		app.fileManager.promptForDeletion = async () => true;
+		await remove();
+		assert.equal(revealed.length, before);
+		app.fileManager.promptForDeletion = async (target) => {
+			entries.delete(path);
+			target.parent = null;
+			return true;
+		};
+		await remove();
+		assert.equal(revealed.length, before + 1);
+		assert.deepEqual(revealed.at(-1).targets, [
+			{ kind: "folder", path: "A" },
+		]);
+	}
+});
+
+test("a failed deletion or replacement parent cannot move the camera", async (t) => {
+	const { app, openMenu, entries, revealed, notices } =
+		await folderMenuFixture(t);
+	const path = "A/image.png";
+	const remove = openMenu(undefined, { kind: "file", path }).items.get(
+		"deleteGraphItem",
+	);
+	app.fileManager.promptForDeletion = async () => {
+		throw new Error("failed");
+	};
+	await remove();
+	assert.deepEqual(notices, ["graphItemDeletionFailed"]);
+	app.fileManager.promptForDeletion = async () => {
+		entries.delete(path);
+		entries.set("A", new TFolder("A"));
+		return true;
+	};
+	await remove();
+	assert.deepEqual(revealed, []);
 });
 
 test("the root menu creates at the vault root and offers no operations on the root itself", async (t) => {
@@ -569,6 +672,596 @@ test("a failed folder copy preserves completed descendants and reports the parti
 	]);
 	assert.deepEqual(notices, ["incompleteFolderCopy"]);
 	assert.deepEqual(revealed, []);
+});
+
+function droppedFile(name, value = 0) {
+	return { name, arrayBuffer: async () => Uint8Array.of(value).buffer };
+}
+
+function droppedDirectory(name, ...batches) {
+	return {
+		name,
+		isDirectory: true,
+		createReader() {
+			let page = 0;
+			return {
+				readEntries(resolve, reject) {
+					const batch = batches[page++];
+					if (batch instanceof Error) {
+						reject(batch);
+					} else {
+						resolve(batch ?? []);
+					}
+				},
+			};
+		},
+	};
+}
+
+function droppedItems(...entries) {
+	return {
+		items: entries.map((entry) => ({
+			kind: "file",
+			webkitGetAsEntry: () => entry,
+		})),
+	};
+}
+
+test("a dropped tree snapshots every directory page, skips hidden branches and keeps empty folders after the tab closes", async (t) => {
+	const { app, actions, mutations, notices, closeView, entries, report } =
+		await folderMenuFixture(t);
+	let hiddenOpened = false;
+	const hidden = droppedDirectory(".private");
+	hidden.createReader = () => {
+		hiddenOpened = true;
+	};
+	const files = Array.from({ length: 100 }, (_, i) =>
+		droppedFile(String(i), i),
+	);
+	const data = droppedItems(
+		droppedDirectory("A", files, [
+			hidden,
+			droppedFile("THUMBS.DB"),
+			droppedFile("desktop.ini"),
+			droppedDirectory("Empty", [droppedFile(".ignored")]),
+			{
+				name: "last.xyz",
+				isFile: true,
+				isDirectory: false,
+				file: (resolve) => resolve(droppedFile("last.xyz", 255)),
+			},
+		]),
+		droppedDirectory("Config"),
+		droppedFile("other"),
+	);
+	const finished = Promise.withResolvers();
+	const original = app.vault.createBinary;
+	app.vault.createBinary = async (path, bytes) => {
+		const file = await original(path, bytes);
+		if (path === "other") {
+			finished.resolve();
+		}
+		return file;
+	};
+	actions.importFiles(data, "/");
+	data.items.length = 0;
+	await closeView();
+	await finished.promise;
+	await new Promise((resolve) => setImmediate(resolve));
+	assert.equal(hiddenOpened, false);
+	assert.ok(entries.has("A 2/Empty"));
+	assert.deepEqual(mutations.slice(-2), [
+		["binary", "A 2/last.xyz", 255],
+		["binary", "other", 0],
+	]);
+	assert.equal(mutations.length, 104);
+	assert.deepEqual(notices, ["transferCopied"]);
+	app.notice.button.onclick({ stopPropagation() {} });
+	assert.equal(report()[1], "transferLinks");
+	assert.deepEqual(JSON.parse(report()[0]), {
+		path: "/",
+		files: 102,
+		folders: 2,
+		skipped: 5,
+		errors: 0,
+	});
+});
+
+test("a later directory read failure keeps earlier pages and reports the incomplete folder", async (t) => {
+	const { app, transfers, mutations, notices, details } =
+		await folderMenuFixture(t);
+	await transfers.importFiles(
+		droppedItems(
+			droppedDirectory("Partial", [droppedFile("first", 7)], new Error()),
+			droppedDirectory("Empty"),
+			droppedFile("last", 8),
+		),
+		"/",
+	);
+	assert.deepEqual(mutations, [
+		["mkdir", "Partial"],
+		["binary", "Partial/first", 7],
+		["mkdir", "Empty"],
+		["binary", "last", 8],
+	]);
+	assert.deepEqual(notices, ["transferPartial"]);
+	app.notice.button.onclick({ stopPropagation() {} });
+	assert.deepEqual(details(), ["Partial — transferReadError"]);
+});
+
+test("a fully filtered drop reports immediately while an earlier clean import waits", async (t) => {
+	const { app, transfers, notices, mutations } = await folderMenuFixture(t);
+	const started = Promise.withResolvers();
+	const pending = Promise.withResolvers();
+	const visible = droppedFile("visible.md");
+	visible.arrayBuffer = () => {
+		started.resolve();
+		return pending.promise;
+	};
+	const writing = transfers.importFiles(droppedItems(visible), "A");
+	await started.promise;
+	const filtered = transfers.importFiles(
+		droppedItems(droppedFile(".hidden")),
+		"A",
+	);
+	try {
+		await new Promise((resolve) => setImmediate(resolve));
+		assert.deepEqual(mutations, []);
+		assert.deepEqual(notices, ["transferEmpty"]);
+		assert.ok(app.notice.button);
+	} finally {
+		pending.resolve(Uint8Array.of(0).buffer);
+		await Promise.all([writing, filtered]);
+	}
+	assert.deepEqual(mutations, [["binary", "A/visible.md", 0]]);
+	assert.equal(notices.at(-1), "transferCopied");
+	assert.equal(app.notice.button, undefined);
+});
+
+test("an empty import reports lost destinations but stays silent after unload", async (t) => {
+	for (const unload of [false, true]) {
+		const { app, entries, transfers, notices, details } =
+			await folderMenuFixture(t);
+		const drop = transfers.importFiles(
+			droppedItems(droppedFile(".hidden")),
+			"A",
+		);
+		if (unload) {
+			transfers.dispose();
+		} else {
+			entries.delete("A");
+		}
+		await drop;
+		assert.deepEqual(notices, unload ? [] : ["transferFailed"]);
+		if (!unload) {
+			app.notice.button.onclick({ stopPropagation() {} });
+			assert.ok(details().includes("A — transferDestinationLost"));
+		}
+	}
+});
+
+test("import details use the language at opening for both issues and renames", async (t) => {
+	const { app, details, report, notices } = await folderMenuFixture(t);
+	const { FileTransfer, getTranslator } = load(app);
+	let translate = getTranslator("ru", "ru");
+	const transfers = new FileTransfer(app, (...args) => translate(...args));
+	t.after(() => transfers.dispose());
+	await transfers.importFiles(
+		droppedItems(droppedFile(".hidden"), droppedFile("image.png")),
+		"A",
+	);
+	assert.deepEqual(notices, [translate("transferCopied")]);
+	translate = getTranslator("en", "en");
+	app.notice.button.onclick({ stopPropagation() {} });
+	assert.equal(report()[1], translate("transferLinks"));
+	assert.deepEqual(details(), [
+		`.hidden — ${translate("transferSkipped")}`,
+		`image.png — ${translate("transferRenamed", { path: "A/image 1.png" })}`,
+	]);
+});
+
+test("one failed move and one numbered move among existing pins both have details", async (t) => {
+	const { app, entries, selection, transfers, notices, details } =
+		await folderMenuFixture(t);
+	const source = { kind: "file", path: "A/image.png" };
+	const sibling = { kind: "file", path: "image.png" };
+	entries.set(sibling.path, new TFile(sibling.path, entries.get("/")));
+	await transfers.captureMove(selection(source, sibling))("/");
+	assert.deepEqual(notices, ["transferMoved"]);
+	app.notice.button.onclick({ stopPropagation() {} });
+	assert.deepEqual(details(), ['A/image.png — {"path":"image 1.png"}']);
+
+	const move = transfers.captureMove(selection(sibling));
+	entries.delete(sibling.path);
+	await move("A");
+	assert.equal(notices.at(-1), "transferMoveError");
+	app.notice.button.onclick({ stopPropagation() {} });
+	assert.deepEqual(details(), ["image.png — transferMoveError"]);
+});
+
+test("numbering keeps other original names free and preserves binary contents and extension case across simultaneous imports", async (t) => {
+	const { folder, transfers, mutations, entries, menu } =
+		await folderMenuFixture(t);
+	folder.children.push(new TFile("A/é.v2.PDF", folder));
+	entries.set("A/e\u0301.v2 2.PDF", new TFolder("A/e\u0301.v2 2.PDF"));
+	await Promise.all([
+		transfers.importFiles(
+			{
+				items: [],
+				files: [
+					droppedFile("e\u0301.v2.PDF", 50),
+					droppedFile("é.v2 1.PDF", 5),
+				],
+			},
+			"A",
+		),
+		transfers.importFiles(
+			droppedItems(droppedFile("Без названия.md", 8)),
+			"A",
+		),
+		menu.items.get("newFolderNote")(),
+	]);
+	assert.ok(
+		mutations.some(
+			([, path, value]) => path === "A/e\u0301.v2 3.PDF" && value === 50,
+		),
+	);
+	assert.ok(
+		mutations.some(
+			([, path, value]) => path === "A/é.v2 1.PDF" && value === 5,
+		),
+	);
+	assert.ok(
+		entries.has("A/Без названия.md") && entries.has("A/Без названия 2.md"),
+	);
+});
+
+test("failed reads, writes and unreadable folders leave their siblings and one actionable report", async (t) => {
+	const { app, transfers, notices, mutations, report, details, entries } =
+		await folderMenuFixture(t);
+	const failed = new Error("raw error with absolute path");
+	const broken = droppedFile("broken");
+	broken.arrayBuffer = () => Promise.reject(failed);
+	const write = app.vault.createBinary;
+	app.vault.createBinary = (path, bytes) =>
+		path === "A/busy" ? Promise.reject(failed) : write(path, bytes);
+	const lookup = app.vault.getFileByPath;
+	app.vault.getFileByPath = (path) =>
+		path === "A/last" ? null : lookup(path);
+	await transfers.importFiles(
+		droppedItems(
+			broken,
+			droppedFile("busy"),
+			droppedDirectory("bad", failed),
+			droppedFile("../invalid"),
+			droppedFile("last"),
+		),
+		"A",
+	);
+	assert.deepEqual(mutations, [["binary", "A/last", 0]]);
+	assert.ok(entries.has("A/last"));
+	assert.deepEqual(notices, ["transferPartial"]);
+	app.notice.button.onclick({ stopPropagation() {} });
+	assert.ok(app.notice.hidden);
+	assert.deepEqual(JSON.parse(report()[0]), {
+		path: "A",
+		files: 1,
+		folders: 0,
+		skipped: 0,
+		errors: 4,
+	});
+	assert.deepEqual(details().sort(), [
+		"? — transferInvalid",
+		"A/last — transferNotIndexed",
+		"bad — transferReadError",
+		"broken — transferReadError",
+		"busy — transferWriteError",
+	]);
+	transfers.dispose();
+	assert.equal(details(), undefined);
+});
+
+test("replacing the destination during a read or unloading cancels pending writes", async (t) => {
+	for (const unload of [false, true]) {
+		const { transfers, entries, mutations, notices } =
+			await folderMenuFixture(t);
+		const first = droppedFile("first");
+		first.arrayBuffer = async () => {
+			if (unload) {
+				transfers.dispose();
+			} else {
+				entries.set("A", new TFolder("A"));
+			}
+			return new ArrayBuffer(0);
+		};
+		await transfers.importFiles(
+			droppedItems(first, droppedFile("next")),
+			"A",
+		);
+		assert.deepEqual(mutations, []);
+		assert.deepEqual(notices, unload ? [] : ["transferFailed"]);
+	}
+});
+
+test("a mixed drop reveals only successful top-level paths after the last write", async (t) => {
+	const { actions, revealed } = await folderMenuFixture(t);
+	actions.importFiles(
+		droppedItems(
+			droppedDirectory("A", [droppedFile("inside.md")]),
+			droppedDirectory("unreadable", new Error()),
+			droppedFile(".hidden"),
+			droppedFile("new.md"),
+		),
+		"/",
+	);
+	await new Promise((resolve) => setImmediate(resolve));
+	assert.deepEqual(revealed, [
+		{
+			targets: [
+				{ kind: "folder", path: "A 2" },
+				{ kind: "file", path: "new.md" },
+			],
+			after: 3,
+		},
+	]);
+});
+
+test("note drops reveal the receiving folder once, including a numbered move and an imported group", async (t) => {
+	const { actions, entries, selection, revealed, mutations } =
+		await folderMenuFixture(t);
+	const note = { kind: "file", path: "Plan.md" };
+	entries.set(note.path, new TFile(note.path, entries.get("/")));
+	entries.set("A/Plan.md", new TFile("A/Plan.md", entries.get("A")));
+	actions.beginMove(selection(note))("A");
+	await new Promise((resolve) => setImmediate(resolve));
+	assert.deepEqual(mutations, [["rename", "Plan.md", "A/Plan 1.md"]]);
+	actions.importFiles(
+		droppedItems(droppedFile("One.md"), droppedFile("Two.MD")),
+		"A/Empty",
+	);
+	await new Promise((resolve) => setImmediate(resolve));
+	assert.deepEqual(revealed, [
+		{ targets: [{ kind: "folder", path: "A" }], after: 1 },
+		{ targets: [{ kind: "folder", path: "A/Empty" }], after: 3 },
+	]);
+});
+
+test("pending scene and vault changes exclude replaced and missing pins before a drag", async (t) => {
+	const {
+		app,
+		actions,
+		MoveSelection,
+		pendingPathChanges,
+		mutations,
+		notices,
+		details,
+	} = await folderMenuFixture(t);
+	const source = { kind: "file", path: "A/image.png" };
+	const renamed = { kind: "folder", path: "A/Empty" };
+	const replaced = { kind: "file", path: "A/Без названия 1.md" };
+	const missing = { kind: "file", path: "A/gone.md" };
+	const group = new MoveSelection(
+		source,
+		[source, renamed, replaced, missing],
+		[{ target: renamed, newPath: "Elsewhere" }],
+	);
+	pendingPathChanges.push({ target: replaced });
+	actions.beginMove(group)("/");
+	await new Promise((resolve) => setImmediate(resolve));
+	assert.deepEqual(mutations, [["rename", source.path, "image.png"]]);
+	assert.deepEqual(notices, ["transferMovePartial"]);
+	app.notice.button.onclick({ stopPropagation() {} });
+	assert.deepEqual(details(), [
+		"A/Empty — transferMoveError",
+		"A/Без названия 1.md — transferMoveError",
+		"A/gone.md — transferMoveError",
+	]);
+});
+
+test("a stale dragged pin or its carrying branch cannot start a move of other pins", async (t) => {
+	const { app, actions, selection, pendingPathChanges, notices, details } =
+		await folderMenuFixture(t);
+	const source = { kind: "file", path: "A/image.png" };
+	const parent = { kind: "folder", path: "A" };
+	const other = { kind: "folder", path: "A 1" };
+	pendingPathChanges.push({ target: source });
+	assert.equal(actions.beginMove(selection(source, other)), undefined);
+	assert.equal(
+		actions.beginMove(selection(source, parent, other)),
+		undefined,
+	);
+	assert.deepEqual(notices, ["transferMoveError", "transferMoveError"]);
+	app.notice.button.onclick({ stopPropagation() {} });
+	assert.deepEqual(details(), ["A — transferMoveError"]);
+});
+
+test("a nested pin replaced during name selection prevents moving only its outermost branch", async (t) => {
+	const { app, entries, selection, transfers, mutations, notices } =
+		await folderMenuFixture(t);
+	const nested = { kind: "file", path: "A/Empty/pin.md" };
+	const child = entries.get("A/Empty");
+	entries.set(nested.path, new TFile(nested.path, child));
+	entries.set("B", new TFolder("B"));
+	const move = transfers.captureMove(
+		selection(
+			{ kind: "folder", path: "A 1" },
+			nested,
+			{ kind: "folder", path: child.path },
+			{ kind: "folder", path: "A" },
+		),
+	);
+	app.vault.adapter.exists = async (path) => {
+		if (path === "B/A") {
+			entries.set(nested.path, new TFile(nested.path, child));
+		}
+		return false;
+	};
+	await move("B");
+	assert.deepEqual(mutations, [["rename", "A 1", "B/A 1"]]);
+	assert.deepEqual(notices, ["transferMovePartial"]);
+});
+
+test("a failed note in a pinned group does not redirect the camera away from a moved attachment", async (t) => {
+	const { actions, entries, selection, revealed } =
+		await folderMenuFixture(t);
+	const note = { kind: "file", path: "A/Plan.md" };
+	entries.set(note.path, new TFile(note.path, entries.get("A")));
+	const move = actions.beginMove(
+		selection(note, { kind: "file", path: "A/image.png" }),
+	);
+	entries.delete(note.path);
+	move("A/Empty");
+	await new Promise((resolve) => setImmediate(resolve));
+	assert.deepEqual(revealed, [
+		{ targets: [{ kind: "file", path: "A/Empty/image.png" }], after: 1 },
+	]);
+});
+
+test("an internal move uses the original object and ignores no-ops, descendants and replaced files", async (t) => {
+	const {
+		actions,
+		entries,
+		folder,
+		transfers,
+		selection,
+		mutations,
+		notices,
+		revealed,
+	} = await folderMenuFixture(t);
+	const target = { kind: "file", path: "A/image.png" };
+	const folderMove = transfers.captureMove(
+		selection({ kind: "folder", path: "A" }),
+	);
+	await folderMove("/");
+	await folderMove("A");
+	await folderMove("A/Empty");
+	await transfers.captureMove(selection(target))("A");
+	const stale = transfers.captureMove(selection(target));
+	entries.set(target.path, new TFile(target.path, folder));
+	await stale("/");
+	assert.deepEqual(mutations, []);
+	assert.deepEqual(notices, ["transferMoveError"]);
+	entries.set("image.png", new TFolder("image.png"));
+	actions.beginMove(selection(target))("/");
+	await new Promise((resolve) => setImmediate(resolve));
+	assert.deepEqual(mutations, [["rename", "A/image.png", "image 1.png"]]);
+	assert.deepEqual(revealed, [
+		{
+			targets: [{ kind: "file", path: "image 1.png" }],
+			after: 1,
+		},
+	]);
+	assert.deepEqual(JSON.parse(notices.at(-1)), { name: "image 1.png" });
+});
+
+test("a folder move numbers a newly claimed name and stops if the target is replaced during lookup", async (t) => {
+	const { app, entries, transfers, selection, mutations } =
+		await folderMenuFixture(t);
+	const move = transfers.captureMove(
+		selection({ kind: "folder", path: "A" }),
+	);
+	entries.set("B", new TFolder("B"));
+	app.vault.adapter.exists = async (path) => {
+		if (path === "B/A") {
+			entries.set(path, new TFolder(path));
+		}
+		return false;
+	};
+	const moved = await move("B");
+	assert.deepEqual({ ...moved[0] }, { kind: "folder", path: "B/A 1" });
+	assert.deepEqual(mutations, [["rename", "A", "B/A 1"]]);
+	const moveFile = transfers.captureMove(
+		selection({
+			kind: "file",
+			path: "A/image.png",
+		}),
+	);
+	app.vault.adapter.exists = async () => {
+		entries.set("B", new TFolder("B"));
+		return false;
+	};
+	assert.equal((await moveFile("B")).length, 0);
+	assert.equal(mutations.length, 1);
+});
+
+test("moving pins keeps nested pins inside their folder and reveals the group once", async (t) => {
+	const {
+		actions,
+		entries,
+		transfers,
+		selection,
+		mutations,
+		notices,
+		revealed,
+	} = await folderMenuFixture(t);
+	const group = selection(
+		{ kind: "file", path: "A/image.png" },
+		{ kind: "folder", path: "A/Empty" },
+		{ kind: "folder", path: "A" },
+		{ kind: "folder", path: "A 1" },
+	);
+	await transfers.captureMove(group)("A/Empty");
+	await transfers.captureMove(group)("A 1");
+	assert.deepEqual(mutations, []);
+	entries.set("B", new TFolder("B"));
+	actions.beginMove(group)("B");
+	await new Promise((resolve) => setImmediate(resolve));
+	assert.deepEqual(mutations, [
+		["rename", "A", "B/A"],
+		["rename", "A 1", "B/A 1"],
+	]);
+	assert.deepEqual(revealed, [
+		{
+			targets: [
+				{ kind: "folder", path: "B/A" },
+				{ kind: "folder", path: "B/A 1" },
+			],
+			after: 2,
+		},
+	]);
+	assert.deepEqual(notices, ["transferMoved"]);
+});
+
+test("gathering pins skips existing siblings, reserves names and continues past a replaced file", async (t) => {
+	const { app, entries, transfers, selection, mutations, notices, details } =
+		await folderMenuFixture(t);
+	const paths = [
+		"image.png",
+		"A/image.png",
+		"A/old.md",
+		"A/Empty/image.png",
+		"A/image 1.png",
+	];
+	for (const path of paths) {
+		entries.set(
+			path,
+			new TFile(
+				path,
+				entries.get(path.includes("/") ? posix.dirname(path) : "/"),
+			),
+		);
+	}
+	const move = transfers.captureMove(
+		selection(...paths.map((path) => ({ kind: "file", path }))),
+	);
+	entries.set("A/old.md", new TFile("A/old.md", entries.get("A")));
+	const result = await move("/");
+	assert.deepEqual(mutations, [
+		["rename", "A/image.png", "image 2.png"],
+		["rename", "A/Empty/image.png", "image 3.png"],
+		["rename", "A/image 1.png", "image 1.png"],
+	]);
+	assert.deepEqual(
+		Array.from(result, (item) => item.path),
+		["image 2.png", "image 3.png", "image 1.png"],
+	);
+	assert.deepEqual(notices, ["transferMovePartial"]);
+	app.notice.button.onclick({ stopPropagation() {} });
+	assert.deepEqual(details(), [
+		"A/old.md — transferMoveError",
+		'A/image.png — {"path":"image 2.png"}',
+		'A/Empty/image.png — {"path":"image 3.png"}',
+	]);
 });
 
 function splitFixture() {
@@ -748,8 +1441,12 @@ test("release notes survive late settings and reopening until explicitly dismiss
 			super(container, actions);
 			surface = this;
 		}
-		setReleaseNotes(notes, canDismiss) {
-			this.notice = { notes, canDismiss };
+		setReleaseNotes(notes, autoShow) {
+			this.notice = { notes, autoShow };
+		}
+		closeUnfocusedPanel() {
+			this.unfocusedClose = true;
+			return true;
 		}
 	}
 	const { GridBoardView } = load({}, ReleaseSurface);
@@ -776,7 +1473,10 @@ test("release notes survive late settings and reopening until explicitly dismiss
 	);
 	t.after(() => view.onClose());
 	await view.onOpen();
-	assert.deepEqual(surface.notice, { notes: undefined, canDismiss: false });
+	assert.deepEqual(structuredClone(surface.notice), {
+		notes: { version, language: "ru", points: ru },
+		autoShow: false,
+	});
 
 	Object.assign(settings, {
 		settingsReady: true,
@@ -789,11 +1489,40 @@ test("release notes survive late settings and reopening until explicitly dismiss
 	await view.onOpen();
 	assert.deepEqual(structuredClone(surface.notice), {
 		notes: { version, language: "en", points: en },
-		canDismiss: true,
+		autoShow: true,
 	});
+	const escape = view.scope.bindings.find(
+		({ key }) => key === "Escape",
+	).handler;
+	const body = {};
+	view.contentEl.ownerDocument = { body };
+	assert.equal(escape({ target: {} }), undefined);
+	assert.equal(escape({ target: body, defaultPrevented: true }), undefined);
+	assert.equal(surface.unfocusedClose, undefined);
+	assert.equal(escape({ target: body }), false);
+	assert.equal(surface.unfocusedClose, true);
 	await surface.actions.dismissReleaseNotes();
 	assert.equal(settings.dismissedReleaseNotesVersion, version);
-	assert.equal(surface.notice.notes, undefined);
+	assert.deepEqual(structuredClone(surface.notice), {
+		notes: { version, language: "en", points: en },
+		autoShow: false,
+	});
+
+	const empty = new GridBoardView(
+		{},
+		() => "",
+		settings,
+		noSource,
+		"Grid Board",
+		{
+			version: "1.2.1",
+			en: [],
+			ru: [],
+		},
+	);
+	t.after(() => empty.onClose());
+	await empty.onOpen();
+	assert.deepEqual(surface.notice, { notes: undefined, autoShow: false });
 });
 
 test("split opening deduplicates rapid clicks and restores its group after the first tab closes", async () => {

@@ -6,9 +6,9 @@ import {
 	type Menu,
 	type TAbstractFile,
 	type TFile,
-	type Vault,
 } from "obsidian";
 import type { Messages, Translate } from "../i18n";
+import { ChildNames, childPath, queueOperation } from "./folder-operations";
 import { NativeCreationMenu } from "./native-creation-menu";
 
 type CreationListener = (file: TAbstractFile) => void;
@@ -18,12 +18,6 @@ type FolderAction =
 	| "newSubfolder"
 	| "duplicateGraphFolder"
 	| "renameGraphFolder";
-
-const folderQueues = new WeakMap<Vault, Promise<void>>();
-
-function childPath(parent: string, name: string): string {
-	return parent === "/" ? name : `${parent}/${name}`;
-}
 
 /** Add folder operations and let Obsidian contribute its Explorer commands. */
 export class FolderMenu {
@@ -68,20 +62,20 @@ export class FolderMenu {
 		};
 		add("newFolderNote", "action-primary", "lucide-file-plus", () => {
 			const created = beginCreation();
-			return this.queueOperation(() =>
+			return queueOperation(vault, () =>
 				this.createUntitled(folder, isCurrent, "note", created),
 			);
 		});
 		add("newSubfolder", "action-primary", "lucide-folder-plus", () => {
 			const created = beginCreation();
-			return this.queueOperation(() =>
+			return queueOperation(vault, () =>
 				this.createUntitled(folder, isCurrent, "folder", created),
 			);
 		});
 		if (!isRoot) {
 			add("duplicateGraphFolder", "action", "lucide-files", () => {
 				const created = beginCreation();
-				return this.queueOperation(() =>
+				return queueOperation(vault, () =>
 					this.duplicate(folder, isCurrent, created),
 				);
 			});
@@ -217,31 +211,19 @@ export class FolderMenu {
 			new Notice(this.t("folderItemUnavailable"));
 			return;
 		}
-		const parent = folder.path;
 		const base = this.t(
 			kind === "note" ? "untitledGraphNote" : "untitledGraphFolder",
 		);
 		const extension = kind === "note" ? ".md" : "";
-		const used = new Set(
-			folder.children.map((child) =>
-				child.name.normalize("NFC").toLowerCase(),
-			),
-		);
 		try {
-			let index = 0;
-			let name = `${base}${extension}`;
-			while (
-				used.has(name.normalize("NFC").toLowerCase()) ||
-				(await vault.adapter.exists(childPath(parent, name)))
-			) {
-				index++;
-				name = `${base} ${index}${extension}`;
-			}
+			const path = await new ChildNames(vault, folder).available(
+				base + extension,
+				kind === "folder",
+			);
 			if (!isCurrent()) {
 				new Notice(this.t("folderItemUnavailable"));
 				return;
 			}
-			const path = childPath(parent, name);
 			if (kind === "folder") {
 				created(await vault.createFolder(path));
 			} else {
@@ -254,20 +236,6 @@ export class FolderMenu {
 			}
 		} catch {
 			new Notice(this.t("folderItemActionFailed"));
-		}
-	}
-
-	/** Serialize name selection and creation across Grid Board tabs in the vault. */
-	private async queueOperation(run: () => Promise<void>): Promise<void> {
-		const { vault } = this.app;
-		const queue = (folderQueues.get(vault) ?? Promise.resolve()).then(run);
-		folderQueues.set(vault, queue);
-		try {
-			await queue;
-		} finally {
-			if (folderQueues.get(vault) === queue) {
-				folderQueues.delete(vault);
-			}
 		}
 	}
 

@@ -16,6 +16,7 @@ import { GridBoardSettingsTab } from "./obsidian/settings-tab";
 import { GridBoardView, VIEW_TYPE } from "./obsidian/graph-view";
 import { GRIDBOARD_ICON_ID, GRIDBOARD_ICON_SVG } from "./obsidian/icon";
 import { VaultGraphSource } from "./obsidian/vault-graph-source";
+import { FileTransfer } from "./obsidian/file-transfer";
 import releaseNotes from "./release-notes.json";
 
 export default class GridBoardPlugin extends Plugin {
@@ -42,7 +43,9 @@ export default class GridBoardPlugin extends Plugin {
 	});
 
 	async onload(): Promise<void> {
+		const transfers = new FileTransfer(this.app, this.t);
 		this.register(() => {
+			transfers.dispose();
 			this.settingsTab?.disposePalette();
 			this.settings.dispose();
 			this.graphSource.dispose();
@@ -50,9 +53,7 @@ export default class GridBoardPlugin extends Plugin {
 		addIcon(GRIDBOARD_ICON_ID, GRIDBOARD_ICON_SVG);
 		this.register(() => removeIcon(GRIDBOARD_ICON_ID));
 		const notes =
-			this.manifest.version === releaseNotes.version &&
-			releaseNotes.en.length > 0 &&
-			releaseNotes.ru.length > 0
+			this.manifest.version === releaseNotes.version
 				? releaseNotes
 				: undefined;
 		this.registerView(
@@ -65,6 +66,7 @@ export default class GridBoardPlugin extends Plugin {
 					this.graphSource,
 					this.manifest.name,
 					notes,
+					transfers,
 				),
 		);
 		this.registerHoverLinkSource(VIEW_TYPE, {

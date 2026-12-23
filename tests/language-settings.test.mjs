@@ -417,7 +417,7 @@ test("release notes are dismissed only after a successful settings write", async
 	setWrite(() => pending.promise);
 	const failed = plugin.settings.dismissReleaseNotes("1.2.0");
 	assert.equal(plugin.settings.dismissedReleaseNotesVersion, null);
-	assert.equal(plugin.settings.settingsBusy, true);
+	assert.equal(plugin.settings.settingsBusy, false);
 	pending.reject(new Error("Synthetic release notes write failure"));
 	await failed;
 	assert.equal(plugin.settings.dismissedReleaseNotesVersion, null);
@@ -429,6 +429,58 @@ test("release notes are dismissed only after a successful settings write", async
 	await plugin.settings.dismissReleaseNotes("1.2.0");
 	assert.deepEqual(writes, [{ dismissedReleaseNotesVersion: "1.2.0" }]);
 	assert.equal(plugin.settings.dismissedReleaseNotesVersion, "1.2.0");
+});
+
+test("the filter click that dismisses a release saves both changes", async (t) => {
+	const { plugin, setWrite } = fixture(t);
+	await plugin.onload();
+	const pending = deferred();
+	const writes = [];
+	setWrite((patch) => {
+		writes.push(structuredClone(patch));
+		if (writes.length === 1) {
+			return pending.promise;
+		}
+	});
+	const dismiss = plugin.settings.dismissReleaseNotes("1.6.0");
+	assert.equal(plugin.settings.settingsBusy, false);
+	const filter = plugin.settings.setSearchScope("notes");
+	assert.equal(plugin.settings.settingsBusy, true);
+	assert.equal(writes.length, 1);
+	pending.resolve();
+	await Promise.all([dismiss, filter]);
+	assert.deepEqual(writes, [
+		{ dismissedReleaseNotesVersion: "1.6.0" },
+		{ searchScope: "notes" },
+	]);
+	assert.equal(plugin.settings.searchScope, "notes");
+	assert.equal(plugin.settings.dismissedReleaseNotesVersion, "1.6.0");
+	assert.equal(plugin.settings.settingsBusy, false);
+});
+
+test("closing a release during a settings write waits and saves the dismissal only once", async (t) => {
+	const { plugin, setWrite } = fixture(t);
+	await plugin.onload();
+	const pending = deferred();
+	const writes = [];
+	setWrite((patch) => {
+		writes.push(structuredClone(patch));
+		if (writes.length === 1) {
+			return pending.promise;
+		}
+	});
+	const first = plugin.settings.setImagePreviews(true);
+	const dismiss = plugin.settings.dismissReleaseNotes("1.6.0");
+	const again = plugin.settings.dismissReleaseNotes("1.6.0");
+	assert.equal(writes.length, 1);
+	pending.resolve();
+	await Promise.all([first, dismiss, again]);
+	assert.deepEqual(writes, [
+		{ imagePreviews: true },
+		{ dismissedReleaseNotesVersion: "1.6.0" },
+	]);
+	assert.equal(plugin.settings.imagePreviews, true);
+	assert.equal(plugin.settings.dismissedReleaseNotesVersion, "1.6.0");
 });
 
 test("the native note-properties switch shows committed state and ignores replaced controls", async (t) => {

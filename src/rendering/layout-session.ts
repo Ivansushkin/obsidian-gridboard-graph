@@ -19,7 +19,11 @@ import {
 	type LayoutPreferences,
 } from "../settings/model";
 import type { GraphControls } from "./controls";
-import type { GraphScene, LayoutAnchorTarget } from "./svg-scene";
+import type {
+	GraphScene,
+	GraphSelection,
+	LayoutAnchorTarget,
+} from "./svg-scene";
 import type { GraphViewport, LayoutCameraAnchor } from "./viewport";
 
 interface LayoutSelection extends LayoutOptions {
@@ -61,10 +65,17 @@ export class LayoutSession {
 	private visibleCollapsed: readonly string[] = [];
 	private visibleFolded: readonly string[] = [];
 	private revealedFolders = new Set<string>();
+	private readonly dropReveals = new Set<string>();
 	private readonly client = new LayoutClient();
 	private snapshot?: GraphData;
 	private workerSnapshot?: GraphData;
 	private readonly pathChanges: GraphPathChange[] = [];
+
+	/** Changes already published to this view but not yet reflected in its pins. */
+	get pendingPathChanges(): readonly GraphPathChange[] {
+		return this.pathChanges;
+	}
+
 	private applied?: LayoutSelection;
 	private flight?: LayoutSelection & {
 		fit: boolean;
@@ -83,14 +94,16 @@ export class LayoutSession {
 	private fittedPins: GraphEntityTarget[] = [];
 	private cameraRevision = 0;
 	private layoutAnchor?: LayoutCameraIntent;
-	private creationRevision = 0;
-	private latestCreation = 0;
-	private pendingCreation?: {
-		target: GraphEntityTarget;
+	private revealRevision = 0;
+	private latestReveal = 0;
+	private pendingReveal?: {
+		targets: readonly GraphEntityTarget[];
+		pan?: ReturnType<GraphViewport["captureSelectionPan"]>;
+		destination?: string;
 		origin?: GraphEntityTarget;
 	};
-	private creationHighlight?: {
-		target: GraphEntityTarget;
+	private revealHighlight?: {
+		selection: GraphSelection;
 		window: Window;
 		timer: number;
 		visibility: ResizeObserver;
@@ -130,12 +143,12 @@ export class LayoutSession {
 		this.cameraRevision++;
 		this.queuedPinFit = false;
 		this.fittedPins = [];
-		this.pendingCreation = undefined;
+		this.pendingReveal = undefined;
 		this.viewport.panelLayoutTarget = undefined;
 	}
 
 	/** Remember the explicit pins even when the fit also reveals a new item. */
-	private fitPinnedSelection(additionalTarget?: GraphEntityTarget): boolean {
+	private fitPinnedSelection(additionalTarget?: GraphSelection): boolean {
 		if (!this.viewport.fitSelection(additionalTarget, true)) {
 			return false;
 		}
@@ -206,62 +219,73 @@ export class LayoutSession {
 		return undefined;
 	}
 
-	/** Keep manual camera changes authoritative while a creation is still running. */
-	captureCreationReveal(
+	/** Keep manual camera changes authoritative while a vault edit is still running. */
+	captureEntityReveal(
 		refresh?: () => void,
 		origin?: GraphEntityTarget,
-	): (target: GraphEntityTarget) => void {
+		mode: "fit" | "pan" = "fit",
+	): (targets: readonly GraphEntityTarget[], destination?: string) => void {
 		const cameraRevision = this.cameraRevision;
-		const request = ++this.creationRevision;
-		return (target) => {
+		const pan =
+			mode === "pan" ? this.viewport.captureSelectionPan() : undefined;
+		const request = ++this.revealRevision;
+		return (targets, destination) => {
 			if (
+				!targets.length ||
 				this.disposed ||
 				cameraRevision !== this.cameraRevision ||
-				request < this.latestCreation
+				request < this.latestReveal
 			) {
 				return;
 			}
-			this.latestCreation = request;
+			this.latestReveal = request;
+			this.clearRevealHighlight();
+			this.pendingReveal = { targets, origin, pan, destination };
 			refresh?.();
-			this.clearCreationHighlight();
-			this.pendingCreation = { target, origin };
-			this.flushCreationFit();
+			this.flushRevealFit();
 		};
 	}
 
-	private flushCreationFit(): void {
-		const pending = this.pendingCreation;
+	private flushRevealFit(): void {
+		const pending = this.pendingReveal;
 		if (!pending || this.status === "busy" || this.previewQueued) {
 			return;
 		}
-		this.pendingCreation = undefined;
-		const { target, origin } = pending;
+		this.pendingReveal = undefined;
+		const { targets, origin, pan } = pending;
 		const svg = this.scene.svg;
 		const window = svg.ownerDocument.defaultView;
 		if (
 			this.status !== "ready" ||
 			!window ||
 			!svg.isConnected ||
-			svg.checkVisibility?.({ visibilityProperty: true }) === false ||
-			!this.scene.layoutAnchorElements(target)
+			svg.checkVisibility?.({ visibilityProperty: true }) === false
 		) {
 			return;
 		}
-		const insideFittedPin = this.belongsToFittedPin(target);
-		const refitPins =
-			insideFittedPin || (origin && this.belongsToFittedPin(origin));
-		const fitted = refitPins
-			? this.fitPinnedSelection(insideFittedPin ? undefined : target)
-			: this.viewport.fitSelection(target);
-		if (!fitted) {
+		const selection = pan
+			? pan(targets, pending.destination)
+			: this.scene.visibleSelection(targets, false);
+		if (!selection) {
 			return;
+		}
+		const refitPins =
+			(origin && this.belongsToFittedPin(origin)) ||
+			targets.some((target) => this.belongsToFittedPin(target));
+		if (!pan) {
+			const fitted = refitPins
+				? this.fitPinnedSelection(selection)
+				: this.viewport.fitSelection(selection);
+			if (!fitted) {
+				return;
+			}
 		}
 		if (!refitPins) {
 			this.fittedPins = [];
 		}
-		this.scene.setCreationHighlight(target);
+		this.scene.setRevealHighlight(selection);
 		const timer = window.setTimeout(
-			() => this.clearCreationHighlight(true),
+			() => this.clearRevealHighlight(true),
 			1000,
 		);
 		const visibility = new window.ResizeObserver(([entry]) => {
@@ -270,20 +294,20 @@ export class LayoutSession {
 				entry.contentRect.width <= 0 ||
 				entry.contentRect.height <= 0
 			) {
-				this.clearCreationHighlight();
+				this.clearRevealHighlight();
 			}
 		});
 		visibility.observe(svg);
-		this.creationHighlight = { target, window, timer, visibility };
+		this.revealHighlight = { selection, window, timer, visibility };
 	}
 
-	private clearCreationHighlight(fade = false): void {
-		const active = this.creationHighlight;
+	private clearRevealHighlight(fade = false): void {
+		const active = this.revealHighlight;
 		if (active) {
 			active.window.clearTimeout(active.timer);
 			active.visibility.disconnect();
-			this.creationHighlight = undefined;
-			this.scene.setCreationHighlight(undefined, fade);
+			this.revealHighlight = undefined;
+			this.scene.setRevealHighlight(undefined, fade);
 		}
 	}
 
@@ -352,14 +376,16 @@ export class LayoutSession {
 		this.controls.updateSliders(this.desired);
 	}
 
-	/** Filter shared paths to this vault and exempt the current search result's ancestors. */
+	/** Search and drag gestures reveal folders independently of the saved display mode. */
 	private updateVisibleFolders(): boolean {
 		const collapsed = this.collapsedFolders.filter((path) =>
 			this.folderPaths.has(path),
 		);
 		const folded = this.foldedFolders.filter(
 			(path) =>
-				this.folderPaths.has(path) && !this.revealedFolders.has(path),
+				this.folderPaths.has(path) &&
+				!this.revealedFolders.has(path) &&
+				!this.dropReveals.has(path),
 		);
 		const changed =
 			!sameFolderPaths(collapsed, this.visibleCollapsed) ||
@@ -422,6 +448,43 @@ export class LayoutSession {
 	revealFolders(paths: readonly string[]): Promise<void> {
 		this.revealedFolders = new Set(paths);
 		this.updateVisibleFolders();
+		return this.refreshReveals();
+	}
+
+	/** Keep the hovered header still when opening a branch or restoring the first one. */
+	async revealForDrop(path?: string): Promise<void> {
+		if (this.disposed) {
+			return;
+		}
+		const anchor = path ?? this.dropReveals.values().next().value;
+		if (path) {
+			this.dropReveals.add(path);
+		} else {
+			this.dropReveals.clear();
+		}
+		if (!anchor || !this.updateVisibleFolders()) {
+			return;
+		}
+		const revision = this.cameraRevision;
+		const reveal = this.latestReveal;
+		const camera = this.viewport.captureLayoutAnchor({
+			kind: "folder",
+			path: anchor,
+		});
+		await this.refreshReveals();
+		if (
+			camera &&
+			!this.disposed &&
+			this.status === "ready" &&
+			revision === this.cameraRevision &&
+			reveal === this.latestReveal &&
+			this.dropReveals.has(anchor) === Boolean(path)
+		) {
+			this.viewport.applyLayoutAnchor(camera);
+		}
+	}
+
+	private refreshReveals(): Promise<void> {
 		const fit = this.queuedFit || Boolean(this.flight?.fit);
 		this.clearQueuedPreview();
 		return this.requestLayout(fit, true);
@@ -624,12 +687,12 @@ export class LayoutSession {
 					this.layoutAnchor = undefined;
 				}
 				if (
-					this.creationHighlight &&
-					!this.scene.getSelectionBounds(
-						this.creationHighlight.target,
+					this.revealHighlight &&
+					!this.scene.hasVisibleSelection(
+						this.revealHighlight.selection,
 					)
 				) {
-					this.clearCreationHighlight();
+					this.clearRevealHighlight();
 				}
 				this.applied = selection;
 				this.controls.setEmpty(
@@ -639,7 +702,7 @@ export class LayoutSession {
 				const anchored =
 					!fitGraph &&
 					!this.pinFitReady &&
-					!this.pendingCreation &&
+					!this.pendingReveal &&
 					anchor?.cameraRevision === this.cameraRevision &&
 					this.applyLayoutAnchor(anchor);
 				if (!anchored) {
@@ -717,9 +780,11 @@ export class LayoutSession {
 		this.refreshStatus();
 		if (status !== "busy" && this.pinFitReady) {
 			this.queuedPinFit = false;
-			this.fitPinnedSelection();
+			if (!this.pendingReveal?.pan) {
+				this.fitPinnedSelection();
+			}
 		}
-		this.flushCreationFit();
+		this.flushRevealFit();
 	}
 
 	dispose(): void {
@@ -727,7 +792,7 @@ export class LayoutSession {
 		this.clearQueuedPreview();
 		this.cancelPendingCameraFit();
 		this.layoutAnchor = undefined;
-		this.clearCreationHighlight();
+		this.clearRevealHighlight();
 		this.flight = undefined;
 		this.snapshot = undefined;
 		this.workerSnapshot = undefined;

@@ -274,7 +274,8 @@ export class GraphKeyboardNavigation {
 			: item.target;
 	}
 
-	private visibleAncestor(path: string): NavigationItem | undefined {
+	/** Find the nearest folder still on screen after a branch folds. */
+	visibleAncestor(path: string): NavigationItem | undefined {
 		let parent = path.lastIndexOf("/");
 		while (parent >= 0) {
 			path = path.slice(0, parent);

@@ -13,21 +13,22 @@ import {
 	type WorkspaceParent,
 } from "obsidian";
 import { GraphRenderer } from "../renderer";
+import { getFileType } from "../file-types";
 import { resolveLanguage, type Translate } from "../i18n";
+import type { GraphEntityTarget } from "../layout/model";
+import {
+	localizeReleaseNotes,
+	type ReleaseNotes,
+} from "../rendering/release-notes";
 import type { GraphMenuAnchor } from "../rendering/svg-scene";
 import type { SettingsController } from "../settings/controller";
 import type { LayoutSliderKey } from "../settings/layout-sliders";
 import { GRIDBOARD_ICON_ID } from "./icon";
 import { FolderMenu } from "./folder-menu";
+import type { FileTransfer } from "./file-transfer";
 import type { VaultGraphSource } from "./vault-graph-source";
 
 export const VIEW_TYPE = "gridboard";
-
-interface ReleaseNotes {
-	version: string;
-	en: readonly string[];
-	ru: readonly string[];
-}
 
 interface LayoutNode {
 	type?: unknown;
@@ -79,6 +80,7 @@ export class GridBoardView extends ItemView {
 		private readonly source: VaultGraphSource,
 		private readonly displayName: string,
 		private readonly releaseNotes?: ReleaseNotes,
+		private readonly transfers?: FileTransfer,
 	) {
 		super(leaf);
 		this.folderMenu = new FolderMenu(this.app, this.t, (file) => {
@@ -92,6 +94,19 @@ export class GridBoardView extends ItemView {
 		this.scope.register(["Mod"], "f", () =>
 			this.graph?.focusSearch() ? false : undefined,
 		);
+		// An automatic release does not take focus when the graph opens from the command palette.
+		this.scope.register([], "Escape", (event) => {
+			if (
+				event.target === this.contentEl.ownerDocument.body &&
+				!event.defaultPrevented &&
+				!event.repeat &&
+				!event.isComposing &&
+				this.graph?.closeUnfocusedPanel()
+			) {
+				return false;
+			}
+			return undefined;
+		});
 	}
 
 	/** Refresh only labels, keeping this view's graph and focus intact. */
@@ -139,12 +154,12 @@ export class GridBoardView extends ItemView {
 			preference === "system"
 				? resolveLanguage(preference, getLanguage())
 				: preference;
-		const language = locale === "ru" ? "ru" : "en";
+		const content = localizeReleaseNotes(notes, locale);
 		this.graph?.setReleaseNotes(
-			dismissed !== undefined && dismissed !== notes.version
-				? { version: notes.version, language, points: notes[language] }
-				: undefined,
-			this.settings.settingsReady && !this.settings.settingsBusy,
+			content,
+			content !== undefined &&
+				dismissed !== undefined &&
+				dismissed !== notes.version,
 		);
 	}
 
@@ -187,7 +202,7 @@ export class GridBoardView extends ItemView {
 	}
 
 	onOpen(): Promise<void> {
-		const { releaseNotes } = this;
+		const { releaseNotes, transfers } = this;
 		this.contentEl.classList.add("gg-view");
 		this.graph = new GraphRenderer(
 			this.contentEl,
@@ -240,6 +255,27 @@ export class GridBoardView extends ItemView {
 					: undefined,
 				imageResource: (path) => this.source.getImageResource(path),
 				open: (path, newLeaf) => this.openFile(path, newLeaf),
+				importFiles: transfers
+					? (data, path) => {
+							const reveal = this.captureDropReveal(path);
+							void transfers.importFiles(data, path).then(reveal);
+						}
+					: undefined,
+				beginMove: (selection) => {
+					const move = transfers?.captureMove(
+						selection,
+						this.source.pendingPathChanges,
+					);
+					return move
+						? (path) => {
+								const reveal = this.captureDropReveal(
+									path,
+									selection.source,
+								);
+								void move(path).then(reveal);
+							}
+						: undefined;
+				},
 				isContextMenuOpen: () => this.contextMenu !== undefined,
 				contextMenu: (target, anchor) => {
 					const { vault } = this.app;
@@ -272,6 +308,31 @@ export class GridBoardView extends ItemView {
 			(path) => this.graph?.refreshImagePreview(path),
 		);
 		return Promise.resolve();
+	}
+
+	/** Show the receiving folder for notes. The vault root has no frame of its own. */
+	private captureDropReveal(destination: string, source?: GraphEntityTarget) {
+		const reveal = this.capturePanReveal(source);
+		return (items: readonly GraphEntityTarget[]) => {
+			const showFolder =
+				destination !== "/" &&
+				items.some(
+					({ kind, path }) =>
+						kind === "file" && getFileType(path).id === "markdown",
+				);
+			reveal?.(
+				showFolder ? [{ kind: "folder", path: destination }] : items,
+				destination,
+			);
+		};
+	}
+
+	/** Capture the current zoom before a transfer or deletion in this graph. */
+	private capturePanReveal(source?: GraphEntityTarget) {
+		return this.graph?.capturePanReveal(
+			() => this.source.refreshAfterEdit(),
+			source,
+		);
 	}
 
 	/** Serialize split opens for full card paths and source-relative property links. */
@@ -468,14 +529,14 @@ export class GridBoardView extends ItemView {
 			return;
 		}
 		const { fileManager, metadataCache, vault, workspace } = this.app;
-		const { path } = target;
+		const { path, parent } = target;
 		// The desktop system popup cannot be dismissed through Menu.hide().
 		const menu = new Menu().setUseNativeMenu(false);
 		if (target instanceof TFolder) {
 			const graph = this.graph;
 			this.folderMenu.populate(menu, target, () => {
 				const reveal = graph?.captureCreationReveal(
-					() => this.source.refreshAfterCreation(),
+					() => this.source.refreshAfterEdit(),
 					{ kind: "folder", path },
 				);
 				return (created) => {
@@ -505,7 +566,7 @@ export class GridBoardView extends ItemView {
 				);
 			}
 		}
-		if (target.parent) {
+		if (parent) {
 			menu.addItem((item) => {
 				item.setTitle(this.t("deleteGraphItem"))
 					.setSection("danger")
@@ -515,10 +576,25 @@ export class GridBoardView extends ItemView {
 						if (vault.getAbstractFileByPath(path) !== target) {
 							return;
 						}
+						const graph = this.graph;
+						const reveal = this.capturePanReveal();
+						let confirmed: boolean;
 						try {
-							await fileManager.promptForDeletion(target);
+							confirmed =
+								await fileManager.promptForDeletion(target);
 						} catch {
 							new Notice(this.t("graphItemDeletionFailed"));
+							return;
+						}
+						if (
+							confirmed &&
+							this.graph === graph &&
+							!vault.getAbstractFileByPath(path) &&
+							(parent.isRoot()
+								? vault.getRoot()
+								: vault.getFolderByPath(parent.path)) === parent
+						) {
+							reveal?.([{ kind: "folder", path: parent.path }]);
 						}
 					});
 			});

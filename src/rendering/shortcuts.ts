@@ -1,3 +1,4 @@
+import { GraphDom } from "./dom";
 import type { Messages } from "../i18n";
 
 interface ShortcutBinding {
@@ -61,9 +62,11 @@ export function matchGraphShortcut(
 interface ShortcutReference {
 	label: keyof Messages;
 	keys: readonly string[];
+	featured?: boolean;
 }
 
 export const GRAPH_SHORTCUT_REFERENCE: readonly ShortcutReference[] = [
+	{ label: "shortcutMove", keys: ["Shift + D&D"], featured: true },
 	graphShortcut("fit"),
 	graphShortcut("fitPins"),
 	graphShortcut("clearPins"),
@@ -96,3 +99,17 @@ export const GRAPH_SHORTCUT_REFERENCE: readonly ShortcutReference[] = [
 	{ label: "zoomOut", keys: ["−"] },
 	{ label: "shortcutSortMenu", keys: ["↑", "↓", "Home", "End"] },
 ];
+
+/** Use the same keycaps in the graph and in Obsidian's plugin settings. */
+export function renderShortcutKeys(
+	parent: HTMLElement,
+	{ keys, featured }: ShortcutReference,
+): void {
+	const group = GraphDom.mount(parent, "span", "gg-shortcut-keys");
+	if (featured) {
+		group.classList.add("gg-shortcut-featured");
+	}
+	for (const key of keys) {
+		GraphDom.mount(group, "kbd", "gg-shortcut-key").textContent = key;
+	}
+}

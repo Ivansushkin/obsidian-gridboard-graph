@@ -51,6 +51,325 @@ function expectPinRefit(host, previous, message) {
 
 export async function runViewport({ check, checkGraph }) {
 	await checkGraph(
+		"a root deletion restores the original camera when the layout beats the confirmation",
+		async ({ host, graph }) => {
+			const camera = () =>
+				host.querySelector(".gg-stage").getAttribute("transform");
+			for (const id of ["A", "Empty"]) {
+				host.querySelector(
+					`[data-folder="${id}"] .gg-folder-pin`,
+				).click();
+			}
+			host.querySelector(".gg-fit-pins").click();
+			const before = camera();
+			const reveal = graph.capturePanReveal();
+			await graph.setSnapshot(
+				normalizeGraphData({
+					folders: ["Empty"],
+					notes: [],
+					links: [],
+				}),
+				undefined,
+				[{ target: { kind: "folder", path: "A" } }],
+			);
+			assert(camera() !== before, "the remaining pin was not refitted");
+			reveal([{ kind: "folder", path: "/" }]);
+			assert(camera() === before, "late confirmation kept the pin refit");
+		},
+	);
+
+	await checkGraph(
+		"oversized groups show their destination or the first visible success in the root",
+		async ({ host, graph }) => {
+			host.style.cssText = "width:450px;height:340px";
+			graph.resize();
+			const svg = host.querySelector(".gg-canvas");
+			for (let i = 0; i < 24; i++) {
+				pressKey(svg, "+");
+			}
+			const stage = host.querySelector(".gg-stage");
+			const scale = stage.getScreenCTM().a;
+			const files = Array.from({ length: 15 }, (_, i) =>
+				note(i + ".png"),
+			);
+			const group = [
+				{ kind: "folder", path: "A" },
+				{ kind: "file", path: "Z.png" },
+			];
+			const checkHeading = (path) => {
+				const heading = host
+					.querySelector(`[data-folder="${path}"] .gg-folder-label`)
+					.getBoundingClientRect();
+				const viewport = svg.getBoundingClientRect();
+				assert(
+					stage.getScreenCTM().a === scale &&
+						host.querySelector(
+							`[data-folder-frame="${path}"].is-pin-highlighted`,
+						) &&
+						heading.left >= viewport.left &&
+						heading.left < viewport.right &&
+						heading.top >= viewport.top &&
+						heading.bottom <= viewport.bottom,
+					"missing heading at the original zoom: " + path,
+				);
+			};
+			await graph.setData({
+				folders: ["A", "B"],
+				notes: [...files, note("Z.png"), note("A/one.md")],
+				links: [],
+			});
+			graph.capturePanReveal()(
+				[{ kind: "file", path: "missing.bin" }, ...group],
+				"/",
+			);
+			checkHeading("A");
+			await graph.setData({
+				folders: ["B/A"],
+				notes: [
+					...files.map(({ id }) => note("B/" + id)),
+					note("B/Z.png"),
+					note("B/A/one.md"),
+				],
+				links: [],
+			});
+			graph.capturePanReveal()(
+				group.map((item) => ({ ...item, path: "B/" + item.path })),
+				"B",
+			);
+			checkHeading("B");
+		},
+	);
+
+	await checkGraph(
+		"deleting a fitted branch pans to its now empty parent at the original zoom",
+		async ({ host, graph }) => {
+			host.querySelector(
+				'[data-folder="A/history"] .gg-folder-pin',
+			).click();
+			host.querySelector('[data-folder="D"] .gg-folder-pin').click();
+			host.querySelector(".gg-fit-pins").click();
+			const stage = host.querySelector(".gg-stage");
+			const scale = stage.getScreenCTM().a;
+			const removed = { kind: "folder", path: "A/history" };
+			const reveal = graph.capturePanReveal(() => {
+				void graph.setSnapshot(
+					normalizeGraphData({
+						folders: ["A", "B", "C", "D"],
+						notes: repackingScene.notes.filter(
+							({ folder }) => folder !== removed.path,
+						),
+						links: [],
+					}),
+					undefined,
+					[{ target: removed }],
+				);
+			});
+			reveal([{ kind: "folder", path: "A" }]);
+			await settle(host);
+			const frame = host.querySelector('[data-folder-frame="A"]');
+			const centerPoint = center(frame);
+			const viewport = host
+				.querySelector(".gg-canvas")
+				.getBoundingClientRect();
+			assert(
+				stage.getScreenCTM().a === scale &&
+					frame.classList.contains("is-pin-highlighted") &&
+					Math.abs(
+						centerPoint.x - viewport.left - viewport.width / 2,
+					) <
+						viewport.width / 8 &&
+					Math.abs(
+						centerPoint.y - viewport.top - viewport.height / 2,
+					) <
+						viewport.height / 8 &&
+					host.querySelector('[data-folder="D"] .gg-folder-pin')
+						.checked,
+				"deleting a branch refitted pins or lost the empty parent",
+			);
+		},
+		repackingScene,
+	);
+
+	await checkGraph(
+		"deleting a root item keeps the camera in place without highlighting another folder",
+		async ({ host, graph }) => {
+			const stage = host.querySelector(".gg-stage");
+			host.querySelector('[data-folder="B"] .gg-folder-pin').click();
+			host.querySelector('[data-folder="D"] .gg-folder-pin').click();
+			host.querySelector(".gg-fit-pins").click();
+			const before = stage.getAttribute("transform");
+			const reveal = graph.capturePanReveal(() => {
+				void graph.setSnapshot(
+					normalizeGraphData({
+						folders: repackingScene.folders.filter(
+							(path) => path !== "B",
+						),
+						notes: repackingScene.notes.filter(
+							({ folder }) => folder !== "B",
+						),
+						links: [],
+					}),
+					undefined,
+					[{ target: { kind: "folder", path: "B" } }],
+				);
+			});
+			reveal([{ kind: "folder", path: "/" }]);
+			await settle(host);
+			assert(
+				stage.getAttribute("transform") === before &&
+					!host.querySelector(
+						'[data-folder-frame="A"].is-pin-highlighted',
+					),
+				"root deletion moved the camera to an unrelated folder",
+			);
+		},
+		repackingScene,
+	);
+
+	await checkGraph(
+		"a moved branch stays in view at its final path after repacking",
+		async ({ host, graph }) => {
+			const origin = { kind: "folder", path: "A" };
+			const path = "D/A 1";
+			const stage = host.querySelector(".gg-stage");
+			const before = stage.getAttribute("transform");
+			const scale = stage.getScreenCTM().a;
+			const reveal = graph.capturePanReveal(() => {
+				void graph.setSnapshot(
+					normalizeGraphData({
+						folders: [path + "/history", "B", "C", "D/A"],
+						notes: repackingScene.notes.map(({ id }) =>
+							note(id.replace(/^A\//, path + "/")),
+						),
+						links: [],
+					}),
+					undefined,
+					[{ target: origin, newPath: path }],
+				);
+			}, origin);
+			reveal([{ kind: "folder", path }]);
+			await settle(host);
+			const frame = host.querySelector('[data-folder-frame="D/A 1"]');
+			const bounds = frame.getBoundingClientRect();
+			const viewport = host
+				.querySelector(".gg-canvas")
+				.getBoundingClientRect();
+			assert(
+				stage.getAttribute("transform") !== before &&
+					stage.getScreenCTM().a === scale &&
+					bounds.left >= viewport.left &&
+					bounds.right <= viewport.right &&
+					bounds.top >= viewport.top &&
+					bounds.bottom <= viewport.bottom &&
+					frame.classList.contains("is-pin-highlighted") &&
+					!host
+						.querySelector('[data-folder-frame="D/A"]')
+						.classList.contains("is-pin-highlighted"),
+				"camera lost the moved branch or highlighted its namesake",
+			);
+		},
+		repackingScene,
+	);
+
+	await checkGraph(
+		"a single drop fits the whole imported group and respects later manual navigation",
+		async ({ host, graph }) => {
+			const targets = [
+				{ kind: "folder", path: "B" },
+				{ kind: "file", path: "D/5.md" },
+			];
+			const svg = host.querySelector(".gg-canvas");
+			const stage = host.querySelector(".gg-stage");
+			host.querySelector('[aria-label="Уменьшить"]').click();
+			const scale = stage.getScreenCTM().a;
+			graph.capturePanReveal()(targets);
+			assert(
+				stage.getScreenCTM().a === scale,
+				"group import changed zoom",
+			);
+			const viewport = svg.getBoundingClientRect();
+			for (const selector of [
+				'[data-folder-frame="B"].is-pin-highlighted',
+				'[data-note="D/5.md"].is-active',
+			]) {
+				const box = host
+					.querySelector(selector)
+					.getBoundingClientRect();
+				assert(
+					box.left >= viewport.left &&
+						box.right <= viewport.right &&
+						box.top >= viewport.top &&
+						box.bottom <= viewport.bottom,
+					"only part of the drop was visible",
+				);
+			}
+			const late = graph.capturePanReveal();
+			pressKey(svg, "ArrowRight");
+			const manual = stage.getAttribute("transform");
+			late([{ kind: "folder", path: "C" }]);
+			assert(
+				stage.getAttribute("transform") === manual,
+				"a late drop reversed a pan",
+			);
+		},
+		repackingScene,
+	);
+
+	await checkGraph(
+		"a drop inside fitted pins keeps the original zoom and exposes an oversized folder heading",
+		async ({ host, graph }) => {
+			host.querySelector('[data-folder="B"] .gg-folder-pin').click();
+			host.querySelector(".gg-fit-pins").click();
+			const stage = host.querySelector(".gg-stage");
+			const scale = stage.getScreenCTM().a;
+			const target = { kind: "folder", path: "B/C" };
+			const reveal = graph.capturePanReveal(() => {
+				void graph.setSnapshot(
+					normalizeGraphData({
+						folders: ["B/C"],
+						notes: repackingScene.notes
+							.filter(
+								({ folder }) =>
+									folder === "B" || folder === "C",
+							)
+							.map(({ id }) => note(id.replace(/^C\//, "B/C/"))),
+						links: [],
+					}),
+					undefined,
+					[
+						{
+							target: { kind: "folder", path: "C" },
+							newPath: target.path,
+						},
+					],
+				);
+			});
+			reveal([target]);
+			await settle(host);
+			const title = host
+				.querySelector('[data-folder="B/C"] .gg-folder-label')
+				.getBoundingClientRect();
+			const viewport = host
+				.querySelector(".gg-canvas")
+				.getBoundingClientRect();
+			const toolbar = host
+				.querySelector(".gg-search-panel")
+				.getBoundingClientRect();
+			assert(
+				stage.getScreenCTM().a === scale &&
+					title.top >= toolbar.bottom &&
+					title.bottom <= viewport.bottom &&
+					title.left >= viewport.left &&
+					title.right <= viewport.right &&
+					host.querySelector('[data-folder="B"] .gg-folder-pin')
+						.checked,
+				"pin refit changed the drop zoom or obscured the moved folder heading",
+			);
+		},
+		repackingScene,
+	);
+
+	await checkGraph(
 		"creation waits for layout, then fits and briefly highlights its own card",
 		async ({ host, graph }) => {
 			const old = host.querySelector('[data-note="Old.md"]');

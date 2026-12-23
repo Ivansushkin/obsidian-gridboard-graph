@@ -61,6 +61,7 @@ export class SettingsController {
 	private scopeRevision = 0;
 	settingsReady = false;
 	settingsBusy = false;
+	private writing?: Promise<void>;
 	private settingsStore?: SettingsStore;
 	private readRevision = 0;
 	private disposed = false;
@@ -192,7 +193,7 @@ export class SettingsController {
 
 	/** Reread the committed profile preference, ignoring stale or unloaded requests. */
 	async refreshSettings(): Promise<void> {
-		if (this.disposed || this.settingsBusy) {
+		if (this.disposed || this.writing) {
 			return;
 		}
 		const revision = ++this.readRevision;
@@ -312,7 +313,23 @@ export class SettingsController {
 
 	/** Record an explicit dismissal in the active settings scope. */
 	async dismissReleaseNotes(version: string): Promise<void> {
-		await this.saveSettings({ dismissedReleaseNotesVersion: version });
+		const revision = this.scopeRevision;
+		while (this.writing) {
+			await this.writing;
+		}
+		if (
+			revision === this.scopeRevision &&
+			this.dismissedReleaseNotesVersion !== version
+		) {
+			await this.persist(
+				(store, scope) =>
+					store.write(
+						{ dismissedReleaseNotesVersion: version },
+						scope,
+					),
+				"dismissal",
+			);
+		}
 	}
 
 	/** Save the explicit state of the folders targeted in the current view. */
@@ -361,7 +378,9 @@ export class SettingsController {
 			(store, revision) => store.write(patch, revision),
 			"layoutBalance" in patch ||
 				"blockSpacing" in patch ||
-				"gridColumns" in patch,
+				"gridColumns" in patch
+				? "layout"
+				: "settings",
 		);
 	}
 
@@ -371,7 +390,7 @@ export class SettingsController {
 			store: SettingsStore,
 			revision: number,
 		) => Promise<SettingsSnapshot>,
-		finishesLayoutEdit = false,
+		kind: "settings" | "layout" | "dismissal" = "settings",
 	): Promise<void> {
 		if (
 			this.disposed ||
@@ -381,11 +400,28 @@ export class SettingsController {
 		) {
 			return;
 		}
-		this.settingsBusy = true;
+		// An outside click can dismiss the release and edit a setting in the same event.
+		// Serialize the writes without disabling the clicked control during capture.
+		const previous = this.writing;
+		const revision = this.scopeRevision;
+		let finish!: () => void;
+		const writing = new Promise<void>((resolve) => {
+			finish = resolve;
+		});
+		this.writing = writing;
+		this.settingsBusy = kind !== "dismissal";
 		this.readRevision++;
-		this.host.update();
 		try {
-			const snapshot = await save(this.settingsStore, this.scopeRevision);
+			if (this.settingsBusy) {
+				this.host.update();
+			}
+			if (previous) {
+				await previous;
+				if (this.disposed) {
+					return;
+				}
+			}
+			const snapshot = await save(this.settingsStore, revision);
 			if (this.disposed) {
 				return;
 			}
@@ -395,10 +431,14 @@ export class SettingsController {
 				this.host.notice("saveSettingsFailed");
 			}
 		} finally {
-			if (finishesLayoutEdit) {
+			if (kind === "layout") {
 				this.draft = undefined;
 			}
-			this.settingsBusy = false;
+			if (this.writing === writing) {
+				this.writing = undefined;
+				this.settingsBusy = false;
+			}
+			finish();
 			if (!this.disposed) {
 				this.host.update();
 			}

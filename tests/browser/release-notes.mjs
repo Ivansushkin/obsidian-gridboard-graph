@@ -1,3 +1,5 @@
+import { getTranslator } from "../../src/i18n.ts";
+import { GraphRenderer } from "../../src/renderer.ts";
 import { assert, note, pressKey } from "./fixture.mjs";
 
 const notes = {
@@ -6,10 +8,10 @@ const notes = {
 	points: Array(12).fill("<A long point about the latest release>"),
 };
 
-export async function runReleaseNotes({ checkGraph }) {
+export async function runReleaseNotes({ check, checkGraph }) {
 	let dismissals = 0;
 	await checkGraph(
-		"release notes stay non-modal, fit beside graph controls and wait for dismissal",
+		"release notes fit beside the toolbar and switch exclusively without dismissing twice",
 		({ host, graph }) => {
 			const search = host.querySelector(".gg-search");
 			const toggle = host.querySelector(".gg-settings-toggle");
@@ -88,40 +90,79 @@ export async function runReleaseNotes({ checkGraph }) {
 				exposed.closest(".gg-canvas"),
 				"the overlay blocks the uncovered graph",
 			);
+			const settings = host.querySelector(".gg-settings-panel");
+			const release = host.querySelector(".gg-release-notes-toggle");
+			const shortcuts = host.querySelector(".gg-shortcuts-toggle");
+			const help = host.querySelector(".gg-shortcuts-panel");
+			const selected = (button) => {
+				const active = host.querySelectorAll(
+					'.gg-panel-toggle[aria-expanded="true"]',
+				);
+				const visible = host.querySelectorAll(
+					".gg-right-panels > :not([hidden])",
+				);
+				assert(
+					active.length === (button ? 1 : 0) &&
+						visible.length === active.length &&
+						(!button ||
+							(button === active[0] &&
+								button.getAttribute("aria-controls") ===
+									visible[0].id)),
+					"the highlighted button and the visible panel disagree",
+				);
+			};
+			selected(release);
+			const inactive = getComputedStyle(toggle).backgroundColor;
 			toggle.click();
-			const settings = host
-				.querySelector(".gg-settings-panel")
-				.getBoundingClientRect();
+			selected(toggle);
 			assert(
-				settings.height > 0 &&
-					settings.top >= panel.getBoundingClientRect().bottom &&
-					changelog.getBoundingClientRect().bottom <=
-						panel.getBoundingClientRect().bottom,
-				"settings overlap the release notes or push the footer out of the card",
-			);
-			toggle.click();
-			close.focus();
-			pressKey(close, "Escape");
-			assert(
-				!panel.hidden && dismissals === 0,
-				"Escape dismissed the release",
-			);
-			graph.setReleaseNotes(notes, false);
-			close.click();
-			assert(
-				dismissals === 0 && document.activeElement === close,
-				"a pending write accepted another close or lost focus",
+				dismissals === 1 &&
+					!settings.hidden &&
+					getComputedStyle(toggle).backgroundColor !== inactive,
+				"switching did not acknowledge the release and highlight settings",
 			);
 			graph.setReleaseNotes(notes, true);
-			close.click();
+			selected(toggle);
+			shortcuts.click();
+			selected(shortcuts);
+			assert(
+				help.querySelector("kbd") &&
+					help.querySelector("dl").scrollHeight >
+						help.querySelector("dl").clientHeight,
+				"shortcut keys are missing or clipped",
+			);
+			release.click();
+			graph.setReleaseNotes(notes, false);
+			selected(release);
 			assert(
 				dismissals === 1 && !panel.hidden,
-				"a close bypassed the saved settings",
+				"a delayed write hid a manually reopened release",
 			);
-			graph.setReleaseNotes(undefined, false);
+			close.focus();
+			pressKey(close, "Escape");
+			selected();
 			assert(
-				panel.hidden && document.activeElement === toggle,
-				"saved dismissal hid the focused control without returning focus",
+				document.activeElement === release && dismissals === 1,
+				"Escape did not restore focus or wrote a second dismissal",
+			);
+			release.click();
+			close.click();
+			selected();
+			for (const button of [toggle, release, shortcuts]) {
+				button.click();
+				selected(button);
+				button.click();
+				selected();
+				button.click();
+				host.querySelector(".gg-canvas").dispatchEvent(
+					new MouseEvent("click", { bubbles: true }),
+				);
+				selected();
+			}
+			assert(
+				dismissals === 1 &&
+					getComputedStyle(toggle).backgroundColor === inactive,
+				"manual closes rewrote the release or left an active style",
 			);
 			assert(
 				stage.getAttribute("transform") === initialCamera,
@@ -130,6 +171,145 @@ export async function runReleaseNotes({ checkGraph }) {
 		},
 		undefined,
 		{ dismissReleaseNotes: () => dismissals++ },
+	);
+
+	let attempts = 0;
+	let finishSave;
+	await checkGraph(
+		"manual release dismissal retries a failed save without duplicating a pending write",
+		async ({ host, graph }) => {
+			const release = host.querySelector(".gg-release-notes-toggle");
+			const panel = host.querySelector(".gg-release-notes");
+			host.querySelector(".gg-shortcuts-toggle").click();
+			graph.setReleaseNotes(notes, true);
+			assert(panel.hidden, "a late auto-show request replaced help");
+			release.click();
+			release.click();
+			assert(
+				attempts === 1,
+				"manual dismissal did not save the unread version",
+			);
+			release.click();
+			release.click();
+			assert(attempts === 1, "closing again duplicated a pending save");
+			graph.setReleaseNotes(notes, true);
+			finishSave();
+			await Promise.resolve();
+			assert(
+				panel.hidden,
+				"failed save immediately reopened the release",
+			);
+			release.click();
+			host.querySelector(".gg-settings-toggle").click();
+			assert(
+				attempts === 2,
+				"switching panels did not retry after failure",
+			);
+			release.click();
+			graph.setReleaseNotes(notes, false);
+			finishSave();
+			await Promise.resolve();
+			assert(
+				!panel.hidden,
+				"the delayed save closed the reopened release",
+			);
+			release.click();
+			assert(attempts === 2, "closing a read release saved it again");
+		},
+		undefined,
+		{
+			dismissReleaseNotes() {
+				attempts++;
+				return new Promise((resolve) => {
+					finishSave = resolve;
+				});
+			},
+		},
+	);
+
+	await checkGraph(
+		"outside clicks cannot dismiss an automatic release in a hidden graph",
+		({ host, graph }) => {
+			const before = dismissals;
+			host.style.display = "none";
+			graph.setReleaseNotes(notes, true);
+			document.body.click();
+			host.style.display = "";
+			assert(
+				dismissals === before &&
+					!host.querySelector(".gg-release-notes").hidden,
+				"a click in another tab acknowledged an unseen release",
+			);
+			document.body.click();
+			assert(
+				dismissals === before + 1,
+				"visible graph ignored the outside click",
+			);
+		},
+		undefined,
+		{ dismissReleaseNotes: () => dismissals++ },
+	);
+
+	await checkGraph(
+		"unavailable settings reveal their first keyboard target in a short pane",
+		({ host, graph }) => {
+			host.style.cssText = "width:300px;height:200px";
+			const button = host.querySelector(".gg-settings-toggle");
+			const body = host.querySelector(".gg-settings-body");
+			graph.setSettingsState(false, false);
+			button.click();
+			const bounds = body.getBoundingClientRect();
+			const focused = document.activeElement.getBoundingClientRect();
+			assert(
+				body.contains(document.activeElement) &&
+					focused.top >= bounds.top &&
+					focused.bottom <= bounds.bottom,
+				"keyboard focus landed outside the scrollable settings body",
+			);
+			button.click();
+			graph.setSettingsState(true, false);
+			button.click();
+			assert(
+				body.scrollTop === 0 &&
+					document.activeElement === body.querySelector("input"),
+				"reopening available settings lost the first control",
+			);
+		},
+	);
+
+	await checkGraph(
+		"scrolling keeps release text and shortcut keys clear of overlay scrollbars",
+		({ host, graph }) => {
+			graph.setReleaseNotes(notes, false);
+			for (const width of [720, 300, 220]) {
+				host.style.cssText = `width:${width}px;height:200px`;
+				for (const [name, content] of [
+					["release-notes", "li"],
+					["shortcuts", "kbd"],
+				]) {
+					const button = host.querySelector(`.gg-${name}-toggle`);
+					button.click();
+					const list = host.querySelector(`.gg-${name}-list`);
+					const header = list.previousElementSibling;
+					const top = header.getBoundingClientRect().top;
+					list.scrollTop = list.scrollHeight;
+					assert(
+						list.scrollTop > 0 &&
+							header.getBoundingClientRect().top === top,
+						`${width}px: ${name} must scroll independently of its header`,
+					);
+					const edge =
+						list.getBoundingClientRect().left + list.clientWidth;
+					for (const item of list.querySelectorAll(content)) {
+						assert(
+							edge - item.getBoundingClientRect().right >= 12,
+							`${width}px: ${name} content reaches the overlay scrollbar`,
+						);
+					}
+					button.click();
+				}
+			}
+		},
 	);
 
 	await checkGraph(
@@ -175,19 +355,113 @@ export async function runReleaseNotes({ checkGraph }) {
 				"the changelog link is clipped or covered",
 			);
 			assert(
-				list.clientHeight > 0 && list.scrollHeight > list.clientHeight,
-				"the list has no scrollable visible area",
+				list.clientHeight >=
+					parseFloat(getComputedStyle(list).lineHeight) &&
+					list.scrollHeight > list.clientHeight,
+				"the list has no room for a line of text",
 			);
 			host.querySelector(".gg-settings-toggle").click();
 			assert(
-				list.clientHeight > 0 &&
-					changelog.getBoundingClientRect().bottom <=
-						panel.getBoundingClientRect().bottom,
-				"opening compact settings squeezed out the list or footer",
+				panel.hidden &&
+					!host.querySelector(".gg-settings-panel").hidden,
+				"compact settings left the release visible",
+			);
+			host.querySelector(".gg-shortcuts-toggle").click();
+			const shortcuts = host.querySelector(".gg-shortcuts-list");
+			assert(
+				shortcuts.clientHeight > 0 &&
+					shortcuts.scrollHeight > shortcuts.clientHeight &&
+					shortcuts.scrollWidth <= shortcuts.clientWidth + 1,
+				"compact shortcut list is clipped",
+			);
+			assert(
+				graph.focusSearch() &&
+					host.querySelector(".gg-shortcuts-panel").hidden,
+				"compact help blocked keyboard search",
+			);
+		},
+	);
+
+	await check(
+		"long localized release headings leave a readable row in short panes",
+		() => {
+			for (const [locale, width, heights] of [
+				["kk", 275, [146, 200]],
+				["uz", 246, [146, 300]],
+				["ru", 300, [200, 300]],
+				["kk", 220, [420]],
+				["kk", 600, [140]],
+			]) {
+				const host = document.createElement("div");
+				host.style.width = `${width}px`;
+				document.body.append(host);
+				const graph = new GraphRenderer(
+					host,
+					{ open() {} },
+					getTranslator(locale, locale),
+				);
+				try {
+					graph.setReleaseNotes(notes, true);
+					const list = host.querySelector(".gg-release-notes-list");
+					const panel = host.querySelector(".gg-release-notes");
+					const text = document.createRange();
+					text.selectNodeContents(list.firstElementChild);
+					for (const height of heights) {
+						host.style.height = `${height}px`;
+						assert(
+							list.clientHeight >=
+								text.getClientRects()[0].height &&
+								panel.querySelector("a").getBoundingClientRect()
+									.bottom <=
+									panel.getBoundingClientRect().bottom,
+							`${locale} at ${width}x${height}: heading or footer clipped the release list`,
+						);
+					}
+				} finally {
+					graph.dispose();
+					host.remove();
+				}
+			}
+		},
+	);
+
+	await checkGraph(
+		"automatic releases close on Escape or an outside click but do not interrupt search",
+		({ host, graph }) => {
+			const search = host.querySelector(".gg-search");
+			const panel = host.querySelector(".gg-release-notes");
+			const before = dismissals;
+			graph.setReleaseNotes(notes, true);
+			search.focus();
+			search.value = "test";
+			pressKey(search, "Escape");
+			assert(
+				!panel.hidden && !search.value && dismissals === before,
+				"clearing search dismissed the release",
+			);
+			pressKey(panel.querySelector("button"), "Escape");
+			assert(
+				panel.hidden && dismissals === before + 1,
+				"Escape did not dismiss the automatic release",
+			);
+			graph.setReleaseNotes(notes, true);
+			assert(
+				panel.hidden,
+				"a failed or delayed save immediately reopened the dismissed panel",
+			);
+			graph.setReleaseNotes({ ...notes, version: "2.0.0" }, true);
+			assert(!panel.hidden, "a new version failed to appear");
+			search.focus();
+			search.click();
+			assert(
+				panel.hidden &&
+					dismissals === before + 2 &&
+					document.activeElement === search,
+				"outside click lost focus or dismissal",
 			);
 		},
 		undefined,
-		{ dismissReleaseNotes() {} },
+		{ dismissReleaseNotes: () => dismissals++ },
 	);
 
 	await checkGraph(
@@ -227,9 +501,13 @@ export async function runReleaseNotes({ checkGraph }) {
 				);
 				const pin = host.querySelector(".gg-note-pin");
 				pin.click();
-				host.querySelector(".gg-fit-pins").click();
+				graph.setReleaseNotes(notes, false);
+				host.querySelector(".gg-release-notes-toggle").click();
+				pressKey(panel.querySelector("button"), "2", {
+					shiftKey: true,
+				});
 				assert(
-					!overlaps(),
+					!panel.hidden && !overlaps(),
 					`${width}px: pin fitting is covered by the release notes`,
 				);
 				pin.click();
@@ -237,6 +515,5 @@ export async function runReleaseNotes({ checkGraph }) {
 			}
 		},
 		{ folders: [], notes: [note("Pinned note.md")], links: [] },
-		{ dismissReleaseNotes() {} },
 	);
 }

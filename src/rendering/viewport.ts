@@ -10,7 +10,11 @@ import {
 import type { GraphEntityTarget } from "../layout/model";
 import type { GraphControls } from "./controls";
 import { arrowDirection } from "./keyboard-navigation";
-import type { GraphScene, LayoutAnchorTarget } from "./svg-scene";
+import type {
+	GraphScene,
+	GraphSelection,
+	LayoutAnchorTarget,
+} from "./svg-scene";
 
 type ScreenBounds = Pick<DOMRectReadOnly, "left" | "top" | "right" | "bottom">;
 
@@ -105,7 +109,7 @@ export class GraphViewport {
 		const padding = Math.min(6, viewport.width / 4, viewport.height / 4);
 		let areas: ScreenBounds[] = [insetBounds(viewport, padding)];
 		const overlays = this.controls.overlay.querySelectorAll(
-			".gg-search-panel, .gg-quick-actions-panel, .gg-settings-toggle, .gg-zoom-controls, .gg-settings-panel:not([hidden]), .gg-release-notes:not([hidden])",
+			".gg-search-panel, .gg-quick-actions-panel, .gg-settings-toggle, .gg-zoom-controls, .gg-panel:not([hidden])",
 		);
 		for (const overlay of overlays) {
 			const box = overlay.getBoundingClientRect();
@@ -142,14 +146,14 @@ export class GraphViewport {
 		) {
 			return;
 		}
-		this.applyFit(
+		this.applyCamera(
 			this.fitBelowToolbar(this.scene.svg.getBoundingClientRect()),
 		);
 	}
 
-	/** Fit pins, a creation, or both into the space left by the graph controls. */
-	fitSelection(target?: GraphEntityTarget, includePins?: boolean): boolean {
-		const bounds = this.scene.getSelectionBounds(target, includePins);
+	/** Fit pins, edited objects, or both into the space left by the graph controls. */
+	fitSelection(selection?: GraphSelection, includePins?: boolean): boolean {
+		const bounds = this.scene.getSelectionBounds(selection, includePins);
 		const viewport = this.scene.svg.getBoundingClientRect();
 		if (!bounds || viewport.width <= 0 || viewport.height <= 0) {
 			return false;
@@ -176,12 +180,10 @@ export class GraphViewport {
 		const zoom = toolbar
 			.querySelector(".gg-zoom-controls")
 			?.getBoundingClientRect();
-		const settings = toolbar
-			.querySelector(".gg-settings-panel:not([hidden])")
-			?.getBoundingClientRect();
-		const notes = this.releaseNotesBounds();
+		const panel = this.controls.panels.visiblePanel;
+		const panelBox = panel?.element.getBoundingClientRect();
 		let right = viewport.right;
-		for (const overlay of [zoom, settings, notes]) {
+		for (const overlay of [zoom, panelBox]) {
 			if (overlay && overlay.bottom > top && overlay.height > 0) {
 				right = Math.min(right, overlay.left);
 			}
@@ -202,17 +204,13 @@ export class GraphViewport {
 			return camera;
 		};
 		const areas = [{ top, right }];
-		if (notes || (settings && settings.height > 0)) {
-			const below = Math.max(
-				top,
-				settings?.bottom ?? top,
-				notes?.bottom ?? top,
-			);
+		if (panelBox && panelBox.height > 0) {
+			const below = Math.max(top, panelBox.bottom);
 			areas.push({
 				top: Math.max(below, zoom?.bottom ?? top),
 				right: viewport.right,
 			});
-			if (notes && zoom && zoom.bottom > below) {
+			if (panel?.isRelease && zoom && zoom.bottom > below) {
 				areas.push({ top: below, right: zoom.left });
 			}
 		}
@@ -226,16 +224,94 @@ export class GraphViewport {
 		const fit =
 			camera ??
 			this.fitBelowToolbar(viewport, bounds, bounds.includesFolder);
-		this.applyFit(fit);
+		this.applyCamera(fit);
 		return fit !== undefined;
 	}
 
-	private applyFit(camera: CameraState | undefined): void {
+	/** Preserve zoom even if a vault edit triggers a pin refit before the write resolves. */
+	captureSelectionPan() {
+		const { scale, maximumScale } = this;
+		const origin = { scale, offset: { ...this.offset } };
+		return (
+			targets: readonly GraphEntityTarget[],
+			destination?: string,
+		): GraphSelection | undefined => {
+			// A root deletion has no frame to reveal. A pin refit may have happened already.
+			if (targets[0]?.path === "/") {
+				this.applyCamera(origin, maximumScale);
+				return;
+			}
+			let selection = this.scene.visibleSelection(targets, true);
+			let bounds = selection && this.scene.getSelectionBounds(selection);
+			const viewport = this.scene.svg.getBoundingClientRect();
+			if (!bounds || viewport.width <= 0 || viewport.height <= 0) {
+				return;
+			}
+			const areas = this.unobscuredAreas(viewport);
+			const fits = (size: Size) =>
+				areas.some(
+					(area) =>
+						area.right - area.left >= size.width * scale &&
+						area.bottom - area.top >= size.height * scale,
+				);
+			if (destination && targets.length > 1 && !fits(bounds)) {
+				// The top-left corner of a sparse group can be entirely empty.
+				const fallback: GraphEntityTarget | undefined =
+					destination === "/"
+						? targets.find((target) =>
+								this.scene.layoutAnchorElements(target),
+							)
+						: { kind: "folder", path: destination };
+				const focus =
+					fallback && this.scene.visibleSelection([fallback], true);
+				const focusBounds =
+					focus && this.scene.getSelectionBounds(focus);
+				if (focusBounds) {
+					selection = focus;
+					bounds = focusBounds;
+				}
+			}
+			const width = bounds.width * scale;
+			const height = bounds.height * scale;
+			// Prefer a complete view, then the largest clear area around the toolbar.
+			const visible = (box: ScreenBounds) =>
+				Math.min(width, box.right - box.left) *
+				Math.min(height, box.bottom - box.top);
+			areas.sort(
+				(a, b) =>
+					visible(b) - visible(a) ||
+					(b.right - b.left) * (b.bottom - b.top) -
+						(a.right - a.left) * (a.bottom - a.top),
+			);
+			const area = areas[0] ?? viewport;
+			// Keep the heading visible when the folder is larger than the available space.
+			const offset = {
+				x:
+					area.left -
+					viewport.left +
+					Math.max(0, (area.right - area.left - width) / 2) -
+					bounds.x * scale,
+				y:
+					area.top -
+					viewport.top +
+					Math.max(0, (area.bottom - area.top - height) / 2) -
+					bounds.y * scale,
+			};
+			this.applyCamera({ scale, offset }, maximumScale);
+			return selection;
+		};
+	}
+
+	private applyCamera(
+		camera: CameraState | undefined,
+		maximumScale?: number,
+	): void {
 		if (!camera) {
 			return;
 		}
 		this.scale = camera.scale;
-		this.maximumScale = Math.max(DEFAULT_MAX_ZOOM, camera.scale);
+		this.maximumScale =
+			maximumScale ?? Math.max(DEFAULT_MAX_ZOOM, camera.scale);
 		this.offset = camera.offset;
 		this.fitPending = false;
 		this.transform();
@@ -247,13 +323,6 @@ export class GraphViewport {
 			this.controls.searchPanel.getBoundingClientRect().bottom -
 				viewport.top,
 		);
-	}
-
-	private releaseNotesBounds(): DOMRect | undefined {
-		const box = this.controls.viewport
-			.querySelector(".gg-release-notes:not([hidden])")
-			?.getBoundingClientRect();
-		return box && box.height > 0 ? box : undefined;
 	}
 
 	/** Pan only as far as necessary to expose the keyboard target around the controls. */
@@ -292,13 +361,13 @@ export class GraphViewport {
 		if (zoomBox.bottom > top && zoomBox.left - padding > left) {
 			right = zoomBox.left - padding;
 		}
-		const settingsBox = buttons
-			.querySelector(".gg-settings-panel:not([hidden])")
-			?.getBoundingClientRect();
+		const panel = this.controls.panels.visiblePanel;
+		const panelBox = panel?.element.getBoundingClientRect();
+		const settingsBox = panel?.isRelease ? undefined : panelBox;
 		if (settingsBox && settingsBox.height > 0 && settingsBox.bottom > top) {
 			const beforeSettings = settingsBox.left - padding;
 			if (beforeSettings - left < Math.min(box.width, right - left)) {
-				this.controls.dismissSettingsForGraphFocus();
+				this.controls.panels.dismissForFocus();
 				this.revealFocus(target, layoutRefresh);
 				return;
 			}
@@ -306,7 +375,7 @@ export class GraphViewport {
 		}
 		let dx = keepVisible(box.left, box.right, left, right);
 		let dy = keepVisible(box.top, box.bottom, top, bottom);
-		const notes = this.releaseNotesBounds();
+		const notes = panel?.isRelease ? panelBox : undefined;
 		if (
 			notes &&
 			box.right + dx > notes.left - padding &&
@@ -379,11 +448,7 @@ export class GraphViewport {
 		this.searchOrigin = undefined;
 		if (restoreCamera && origin) {
 			this.actions.cancelPendingCameraFit();
-			this.scale = origin.scale;
-			this.maximumScale = origin.maximumScale;
-			this.offset = origin.offset;
-			this.fitPending = false;
-			this.transform();
+			this.applyCamera(origin, origin.maximumScale);
 		}
 	}
 
@@ -493,6 +558,14 @@ export class GraphViewport {
 				: undefined;
 	}
 
+	/** Move in screen pixels and relinquish pending camera fits, also during file drops. */
+	pan(dx: number, dy: number): void {
+		this.actions.cancelPendingCameraFit();
+		this.offset.x += dx;
+		this.offset.y += dy;
+		this.transform();
+	}
+
 	private bindViewport(): void {
 		const signal = this.signal;
 		this.scene.svg.addEventListener(
@@ -512,6 +585,7 @@ export class GraphViewport {
 			(event) => {
 				const target = event.target as Element;
 				if (
+					event.defaultPrevented ||
 					event.button !== 0 ||
 					target.closest(
 						".gg-note, .gg-folder-toggle, .gg-folder-grid-toggle, .gg-folder-pin-box",
@@ -535,12 +609,12 @@ export class GraphViewport {
 				if (!this.drag || this.drag.id !== event.pointerId) {
 					return;
 				}
-				this.actions.cancelPendingCameraFit();
-				this.offset.x += event.clientX - this.drag.x;
-				this.offset.y += event.clientY - this.drag.y;
+				this.pan(
+					event.clientX - this.drag.x,
+					event.clientY - this.drag.y,
+				);
 				this.drag.x = event.clientX;
 				this.drag.y = event.clientY;
-				this.transform();
 			},
 			{ signal },
 		);

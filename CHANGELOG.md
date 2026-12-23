@@ -1,5 +1,43 @@
 # Changelog
 
+## 1.6.0
+
+### Added
+
+- **Move files and folders.** Hold **Shift** and drag a file card or folder
+  name. Release the mouse button to move it. Press **Escape** or release
+  **Shift** first to cancel.
+- **Move pinned items together.** Hold **Shift** and drag any pinned item
+  to move the pinned files and folders in this tab, including those inside
+  collapsed folders. Pinned files inside a pinned folder move with it.
+  The items stay pinned.
+- **Import from your desktop.** Drag files or folders onto the graph to
+  copy them into the vault, including subfolders. The originals stay in place.
+  Grid Board skips names starting with a dot, `Thumbs.db`, and `desktop.ini`.
+- **Choose a destination.** Drop on a folder or one of its file cards.
+  Drop on the background or a root file card for the vault root.
+  The graph highlights the destination and shows its path. Hover over a
+  collapsed folder to open it temporarily or drag near the edge to pan.
+- **Handle name conflicts and errors.** Imports and moves add a number to
+  duplicate names without overwriting files or merging folders. If an item
+  fails, Grid Board continues with the others. Select **Details** in the
+  notification to see which items failed.
+- **Keep your zoom after a drop.** Dropping notes into a folder highlights
+  that folder. Other drops show the items together. If the group won’t fit,
+  the graph shows the destination folder or, at the vault root, the first
+  visible item in the group.
+- **What’s new and keyboard shortcuts.** Two buttons above the zoom controls
+  let you reopen the release notes and view keyboard shortcuts.
+
+### Changed
+
+- **Focus after deletion.** Deleting a file or folder from the graph menu
+  highlights its parent at the current zoom. Deleting from the vault root
+  leaves the view in place.
+- **Switching panels.** Opening **Graph settings**, **What’s new**, or
+  **Keyboard shortcuts** closes the previous panel and highlights the
+  active button. Switching away from **What’s new** marks that release as read.
+
 ## 1.5.0
 
 ### Added

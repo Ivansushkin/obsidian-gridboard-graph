@@ -33,6 +33,11 @@ import {
 import { FolderDisplayControls } from "./folder-display";
 import { matchesGraphSearchText } from "./graph-search";
 
+export interface GraphSelection {
+	files: ReadonlySet<string>;
+	folders: ReadonlySet<string>;
+}
+
 interface NoteView {
 	mode?: CardMode;
 	element: SVGGElement;
@@ -240,7 +245,7 @@ export class GraphScene {
 	private readonly incidentEdges = new Map<string, Set<SVGPathElement>>();
 	private readonly pins = new Set<string>();
 	private readonly folderPins = new Set<string>();
-	private creationHighlight?: GraphEntityTarget;
+	private revealHighlight?: GraphSelection;
 	private readonly folderCreationFades = new WeakMap<
 		SVGRectElement,
 		Animation
@@ -589,6 +594,39 @@ export class GraphScene {
 		return entity && this.svg.contains(entity) ? entity : null;
 	}
 
+	/** Resolve a frame, heading or any part of a card to its owning folder. */
+	private owningFolderId(entity: Element | null) {
+		const note = entity?.getAttribute("data-note");
+		return note
+			? this.nodes.get(note)?.folderId
+			: (entity?.getAttribute("data-folder") ??
+					entity?.getAttribute("data-folder-frame"));
+	}
+
+	/** A root card has an empty folder ID. An unknown target must not fall through to root. */
+	dropTargetAt(target: Element | null) {
+		const entity = this.entityAt(target);
+		if (
+			!entity?.hasAttribute("data-note") &&
+			target?.closest("button, input, .gg-folder-pin-box")
+		) {
+			return;
+		}
+		const path = this.owningFolderId(entity);
+		if (target === this.svg || path === "") {
+			return { path: "/", frame: this.svg, folded: false };
+		}
+		const folder = path && this.folders.get(path);
+		if (path && folder) {
+			return {
+				path,
+				frame: folder.frame,
+				folded: folder.header.classList.contains("is-folded"),
+			};
+		}
+		return;
+	}
+
 	/** Resolve the current visual bounds and, for local folder actions, the initiating control. */
 	layoutAnchorElements(
 		target: LayoutAnchorTarget,
@@ -617,12 +655,7 @@ export class GraphScene {
 		if (this.hoverHold) {
 			return;
 		}
-		const entity = this.entityAt(target);
-		const note = entity?.getAttribute("data-note");
-		const folderId = note
-			? this.nodes.get(note)?.folderId
-			: (entity?.getAttribute("data-folder") ??
-				entity?.getAttribute("data-folder-frame"));
+		const folderId = this.owningFolderId(this.entityAt(target));
 		const folder = folderId ? this.folders.get(folderId) : undefined;
 		if (folder !== this.hoveredFolder) {
 			this.hoveredFolder?.element.classList.remove("is-hovered");
@@ -647,7 +680,7 @@ export class GraphScene {
 		const byId = new Map(this.layout.notes.map((note) => [note.id, note]));
 		const hadFolderPins =
 			this.folderPins.size > 0 ||
-			this.creationHighlight?.kind === "folder";
+			Boolean(this.revealHighlight?.folders.size);
 		const exists = (target: GraphEntityTarget): boolean =>
 			target.kind === "folder"
 				? (canonical?.folders.includes(target.path) ??
@@ -807,10 +840,27 @@ export class GraphScene {
 
 	/** Keep fitting available when at least one explicit pin is on the canvas. */
 	private notifyPinsChanged(): void {
-		const visible =
-			[...this.pins].some((path) => this.nodes.has(path)) ||
-			[...this.folderPins].some((path) => this.folders.has(path));
-		this.actions.pinsChanged(this.hasPins, visible);
+		this.actions.pinsChanged(
+			this.hasPins,
+			this.hasVisibleSelection({
+				files: this.pins,
+				folders: this.folderPins,
+			}),
+		);
+	}
+
+	hasVisibleSelection({ files, folders }: GraphSelection): boolean {
+		for (const path of files) {
+			if (this.nodes.has(path)) {
+				return true;
+			}
+		}
+		for (const path of folders) {
+			if (this.folders.has(path)) {
+				return true;
+			}
+		}
+		return false;
 	}
 
 	/** Capture the explicit pins addressed by a successful selection fit. */
@@ -932,8 +982,7 @@ export class GraphScene {
 		for (const { id, parentId } of this.layout.folders) {
 			const active =
 				this.folderPins.has(id) ||
-				(this.creationHighlight?.kind === "folder" &&
-					this.creationHighlight.path === id) ||
+				this.revealHighlight?.folders.has(id) ||
 				(parentId !== null && highlighted.has(parentId));
 			if (active) {
 				highlighted.add(id);
@@ -997,14 +1046,37 @@ export class GraphScene {
 		}
 	}
 
+	/** Reveal the closest visible ancestor if a folded branch hides every edited item. */
+	visibleSelection(
+		targets: readonly GraphEntityTarget[],
+		allowAncestor: boolean,
+	): GraphSelection | undefined {
+		const files = new Set<string>();
+		const folders = new Set<string>();
+		for (const { kind, path } of targets) {
+			if (kind === "file" && this.nodes.has(path)) {
+				files.add(path);
+			} else if (kind === "folder" && this.folders.has(path)) {
+				folders.add(path);
+			}
+		}
+		if (!files.size && !folders.size && allowAncestor && targets[0]) {
+			const ancestor = this.keyboard.visibleAncestor(targets[0].path);
+			if (ancestor) {
+				folders.add(ancestor.path);
+			}
+		}
+		return files.size || folders.size ? { files, folders } : undefined;
+	}
+
 	/** Show pin emphasis without updating explicit pins or their controls. */
-	setCreationHighlight(target?: GraphEntityTarget, fade = false): void {
-		const previous = this.creationHighlight;
-		this.creationHighlight = target;
-		if (previous?.kind === "folder" || target?.kind === "folder") {
+	setRevealHighlight(selection?: GraphSelection, fade = false): void {
+		const previous = this.revealHighlight;
+		this.revealHighlight = selection;
+		if (previous?.folders.size || selection?.folders.size) {
 			this.updateFolderPinHighlights(fade);
 		}
-		if (previous?.kind === "file" || target?.kind === "file") {
+		if (previous?.files.size || selection?.files.size) {
 			this.updateActive(true, fade);
 		}
 	}
@@ -1284,6 +1356,13 @@ export class GraphScene {
 			} else {
 				this.dirtyTagRows.delete(row);
 			}
+		}
+	}
+
+	/** Native drags report coordinates through drag events instead of pointermove. */
+	setDragHover(pointer: Point | null): void {
+		if (this.hoverHold) {
+			this.hoverHold.pointer = pointer;
 		}
 	}
 
@@ -2084,11 +2163,10 @@ export class GraphScene {
 		const active = new Set(
 			[...this.pins].filter((path) => this.nodes.has(path)),
 		);
-		if (
-			this.creationHighlight?.kind === "file" &&
-			this.nodes.has(this.creationHighlight.path)
-		) {
-			active.add(this.creationHighlight.path);
+		for (const path of this.revealHighlight?.files ?? []) {
+			if (this.nodes.has(path)) {
+				active.add(path);
+			}
 		}
 		if (transient !== undefined) {
 			active.add(transient);
@@ -2227,17 +2305,14 @@ export class GraphScene {
 			}
 		}
 	}
-	/** Include the requested item and any included pins with the same corner-control padding. */
+	/** Include the requested objects and pins with the same corner-control padding. */
 	getSelectionBounds(
-		target?: GraphEntityTarget,
-		includePins = target === undefined,
+		selection?: GraphSelection,
+		includePins = selection === undefined,
 	): (Point & Size & { includesFolder: boolean }) | undefined {
-		if (!target && (!includePins || !this.hasPins)) {
+		if (!selection && (!includePins || !this.hasPins)) {
 			return undefined;
 		}
-		const noteTarget = target?.kind === "file" ? target.path : undefined;
-		const folderTarget =
-			target?.kind === "folder" ? target.path : undefined;
 		let left = Infinity;
 		let top = Infinity;
 		let right = -Infinity;
@@ -2257,7 +2332,7 @@ export class GraphScene {
 		};
 		for (const note of this.layout.notes) {
 			if (
-				note.id === noteTarget ||
+				selection?.files.has(note.id) ||
 				(includePins && this.pins.has(note.id))
 			) {
 				include(
@@ -2271,7 +2346,7 @@ export class GraphScene {
 		}
 		for (const folder of this.layout.folders) {
 			if (
-				folder.id === folderTarget ||
+				selection?.folders.has(folder.id) ||
 				(includePins && this.folderPins.has(folder.id))
 			) {
 				include(folder.x, folder.y, folder.width, folder.height);
