@@ -93,6 +93,7 @@ interface HoverHold {
 }
 
 interface SceneActions {
+	isCurrentFile(path: string): boolean;
 	open: (id: string, newLeaf: boolean) => void;
 	openFocusedResult: (path: string, newLeaf: boolean) => void;
 	hover?: (id: string, event: MouseEvent, target: SVGElement) => void;
@@ -225,7 +226,7 @@ export class GraphScene {
 	private readonly splitOutline: SVGRectElement;
 	private splitFile?: string;
 	private readonly highlightLayers?: HighlightLayers;
-	private readonly searchMotion?: MediaQueryList;
+	private searchMotion?: MediaQueryList;
 	private readonly searchFades = new Map<
 		SVGGElement,
 		{ animation: Animation; to: number }
@@ -251,7 +252,11 @@ export class GraphScene {
 	private hoveredFolder?: FolderView;
 	private hoveredId?: string;
 	private lastPointer?: Point;
+	private pointerId?: number;
+	private pointerFrame?: { win: Window; id: number; point?: Point };
 	private focusedId?: string;
+	private focusInView = true;
+	private dimBackground = false;
 	private interactionPaused = false;
 	private hoverHold?: HoverHold;
 	private visibleFocusCard: SVGGElement | null = null;
@@ -393,18 +398,6 @@ export class GraphScene {
 				layers.highlightedEdges,
 			);
 			this.stage.classList.add("has-highlight-layers");
-			this.searchMotion = this.svg.ownerDocument.defaultView?.matchMedia(
-				"(prefers-reduced-motion: no-preference)",
-			);
-			this.searchMotion?.addEventListener(
-				"change",
-				() => {
-					if (!this.searchMotion?.matches) {
-						this.finishSearchFades();
-					}
-				},
-				{ signal },
-			);
 			signal.addEventListener("abort", () => this.finishSearchFades(), {
 				once: true,
 			});
@@ -458,29 +451,7 @@ export class GraphScene {
 			{ signal },
 		);
 		this.bindNotes();
-		this.svg.addEventListener(
-			"pointerover",
-			(event) => {
-				this.lastPointer = { x: event.clientX, y: event.clientY };
-				this.updateFolderHover(event.target);
-			},
-			{ signal },
-		);
-		this.svg.addEventListener(
-			"pointermove",
-			(event) => {
-				this.lastPointer = { x: event.clientX, y: event.clientY };
-			},
-			{ signal },
-		);
-		this.svg.addEventListener(
-			"pointerleave",
-			() => {
-				this.lastPointer = undefined;
-				this.updateFolderHover(null);
-			},
-			{ signal },
-		);
+		this.bindPointer();
 		if (actions.contextMenu) {
 			this.bindContextMenu(actions.contextMenu);
 		}
@@ -649,17 +620,233 @@ export class GraphScene {
 		return anchor && { bounds: folder.headerBox, anchor };
 	}
 
-	/** Reveal the pin for the exact folder under the pointer or owning the card. */
-	private updateFolderHover(target: EventTarget | null): void {
+	/** Recover missed SVG exits and follow the current window's motion preference. */
+	bindDocument(signal: AbortSignal): void {
+		const doc = this.svg.ownerDocument;
+		const outside = (event: PointerEvent) => {
+			if (
+				!this.lastPointer ||
+				this.hoverHold ||
+				!this.ownsPointer(event)
+			) {
+				return;
+			}
+			if (
+				event.type === "pointerleave" ||
+				!this.svg.contains(event.target as Node)
+			) {
+				this.clearPointerHover();
+			}
+		};
+		doc.addEventListener("pointermove", outside, { signal, capture: true });
+		doc.documentElement.addEventListener("pointerleave", outside, {
+			signal,
+		});
+		if (!this.highlightLayers) {
+			return;
+		}
+		this.finishSearchFades();
+		this.searchMotion = this.svg.ownerDocument.defaultView?.matchMedia(
+			"(prefers-reduced-motion: no-preference)",
+		);
+		this.searchMotion?.addEventListener(
+			"change",
+			() => {
+				if (!this.searchMotion?.matches) {
+					this.finishSearchFades();
+				}
+			},
+			{ signal },
+		);
+	}
+
+	private ownsPointer(event: PointerEvent): boolean {
+		return (
+			event.pointerType !== "touch" &&
+			(this.pointerId === undefined || event.pointerId === this.pointerId)
+		);
+	}
+
+	/** Track the actual hit even when a replaced element missed its exit event. */
+	private bindPointer(): void {
+		const signal = this.signal;
+		const track = (event: PointerEvent) => {
+			if (
+				event.pointerType === "touch" ||
+				this.hoverHold ||
+				this.svg.hasPointerCapture(event.pointerId)
+			) {
+				return;
+			}
+			this.pointerId = event.pointerId;
+			this.lastPointer = { x: event.clientX, y: event.clientY };
+			this.syncPointerTarget(event.target);
+			if (event.type === "pointerover") {
+				const card = this.noteAt(event.target);
+				if (card && card !== this.noteAt(event.relatedTarget)) {
+					this.actions.hover?.(card.dataset.note!, event, card);
+				}
+			}
+		};
+		this.svg.addEventListener("pointerover", track, { signal });
+		this.svg.addEventListener("pointermove", track, { signal });
+		this.noteLayer.addEventListener(
+			"pointerout",
+			(event) => {
+				if (!this.ownsPointer(event)) {
+					return;
+				}
+				if (
+					this.noteAt(event.target) !==
+					this.noteAt(event.relatedTarget)
+				) {
+					this.lastPointer = this.svg.contains(
+						event.relatedTarget as Node | null,
+					)
+						? { x: event.clientX, y: event.clientY }
+						: undefined;
+					this.syncPointerTarget(event.relatedTarget);
+				}
+			},
+			{ signal },
+		);
+		for (const type of ["pointerleave", "pointercancel"] as const) {
+			this.svg.addEventListener(
+				type,
+				(event) => {
+					if (this.ownsPointer(event)) {
+						this.clearPointerHover();
+					}
+				},
+				{ signal },
+			);
+		}
+		signal.addEventListener("abort", () => this.cancelPointerCheck(), {
+			once: true,
+		});
+	}
+
+	private cancelPointerCheck(): void {
+		if (this.pointerFrame) {
+			this.pointerFrame.win.cancelAnimationFrame(this.pointerFrame.id);
+			this.pointerFrame = undefined;
+		}
+	}
+
+	/** Check only the focused card and the topmost element under a stationary pointer. */
+	schedulePointerCheck(): void {
+		const doc = this.svg.ownerDocument;
+		const win = doc.defaultView;
+		if (this.pointerFrame) {
+			this.pointerFrame.point = this.lastPointer;
+			return;
+		}
+		if (
+			!win ||
+			this.signal.aborted ||
+			(!this.focusedId && (!this.lastPointer || this.hoverHold))
+		) {
+			return;
+		}
+		const id = win.requestAnimationFrame(() => {
+			if (this.pointerFrame?.win !== win || this.pointerFrame.id !== id) {
+				return;
+			}
+			const point = this.pointerFrame.point;
+			this.pointerFrame = undefined;
+			if (doc !== this.svg.ownerDocument || doc.hidden) {
+				return;
+			}
+			if (this.focusedId) {
+				const card = this.nodes
+					.get(this.focusedId)
+					?.frame.getBoundingClientRect();
+				const box = this.svg.getBoundingClientRect();
+				const visible =
+					!!card &&
+					Math.max(card.left, box.left) <
+						Math.min(card.right, box.right) &&
+					Math.max(card.top, box.top) <
+						Math.min(card.bottom, box.bottom);
+				if (this.focusInView !== visible) {
+					this.focusInView = visible;
+					this.updateActive();
+				}
+			}
+			if (
+				!point ||
+				point !== this.lastPointer ||
+				this.hoverHold ||
+				(this.pointerId !== undefined &&
+					this.svg.hasPointerCapture(this.pointerId))
+			) {
+				return;
+			}
+			const target = doc.elementFromPoint(point.x, point.y);
+			if (!this.svg.contains(target)) {
+				this.clearPointerHover();
+				return;
+			}
+			this.syncPointerTarget(target);
+		});
+		this.pointerFrame = { win, id, point: this.lastPointer };
+	}
+
+	/** Capture hides the real event target. Only a known release point can restore hover. */
+	finishPan(release?: PointerEvent): void {
+		this.clearPointerHover();
+		if (release && release.pointerType !== "touch") {
+			this.pointerId = release.pointerId;
+			this.lastPointer = { x: release.clientX, y: release.clientY };
+			this.schedulePointerCheck();
+		}
+	}
+
+	private clearPointerHover(): void {
+		if (!this.focusedId) {
+			this.cancelPointerCheck();
+		}
+		this.pointerId = undefined;
+		this.lastPointer = undefined;
+		this.syncPointerTarget(null);
+	}
+
+	/** A late menu callback must not restore coordinates belonging to a previous window. */
+	resetPointer(): void {
+		this.cancelPointerCheck();
+		this.releaseHold();
+		this.clearPointerHover();
+	}
+
+	private syncPointerTarget(target: EventTarget | null): void {
 		if (this.hoverHold) {
 			return;
 		}
-		const folderId = this.owningFolderId(this.entityAt(target));
+		const entity = this.entityAt(target);
+		const id = entity?.getAttribute("data-note") ?? undefined;
+		if (id !== this.hoveredId) {
+			this.hoveredId = id;
+			this.updateActive();
+		}
+		const folderId = this.owningFolderId(entity);
 		const folder = folderId ? this.folders.get(folderId) : undefined;
 		if (folder !== this.hoveredFolder) {
 			this.hoveredFolder?.element.classList.remove("is-hovered");
 			folder?.element.classList.add("is-hovered");
 			this.hoveredFolder = folder;
+		}
+	}
+
+	/** Invalidate old identities before layout can reuse their DOM nodes. */
+	invalidateTargets(changed: (target: GraphEntityTarget) => boolean): void {
+		this.keyboard.invalidateTargets(changed);
+		const folder = this.hoveredFolder?.element.dataset.folder;
+		if (
+			(this.hoveredId &&
+				changed({ kind: "file", path: this.hoveredId })) ||
+			(folder && changed({ kind: "folder", path: folder }))
+		) {
+			this.resetPointer();
 		}
 	}
 
@@ -795,6 +982,7 @@ export class GraphScene {
 			this.updateFolderControlSurfaces();
 		}
 		this.updateActive(true);
+		this.schedulePointerCheck();
 		if (pinsChanged || this.hasPins || this.splitFile) {
 			this.notifySelectionChanged();
 		}
@@ -1470,6 +1658,9 @@ export class GraphScene {
 			this.stage.classList.add("is-hover-held");
 			const signal = active.tracking.signal;
 			const remember = (event: PointerEvent) => {
+				if (event.pointerType === "touch") {
+					return;
+				}
 				active.pointer = { x: event.clientX, y: event.clientY };
 			};
 			for (const event of ["pointermove", "pointerdown"] as const) {
@@ -1485,16 +1676,10 @@ export class GraphScene {
 				},
 				{ signal },
 			);
-			this.signal.addEventListener(
-				"abort",
-				() => {
-					this.hoverHold = undefined;
-					active.tracking.abort();
-					active.card?.classList.remove("is-hovered");
-					this.stage.classList.remove("is-hover-held");
-				},
-				{ signal, once: true },
-			);
+			this.signal.addEventListener("abort", () => this.releaseHold(), {
+				signal,
+				once: true,
+			});
 		}
 		if (pointer) {
 			hold.pointer = pointer;
@@ -1509,24 +1694,27 @@ export class GraphScene {
 			if (--hold.users !== 0) {
 				return;
 			}
+			this.releaseHold();
+			const point = hold.pointer;
+			if (!point || document !== this.svg.ownerDocument) {
+				this.clearPointerHover();
+				return;
+			}
+			const target = document.elementFromPoint(point.x, point.y);
+			this.lastPointer = point;
+			this.syncPointerTarget(target);
+			this.schedulePointerCheck();
+		};
+	}
+
+	private releaseHold(): void {
+		const hold = this.hoverHold;
+		if (hold) {
 			this.hoverHold = undefined;
 			hold.tracking.abort();
-			const point = hold.pointer;
-			const target =
-				point === undefined
-					? Array.from(this.svg.querySelectorAll(":hover")).at(-1)
-					: point && document.elementFromPoint(point.x, point.y);
-			if (point !== undefined) {
-				this.lastPointer =
-					point && this.svg.contains(target ?? null)
-						? point
-						: undefined;
-			}
 			hold.card?.classList.remove("is-hovered");
 			this.stage.classList.remove("is-hover-held");
-			this.updateNoteHover(target ?? null);
-			this.updateFolderHover(target ?? null);
-		};
+		}
 	}
 
 	/** Keep browser-rendered text inside the bounds supplied by the layout. */
@@ -1562,20 +1750,22 @@ export class GraphScene {
 		return this.nodes.get(id)?.link === target ? id : undefined;
 	}
 
-	/** Update the temporary selection from the browser's hit target. */
-	private updateNoteHover(target: EventTarget | null): void {
-		if (this.hoverHold) {
-			return;
-		}
-		this.hoveredId =
-			this.noteAt(target)?.getAttribute("data-note") ?? undefined;
-		this.updateActive();
-	}
-
-	private updateNoteFocus(target: EventTarget | null): void {
+	private updateNoteFocus(
+		target: EventTarget | null,
+		entering = false,
+	): void {
 		if (!this.interactionPaused) {
-			this.focusedId = this.focusedNoteAt(target);
 			this.syncVisibleFocus(target);
+			// A modifier can reveal the focus ring long after a mouse click.
+			const id = this.focusedNoteAt(target);
+			if (entering || id !== this.focusedId || !this.visibleFocusCard) {
+				this.focusedId =
+					entering && this.visibleFocusCard ? id : undefined;
+				this.focusInView = true;
+				if (this.focusedId) {
+					this.schedulePointerCheck();
+				}
+			}
 			this.updateActive();
 		}
 	}
@@ -1650,39 +1840,8 @@ export class GraphScene {
 			});
 		}
 		this.noteLayer.addEventListener(
-			"pointerover",
-			(event) => {
-				const card = this.noteAt(event.target);
-				if (
-					this.hoverHold ||
-					!card ||
-					card === this.noteAt(event.relatedTarget)
-				) {
-					return;
-				}
-				this.updateNoteHover(card);
-				this.actions.hover?.(
-					card.getAttribute("data-note")!,
-					event,
-					card,
-				);
-			},
-			{ signal },
-		);
-		this.noteLayer.addEventListener(
-			"pointerout",
-			(event) => {
-				const card = this.noteAt(event.target);
-				if (!card || card === this.noteAt(event.relatedTarget)) {
-					return;
-				}
-				this.updateNoteHover(event.relatedTarget);
-			},
-			{ signal },
-		);
-		this.noteLayer.addEventListener(
 			"focusin",
-			(event) => this.updateNoteFocus(event.target),
+			(event) => this.updateNoteFocus(event.target, true),
 			{ signal },
 		);
 		this.noteLayer.addEventListener(
@@ -1695,7 +1854,11 @@ export class GraphScene {
 			(event) => {
 				const id = this.noteAt(event.target)?.getAttribute("data-note");
 				const target = event.target as Element;
-				if (id && !target.closest(".gg-note-pin-box")) {
+				if (
+					id &&
+					!target.closest(".gg-note-pin-box") &&
+					this.actions.isCurrentFile(id)
+				) {
 					this.actions.open(id, event.ctrlKey || event.metaKey);
 				}
 			},
@@ -1708,7 +1871,11 @@ export class GraphScene {
 				if (id && (event.key === "Enter" || event.key === " ")) {
 					event.preventDefault();
 					event.stopPropagation();
-					if (!event.repeat && !event.isComposing) {
+					if (
+						!event.repeat &&
+						!event.isComposing &&
+						this.actions.isCurrentFile(id)
+					) {
 						const newLeaf = event.ctrlKey || event.metaKey;
 						if (this.keyboard.isBrowsingMatches) {
 							if (event.key === "Enter") {
@@ -2146,6 +2313,7 @@ export class GraphScene {
 		previous?: ReadonlySet<string>,
 	): void {
 		const searching = Boolean(this.query);
+		this.syncBackgroundDim();
 		// Moving thousands of SVG subtrees between opacity layers stalls typing.
 		this.staticSearch = searching && this.nodes.size > 1000;
 		this.stage.classList.toggle("has-static-search", this.staticSearch);
@@ -2272,9 +2440,28 @@ export class GraphScene {
 		}
 	}
 
+	/** A disjoint active group must not hide every rendered search match. */
+	private syncBackgroundDim(): void {
+		let dim = this.activeIds.size > 0;
+		if (dim && this.query) {
+			dim = false;
+			for (const id of this.related) {
+				if (this.nodes.has(id) && this.searchPaths.has(id)) {
+					dim = true;
+					break;
+				}
+			}
+		}
+		if (dim !== this.dimBackground) {
+			this.dimBackground = dim;
+			this.stage.classList.toggle("is-background-dimmed", dim);
+		}
+	}
+
 	/** Change only cards and edges entering or leaving the active neighborhood. */
 	private updateActive(reconcile = false, fade = false): void {
 		const visibleFocusedId =
+			this.focusInView &&
 			this.focusedId === this.visibleFocusCard?.dataset.note
 				? this.focusedId
 				: undefined;
@@ -2309,6 +2496,7 @@ export class GraphScene {
 		this.transientId = transient;
 		this.activeIds = active;
 		this.related = related;
+		this.syncBackgroundDim();
 		this.activeEdges = edges;
 		const layers = this.highlightLayers;
 		if (fade && layers && this.searchMotion?.matches) {
@@ -2396,7 +2584,7 @@ export class GraphScene {
 		layers: HighlightLayers,
 	): number {
 		return layer === layers.searchDimmedNotes ||
-			(layer === layers.backgroundNotes && this.activeIds.size > 0)
+			(layer === layers.backgroundNotes && this.dimBackground)
 			? DIMMED_NOTE_OPACITY
 			: 1;
 	}

@@ -96,7 +96,7 @@ export class GraphFileDrop {
 					!this.move &&
 					!svg.contains(event.relatedTarget as Node | null)
 				) {
-					this.finish();
+					this.finish(null);
 				}
 			},
 			{ signal },
@@ -105,7 +105,7 @@ export class GraphFileDrop {
 			"abort",
 			() => {
 				this.trailingClick?.abort();
-				this.finish();
+				this.finish(null);
 			},
 			{ once: true },
 		);
@@ -141,14 +141,14 @@ export class GraphFileDrop {
 		this.window = this.svg.ownerDocument.defaultView!;
 		this.gesture = new AbortController();
 		const { signal } = this.gesture;
-		this.window.addEventListener("blur", () => this.finish(), { signal });
+
 		this.window.addEventListener(
 			"keydown",
 			(event) => {
 				if (event.key === "Escape") {
 					event.preventDefault();
 					event.stopPropagation();
-					this.finish();
+					this.finish(null);
 				}
 			},
 			{ signal, capture: true },
@@ -157,6 +157,9 @@ export class GraphFileDrop {
 	}
 
 	private startMove(event: PointerEvent): void {
+		if (this.gesture && !this.move) {
+			this.finish(null);
+		}
 		if (
 			event.button !== 0 ||
 			!event.shiftKey ||
@@ -203,8 +206,12 @@ export class GraphFileDrop {
 				if (e.pointerId !== id) {
 					return;
 				}
-				if (!e.shiftKey) {
-					this.finish();
+				if (!e.shiftKey || !(e.buttons & 1)) {
+					this.finish(
+						e.pointerType === "touch"
+							? null
+							: { x: e.clientX, y: e.clientY },
+					);
 					return;
 				}
 				if (!this.active) {
@@ -229,7 +236,11 @@ export class GraphFileDrop {
 				if (e.pointerId === id) {
 					const destination =
 						this.active && e.shiftKey && this.destination(e)?.path;
-					this.finish();
+					this.finish(
+						e.pointerType === "touch"
+							? null
+							: { x: e.clientX, y: e.clientY },
+					);
 					if (destination) {
 						commit(destination);
 					}
@@ -242,7 +253,7 @@ export class GraphFileDrop {
 				type,
 				(e) => {
 					if (e.pointerId === id) {
-						this.finish();
+						this.finish(null);
 					}
 				},
 				options,
@@ -252,7 +263,7 @@ export class GraphFileDrop {
 			"keyup",
 			(e) => {
 				if (e.key === "Shift" && !e.shiftKey) {
-					this.finish();
+					this.finish(null);
 				}
 			},
 			options,
@@ -421,14 +432,14 @@ export class GraphFileDrop {
 		this.target = undefined;
 	}
 
-	private finish(dropPoint?: Point): void {
+	finish(dropPoint: Point | null): void {
 		if (!this.gesture) {
 			return;
 		}
 		this.gesture.abort();
 		this.gesture = undefined;
-		if (this.active && !this.move) {
-			this.scene.setDragHover(dropPoint ?? null);
+		if (this.active) {
+			this.scene.setDragHover(dropPoint);
 		}
 		if (this.move && this.svg.hasPointerCapture(this.move.id)) {
 			this.svg.releasePointerCapture(this.move.id);

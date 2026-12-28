@@ -100,6 +100,61 @@ export async function runFileDrop({ checkGraph }) {
 	}
 
 	await checkDrop(
+		"adoption cancels the previous document's file drag",
+		({ host, svg, card, drag, graph }) => {
+			const frame = document.body.appendChild(
+				document.createElement("iframe"),
+			);
+			const parent = host.parentElement;
+			try {
+				drag("dragenter", point(card("A/one.md")));
+				assert(
+					svg.classList.contains("is-transferring"),
+					"drag did not start",
+				);
+				frame.contentDocument.body.append(host);
+				graph.resize();
+				assert(
+					!host.querySelector(".is-hover-held,.is-transferring"),
+					"old window kept the drag",
+				);
+			} finally {
+				parent.append(host);
+				frame.remove();
+			}
+		},
+	);
+	await checkDrop(
+		"a cancelled transfer cannot restore its previous pointer coordinates",
+		({ host, svg, card, drag, moved }) => {
+			const a = point(card("A/one.md")),
+				b = point(card("A/B/two.md")),
+				blank = point(svg, 0.01, 0.6);
+			for (const type of [
+				"pointerup",
+				"pointermove",
+				"pointercancel",
+				"lostpointercapture",
+			]) {
+				pointer(svg, "pointerdown", a);
+				pointer(svg, "pointermove", b);
+				pointer(svg, type, blank, type !== "pointermove");
+				assert(
+					!host.querySelector(
+						".gg-note.is-active,.is-hover-held,.is-transferring",
+					) && !moved.length,
+					"stale transfer after " + type,
+				);
+			}
+			drag("dragenter", a);
+			pointer(svg, "pointerdown", a, false);
+			assert(
+				!host.querySelector(".is-hover-held,.is-transferring"),
+				"external drag blocked a fresh click",
+			);
+		},
+	);
+	await checkDrop(
 		"external files target the folder or root through every part of a card",
 		async ({ host, svg, drag, imported, label, card, graph, opened }) => {
 			const path = "A/B/two.md";

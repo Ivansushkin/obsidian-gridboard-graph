@@ -1,3 +1,4 @@
+import { profiles, type AiSearchPreferences } from "./ai-search";
 import type { LanguagePreference, Translate } from "../i18n";
 import type { SettingsStore } from "./store";
 import {
@@ -49,6 +50,19 @@ export class SettingsController {
 	blockSpacing = DEFAULT_BLOCK_SPACING;
 	gridColumns = DEFAULT_GRID_COLUMNS;
 	colorOverrides = EMPTY_COLOR_OVERRIDES;
+	aiEnabledInstallId: string | null = null;
+	aiSearch: AiSearchPreferences = profiles.balanced;
+	async setAiSearchPreferences(
+		patch: Partial<AiSearchPreferences>,
+		scope: number,
+	) {
+		if (this.scopeRevision === scope) {
+			await this.persist(
+				(store, revision) => store.write(patch, revision),
+				"ai",
+			);
+		}
+	}
 	fullTextSearch = DEFAULT_FULL_TEXT_SEARCH;
 	private searchRevision = 0;
 	searchExcludedFolders: string[] = [];
@@ -381,6 +395,26 @@ export class SettingsController {
 		);
 	}
 
+	/** Never apply a late download to a newly selected settings scope. */
+	async setAiEnabledInstallId(
+		id: string | null,
+		revision: number,
+	): Promise<boolean> {
+		if (
+			this.scopeRevision !== revision ||
+			!this.settingsReady ||
+			this.settingsBusy ||
+			this.disposed
+		) {
+			return false;
+		}
+		await this.saveSettings({ aiEnabledInstallId: id });
+		return (
+			!this.disposed &&
+			this.scopeRevision === revision &&
+			this.aiEnabledInstallId === id
+		);
+	}
 	private saveSettings(patch: Partial<GraphPreferences>): Promise<void> {
 		return this.persist(
 			(store, revision) => store.write(patch, revision),
@@ -400,7 +434,8 @@ export class SettingsController {
 			store: SettingsStore,
 			revision: number,
 		) => Promise<SettingsSnapshot>,
-		kind: "settings" | "layout" | "dismissal" | "search" = "settings",
+		kind:
+			"settings" | "layout" | "dismissal" | "search" | "ai" = "settings",
 	): Promise<void> {
 		if (
 			this.disposed ||
@@ -419,7 +454,7 @@ export class SettingsController {
 			finish = resolve;
 		});
 		this.writing = writing;
-		this.settingsBusy = kind !== "dismissal";
+		this.settingsBusy = kind !== "dismissal" && kind !== "ai";
 		this.readRevision++;
 		try {
 			if (this.settingsBusy) {
@@ -488,6 +523,19 @@ export class SettingsController {
 			this.fullTextSearch !== snapshot.fullTextSearch ||
 			exclusionsChanged;
 		this.searchRevision = snapshot.searchRevision;
+		const {
+			aiSearchMode,
+			aiSearchWeight,
+			aiSearchStrictness,
+			aiSearchPreferExact,
+		} = snapshot;
+		this.aiSearch = {
+			aiSearchMode,
+			aiSearchWeight,
+			aiSearchStrictness,
+			aiSearchPreferExact,
+		};
+		this.aiEnabledInstallId = snapshot.aiEnabledInstallId;
 		this.fullTextSearch = snapshot.fullTextSearch;
 		if (exclusionsChanged) {
 			this.searchExcludedFolders = snapshot.searchExcludedFolders;

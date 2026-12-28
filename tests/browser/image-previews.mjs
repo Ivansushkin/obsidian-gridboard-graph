@@ -62,6 +62,7 @@ export async function runImagePreviews({ checkGraph }) {
 					preview("large.png"),
 				"previews did not start enabled",
 			);
+			toggle.closest("details").open = true;
 			graph.setSettingsState(true, true);
 			toggle.click();
 			assert(

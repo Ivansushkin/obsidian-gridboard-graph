@@ -73,6 +73,9 @@ export class SearchDropdown {
 	private restoreMore = false;
 	private readonly requests = new Map<SearchHit, Promise<SearchMatch[]>>();
 	private pointerY?: number;
+	// A manual scroll (null) takes precedence even while the chosen row is absent.
+	private choiceOffset?: number | null;
+	private restoredScroll?: number;
 	private progressTimer?: number;
 	private showProgress = false;
 	private expanded?: SearchHit;
@@ -173,10 +176,24 @@ export class SearchDropdown {
 			{ signal },
 		);
 		this.grid.addEventListener(
+			"wheel",
+			() => {
+				if (this.choice) {
+					this.choiceOffset = null;
+				}
+			},
+			{ signal, passive: true },
+		);
+		this.grid.addEventListener(
 			"scroll",
 			() => {
+				const restored = this.grid.scrollTop === this.restoredScroll;
+				this.restoredScroll = undefined;
+				if (!restored && this.choice) {
+					this.choiceOffset = null;
+				}
 				// A wheel scroll can change the hovered result without moving the pointer.
-				if (this.pointerY !== undefined) {
+				if (!restored && this.pointerY !== undefined) {
 					const y =
 						this.pointerY - this.grid.getBoundingClientRect().top;
 					const index = this.rowAt(this.grid.scrollTop + y);
@@ -238,6 +255,29 @@ export class SearchDropdown {
 		}
 	};
 
+	clear(): void {
+		this.input.value = "";
+		this.actions.query("");
+		this.input.focus({ preventScroll: true });
+	}
+
+	invalidateChoice(missing: (hit: SearchHit) => boolean): void {
+		const hit = this.choice?.hit;
+		if (hit && missing(hit)) {
+			this.requireChoice();
+		}
+	}
+
+	/** Enter requires a fresh selection after a result disappears. */
+	requireChoice(): void {
+		this.choice = null;
+		this.selected = -1;
+		this.restoreMore = false;
+		this.choiceOffset = undefined;
+		this.pointerY = undefined;
+		this.render();
+	}
+
 	show(): void {
 		if (!this.input.value.trim() || this.signal.aborted) {
 			return;
@@ -271,6 +311,7 @@ export class SearchDropdown {
 		}
 		this.restoreMore = false;
 		this.requests.clear();
+		this.results?.clearDetails?.();
 		if (this.expanded) {
 			this.expanded = undefined;
 			this.rows = this.rows.filter((row) => !row.fragment);
@@ -278,6 +319,8 @@ export class SearchDropdown {
 		}
 		this.pointerY = undefined;
 		this.actions.focusSearchHit();
+		this.choiceOffset = undefined;
+		this.restoredScroll = undefined;
 		this.listening?.removeEventListener("pointerdown", this.outside, true);
 		this.listening = undefined;
 		this.popup.hidden = true;
@@ -312,8 +355,17 @@ export class SearchDropdown {
 			this.pointerY = undefined;
 		}
 		this.requests.clear();
-		const top = this.rowAt(this.grid.scrollTop);
-		const anchor = same && top > 0 ? this.rows[top]?.hit : undefined;
+		const scroll = this.grid.scrollTop;
+		if (!this.choice) {
+			this.choiceOffset = undefined;
+		} else if (
+			this.selected >= 0 &&
+			typeof this.choiceOffset !== "number" &&
+			this.offsets[this.selected + 1]! > scroll &&
+			this.offsets[this.selected]! < scroll + this.grid.clientHeight
+		) {
+			this.choiceOffset = this.offsets[this.selected]! - scroll;
+		}
 		const expanded = same ? this.expanded : undefined;
 		this.results = results;
 		if (!same || !results.pending) {
@@ -331,7 +383,7 @@ export class SearchDropdown {
 			}, PROGRESS_DELAY);
 		}
 		this.grid.setAttribute("aria-busy", String(results.pending));
-		this.reconcile(results, expanded, anchor);
+		this.reconcile(results, expanded, same);
 	}
 
 	/** Revisit exactly the requested hit after a failed layout without opening it again. */
@@ -340,6 +392,7 @@ export class SearchDropdown {
 			return;
 		}
 		this.pointerY = undefined;
+		this.choiceOffset = undefined;
 		this.choice = { hit, fragment: match ?? null };
 		this.reconcile(this.results);
 	}
@@ -348,8 +401,9 @@ export class SearchDropdown {
 	private reconcile(
 		results: SearchResults,
 		expanded?: SearchHit,
-		anchor?: SearchHit,
+		preserveScroll = false,
 	): void {
+		const previous = this.rows;
 		this.rows = results.hits.map((hit) => ({ hit }));
 		this.expanded = undefined;
 		const choice = this.choice;
@@ -358,6 +412,7 @@ export class SearchDropdown {
 		if (choice && owner < 0) {
 			this.pointerY = undefined;
 			if (this.grid.hidden || (!results.pending && !results.error)) {
+				this.choiceOffset = undefined;
 				this.choice = null;
 				this.restoreMore = false;
 			}
@@ -365,19 +420,28 @@ export class SearchDropdown {
 		if (!results.query) {
 			this.close();
 		}
-		const scroll = this.grid.scrollTop;
-		const inset = scroll - this.offsets[this.rowAt(scroll)]!;
-		this.updateSize();
-		const position = anchor ? this.find(anchor) : -1;
-		if (position >= 0 || !anchor) {
-			this.grid.scrollTop =
-				position < 0
-					? 0
-					: this.offsets[position]! +
-						Math.min(
-							inset,
-							(this.rows[position]!.height ?? COMPACT_HEIGHT) - 1,
-						);
+		if (this.hasChoiceAnchor()) {
+			this.updateSize();
+		} else {
+			// Until fragments resolve, keep the old top row if it still exists.
+			const scroll = this.grid.scrollTop;
+			const top = this.rowAt(scroll);
+			const inset = scroll - this.offsets[top]!;
+			const anchor =
+				preserveScroll && top > 0 ? previous[top]?.hit : undefined;
+			this.updateSize();
+			const position = anchor ? this.find(anchor) : -1;
+			if (position >= 0 || !anchor) {
+				this.grid.scrollTop =
+					position < 0
+						? 0
+						: this.offsets[position]! +
+							Math.min(
+								inset,
+								(this.rows[position]!.height ??
+									COMPACT_HEIGHT) - 1,
+							);
+			}
 		}
 		const index = choice?.fragment
 			? owner
@@ -388,8 +452,10 @@ export class SearchDropdown {
 		this.expanded = hit;
 		this.localize();
 		if (hit && !this.grid.hidden) {
-			void this.loadDetails(results, hit).then((matches) => {
+			const request = this.loadDetails(results, hit);
+			void request.then((matches) => {
 				if (
+					this.requests.get(hit) === request &&
 					this.results === results &&
 					this.expanded === hit &&
 					!this.grid.hidden &&
@@ -423,9 +489,11 @@ export class SearchDropdown {
 	localize(): void {
 		this.grid.setAttribute("aria-label", this.t("searchLabel"));
 		this.updateStatus();
-		this.revealSelection();
 		this.clearRows();
+		this.revealSelection();
 		this.render();
+		// Dropping the previous rows can clamp the scroll position asynchronously.
+		this.restoredScroll = this.grid.scrollTop;
 	}
 
 	/** Progress lives in the counter so late responses never move a clickable row. */
@@ -505,22 +573,27 @@ export class SearchDropdown {
 				return;
 			}
 			const scroll = this.grid.scrollTop;
-			const anchor = this.rowAt(scroll);
-			const inset = scroll - this.offsets[anchor]!;
+			const anchored = this.hasChoiceAnchor();
+			const anchor = anchored ? -1 : this.rowAt(scroll);
+			const inset = anchored ? 0 : scroll - this.offsets[anchor]!;
 			const keepSelection =
-				this.selected >= anchor &&
-				this.offsets[this.selected + 1]! <=
-					scroll + this.grid.clientHeight;
+				anchored ||
+				(this.selected >= anchor &&
+					this.offsets[this.selected + 1]! <=
+						scroll + this.grid.clientHeight);
 			this.updateSize();
 			for (const [index, element] of this.rendered) {
 				element.style.top = this.offsets[index]! + "px";
 			}
-			this.grid.scrollTop =
-				this.offsets[anchor]! +
-				Math.min(
-					inset,
-					(this.rows[anchor]?.height ?? COMPACT_HEIGHT) - 1,
-				);
+			if (!anchored) {
+				this.grid.scrollTop =
+					this.offsets[anchor]! +
+					Math.min(
+						inset,
+						(this.rows[anchor]?.height ?? COMPACT_HEIGHT) - 1,
+					);
+				this.restoredScroll = this.grid.scrollTop;
+			}
 			if (keepSelection) {
 				this.revealSelection();
 			}
@@ -709,14 +782,17 @@ export class SearchDropdown {
 		}
 		if (match && match.kind !== "name" && match.kind !== "path") {
 			const snippet = this.dom.html("span", "gg-search-snippet", button);
+			const reason = match.semantic
+				? this.t("aiByMeaning")
+				: match.reason;
 			const field =
-				match.reason ??
+				reason ??
 				(match.kind === "canvas"
 					? "Canvas"
 					: this.t(fieldNames[match.kind]));
 			const source = [field, match.label].filter(Boolean).join(" · ");
 			const caption =
-				match.kind === "text" && !match.reason ? match.label : source;
+				match.kind === "text" && !reason ? match.label : source;
 			if (caption) {
 				this.dom.html("span", "gg-search-source", snippet).textContent =
 					caption;
@@ -803,9 +879,10 @@ export class SearchDropdown {
 			this.grid.scrollTop = this.offsets[index]! - offset;
 		} else {
 			const after = this.offsets[index + 1]!;
-			if (scroll >= after) {
+			if (!this.hasChoiceAnchor() && scroll >= after) {
 				this.grid.scrollTop =
 					scroll + this.offsets[index + 1 + added]! - after;
+				this.restoredScroll = this.grid.scrollTop;
 			}
 			this.revealSelection();
 		}
@@ -857,6 +934,7 @@ export class SearchDropdown {
 	}
 
 	private choose(index: number): void {
+		this.choiceOffset = undefined;
 		this.selected = index;
 		this.choice = this.rows[index];
 		this.restoreMore = false;
@@ -873,12 +951,30 @@ export class SearchDropdown {
 		this.render();
 	}
 
+	private hasChoiceAnchor(): boolean {
+		return (
+			typeof this.choiceOffset === "number" &&
+			this.selected >= 0 &&
+			!this.grid.hidden
+		);
+	}
+
 	private revealSelection(): void {
 		if (
 			this.selected < 0 ||
-			this.pointerY !== undefined ||
-			this.grid.hidden
+			this.grid.hidden ||
+			this.choiceOffset === null
 		) {
+			return;
+		}
+		if (this.choiceOffset !== undefined) {
+			// The browser clamps the target at both ends. Ignore only the resulting scroll event.
+			this.grid.scrollTop =
+				this.offsets[this.selected]! - this.choiceOffset;
+			this.restoredScroll = this.grid.scrollTop;
+			return;
+		}
+		if (this.pointerY !== undefined) {
 			return;
 		}
 		const top = this.offsets[this.selected]!;
@@ -888,6 +984,7 @@ export class SearchDropdown {
 		} else if (bottom > this.grid.scrollTop + this.grid.clientHeight) {
 			this.grid.scrollTop = bottom - this.grid.clientHeight;
 		}
+		this.restoredScroll = this.grid.scrollTop;
 	}
 
 	private keyDown(event: KeyboardEvent): void {
@@ -909,8 +1006,7 @@ export class SearchDropdown {
 					this.input.focus({ preventScroll: true });
 					this.close(true);
 				} else {
-					this.input.value = "";
-					this.actions.query("");
+					this.clear();
 				}
 			}
 		} else if (event.key === "Enter" && input && !event.repeat) {

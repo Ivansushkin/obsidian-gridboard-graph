@@ -37,7 +37,11 @@
 			}
 			let translate = getTranslator("en", "en");
 			const t = (...args) => translate(...args);
-			const graph = new GraphRenderer(host, { open() {} }, t);
+			const graph = new GraphRenderer(
+				host,
+				{ open() {}, changeAiSearch() {} },
+				t,
+			);
 			const data = {
 				folders: [],
 				notes: [
@@ -70,7 +74,8 @@
 					false,
 				);
 				assert(
-					host.querySelector("h2").textContent === "Graph settings",
+					host.querySelector(".gg-settings-heading").textContent ===
+						"Graph settings",
 					"initial language is applied",
 				);
 				host.querySelector(".gg-settings-toggle").click();
@@ -140,8 +145,8 @@
 						);
 					}
 					assert(
-						host.querySelector("h2").textContent ===
-							t("graphSettings"),
+						host.querySelector(".gg-settings-heading")
+							.textContent === t("graphSettings"),
 						`${language}: title`,
 					);
 					assert(
@@ -160,9 +165,45 @@
 						`${language}: panel buttons and shortcut reference`,
 					);
 					assert(
+						host.querySelector(".gg-ai-toggle").title ===
+							t("aiTitle") &&
+							host.querySelector(".gg-ai-heading").textContent ===
+								t("aiTitle") &&
+							host.querySelector(".gg-ai-privacy").textContent ===
+								t("aiPrivacy"),
+						language + ": AI panel language",
+					);
+					assert(
+						host.querySelector(".gg-aiProfile").selectedOptions[0]
+							.textContent === t("balanced") &&
+							host.querySelector(".gg-ai-profile-summary")
+								.textContent === t("balanced") &&
+							[
+								...host.querySelectorAll(
+									".gg-ai-settings option",
+								),
+							].every(
+								(option) =>
+									option.textContent === t(option.value),
+							) &&
+							host.querySelector(".gg-aiMode").selectedOptions[0]
+								.textContent === t("hybrid") &&
+							host
+								.querySelector(".gg-aiStrictness")
+								.getAttribute("aria-valuetext") ===
+								t("medium") &&
+							host.querySelector(".gg-ai-reset").textContent ===
+								t("aiReset"),
+						language + " AI search settings",
+					);
+					assert(
 						search.placeholder === t("searchPlaceholder") &&
 							search.getAttribute("aria-label") ===
-								t("searchLabel"),
+								t("searchLabel") &&
+							host
+								.querySelector(".gg-search-clear")
+								.getAttribute("aria-label") ===
+								t("clearSearch"),
 						`${language}: search labels`,
 					);
 					assert(
@@ -291,6 +332,11 @@
 				await writer.write(
 					{
 						language: "ja",
+						aiEnabledInstallId: "first-install",
+						aiSearchMode: "rerank",
+						aiSearchWeight: 25,
+						aiSearchStrictness: "high",
+						aiSearchPreferExact: true,
 						layoutBalance: 3,
 						blockSpacing: 224,
 						searchExcludedFolders: ["folders"],
@@ -327,12 +373,51 @@
 					"native concurrent folder actions preserve both windows' changes",
 				);
 
-				await writer.setShared(false, 0);
 				assert(
-					(await reader.read()).layoutBalance === 3 &&
-						(await reader.read()).blockSpacing === 224 &&
-						(await reader.read()).searchExcludedFolders[0] ===
-							"folders",
+					committed.aiEnabledInstallId === "first-install" &&
+						committed.aiSearchMode === "rerank" &&
+						committed.aiSearchWeight === 25 &&
+						committed.aiSearchStrictness === "high" &&
+						committed.aiSearchPreferExact,
+					"installed model preference missing from shared settings",
+				);
+				const { searchRevision: revisionBefore } =
+					await writer.setShared(false, 0);
+				await writer.write(
+					{ aiEnabledInstallId: null, aiSearchWeight: 80 },
+					1,
+				);
+				const localReader = await reader.read();
+				const localWriter = await writer.read();
+				assert(
+					localReader.aiSearchWeight === 25 &&
+						localWriter.aiSearchWeight === 80 &&
+						localWriter.searchRevision === revisionBefore,
+					"local AI weight reused text index without touching another vault",
+				);
+				assert(
+					localReader.aiEnabledInstallId === "first-install" &&
+						localWriter.aiEnabledInstallId === null,
+					"local disable spread to another vault",
+				);
+				let staleInstall = false;
+				try {
+					await writer.write(
+						{ aiEnabledInstallId: "late-install" },
+						0,
+					);
+				} catch {
+					staleInstall = true;
+				}
+				assert(
+					staleInstall &&
+						(await writer.read()).aiEnabledInstallId === null,
+					"late install enabled in wrong scope",
+				);
+				assert(
+					localReader.layoutBalance === 3 &&
+						localReader.blockSpacing === 224 &&
+						localReader.searchExcludedFolders[0] === "folders",
 					"first local read copies shared preferences",
 				);
 				await reader.setFoldersCollapsed(
@@ -430,17 +515,75 @@
 				];
 				assert(
 					!previewDoc.querySelector(
-						".gg-settings-panel :is(select, input[type=checkbox])",
+						".gg-settings-panel :is(select, input[type=checkbox]):not(.gg-ai-settings *)",
 					),
 					"preview panel excludes plugin preferences",
+				);
+				const aiSettings = previewDoc.querySelector(".gg-ai-settings");
+				const preset = aiSettings.querySelector(".gg-aiProfile"),
+					mode = aiSettings.querySelector(".gg-aiMode"),
+					weight = aiSettings.querySelector(".gg-aiWeight"),
+					threshold = aiSettings.querySelector(".gg-aiStrictness"),
+					exact = aiSettings.querySelector(".gg-ai-exact");
+				const update = (el, value) => {
+					el.value = value;
+					el.dispatchEvent(new Event("input"));
+					el.dispatchEvent(new Event("change"));
+				};
+				assert(
+					preset.value === "balanced" &&
+						weight.value === "50" &&
+						threshold.value === "1",
+					"default AI profile",
+				);
+				update(preset, "explore");
+				assert(
+					mode.value === "hybrid" &&
+						weight.value === "75" &&
+						threshold.value === "0" &&
+						exact.getAttribute("aria-checked") === "false",
+					"explore profile applied together",
+				);
+				update(mode, "fallback");
+				assert(
+					weight.disabled &&
+						exact.disabled &&
+						!threshold.disabled &&
+						preset.value === "custom" &&
+						preset.selectedOptions[0].disabled &&
+						aiSettings.querySelector(".gg-ai-profile-summary")
+							.textContent ===
+							preset.selectedOptions[0].textContent,
+					"fallback uses only threshold",
+				);
+				update(mode, "rerank");
+				update(weight, "0");
+				assert(
+					threshold.disabled && exact.disabled,
+					"zero weight bypass",
+				);
+				update(preset, "precise");
+				update(threshold, "1");
+				assert(
+					weight.value === "25" &&
+						mode.value === "rerank" &&
+						preset.value === "custom",
+					"manual tuning preserved other fields",
+				);
+				aiSettings.querySelector(".gg-ai-reset").click();
+				assert(
+					preset.value === "balanced" &&
+						weight.value === "50" &&
+						mode.value === "hybrid",
+					"reset AI only",
 				);
 				const automatic = getTranslator(
 					"system",
 					preview.contentWindow.navigator.language,
 				);
 				assert(
-					previewDoc.querySelector("h2").textContent ===
-						automatic("graphSettings"),
+					previewDoc.querySelector(".gg-settings-heading")
+						.textContent === automatic("graphSettings"),
 					"preview follows browser language",
 				);
 				assert(

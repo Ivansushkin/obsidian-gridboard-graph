@@ -184,8 +184,9 @@ async function splitFixture(t) {
 		},
 	};
 	const { GridBoardView } = load(app, GraphRenderer);
+	const source = { ...noSource, pendingPathChanges: [] };
 	const createView = (leaf = board) =>
-		new GridBoardView(leaf, (key) => key, settings, noSource, "Grid Board");
+		new GridBoardView(leaf, (key) => key, settings, source, "Grid Board");
 	let view = createView();
 	let duplicate;
 	t.after(async () => {
@@ -236,6 +237,8 @@ async function splitFixture(t) {
 			await view.setState(state, { history: false });
 			await view.onOpen();
 		},
+		files,
+		pendingPathChanges: source.pendingPathChanges,
 		settings,
 		paths,
 		other,
@@ -390,12 +393,98 @@ test("split opening deduplicates rapid clicks and restores its group after the f
 	assert.equal(active(), groupTabs()[0]);
 });
 
+test("old cards cannot open a replacement before the graph receives a path change", async (t) => {
+	const {
+		open,
+		paths,
+		files,
+		settings,
+		pendingPathChanges,
+		existingOpens,
+		groupTabs,
+		notices,
+	} = await splitFixture(t);
+	const [path, neighbor] = paths;
+	const search = { isCurrent: () => true, cardUnavailable: true };
+	files.set(path, new TFile(path));
+	for (const change of [
+		{ target: { kind: "file", path } },
+		{ target: { kind: "folder", path: "A" }, newPath: "Moved" },
+	]) {
+		pendingPathChanges.push(change);
+		await open(path);
+		await open(path, true, undefined, search);
+		settings.splitOnOpen = false;
+		await open(path);
+		settings.splitOnOpen = true;
+		await open(neighbor);
+		assert.deepEqual(
+			groupTabs().map((tab) => tab.getViewState().state.file),
+			[neighbor],
+		);
+		assert.deepEqual(existingOpens, []);
+		assert.deepEqual(notices, []);
+		pendingPathChanges.length = 0;
+	}
+	await open(path);
+	assert.deepEqual(
+		groupTabs().map((tab) => tab.getViewState().state.file),
+		[neighbor, path],
+	);
+});
+
+test("queued split opens keep the original file and path while unrelated opens stay in order", async (t) => {
+	const { open, options, paths, files, notices } = await splitFixture(t);
+	const [first, replaced, moved, last] = paths;
+	const pending = Promise.withResolvers();
+	const opened = [];
+	options.beforeOpen = (file) => {
+		opened.push(file);
+		return pending.promise;
+	};
+	await Promise.all(paths.map((path) => open(path)));
+	const replacement = new TFile(replaced);
+	files.set(replaced, replacement);
+	const renamed = files.get(moved);
+	files.delete(moved);
+	renamed.path = "Moved/Map.pdf";
+	files.set(renamed.path, renamed);
+	pending.resolve();
+	await nextTurn();
+	assert.deepEqual(
+		opened.map((file) => file.path),
+		[first, last],
+	);
+	assert.deepEqual(notices, []);
+	await open(replaced);
+	assert.equal(opened.length, 3);
+	assert.equal(opened.at(-1), replacement);
+});
+
+test("a deferred split tab cannot take focus after its file is replaced during loading", async (t) => {
+	const { open, paths, files, activate, board, active, revealed, groupTabs } =
+		await splitFixture(t);
+	const [path] = paths;
+	const tab = await open(path);
+	activate(board);
+	tab.isDeferred = true;
+	tab.loadIfDeferred = async () => {
+		tab.isDeferred = false;
+		files.set(path, new TFile(path));
+	};
+	await open(path);
+	assert.equal(active(), board);
+	assert.equal(revealed(), undefined);
+	assert.equal(groupTabs().length, 1);
+});
+
 test("the split reuses the visible file even when the saved path is stale", async (t) => {
 	const {
 		open,
 		paths,
 		active,
 		FileView,
+		files,
 		emit,
 		showTabs,
 		outlined,
@@ -403,12 +492,15 @@ test("the split reuses the visible file even when the saved path is stale", asyn
 	} = await splitFixture(t);
 	const tab = await open(paths[0]);
 	tab.view = new FileView();
-	tab.view.file = new TFile(paths[1]);
+	tab.view.file = files.get(paths[1]);
 	emit("layout-change");
 	showTabs(tab);
 	assert.equal(outlined(), paths[1]);
 	await open(paths[1]);
 	assert.equal(groupTabs().length, 1);
+	files.set(paths[1], new TFile(paths[1]));
+	await open(paths[1]);
+	assert.notEqual(active(), tab);
 	await open(paths[0]);
 	assert.notEqual(active(), tab);
 });
@@ -549,6 +641,36 @@ test("opening a search fragment relocates edited text only in the correct, unamb
 	text += "\nblue lake";
 	await open(paths[0], false, match);
 	assert.equal(selections.length, 2);
+});
+
+test("an open finishing after a replacement cannot select text or report a stale search result", async (t) => {
+	const { open, paths, files, settings, options, notices } =
+		await splitFixture(t);
+	const selected = [];
+	options.editor = {
+		getValue: () => "blue lake",
+		offsetToPos: (offset) => offset,
+		setSelection: () => selected.push("selection"),
+		scrollIntoView: () => selected.push("scroll"),
+	};
+	const match = {
+		kind: "text",
+		text: "blue lake",
+		offset: 0,
+		ranges: [[0, 4]],
+	};
+	const search = { isCurrent: () => true, cardUnavailable: true };
+	for (const [path, split, mod] of [
+		[paths[0], true, false],
+		[paths[1], false, false],
+		[paths[1], true, true],
+	]) {
+		settings.splitOnOpen = split;
+		options.afterOpen = () => files.set(path, new TFile(path));
+		await open(path, mod, match, search);
+	}
+	assert.deepEqual(selected, []);
+	assert.deepEqual(notices, []);
 });
 
 test("a new search tab never selects a copy activated while the file was loading", async (t) => {

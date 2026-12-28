@@ -1,54 +1,54 @@
 {
-	"version": "1.7.0",
+	"version": "1.8.0",
 	"en": [
 		{
-			"title": "Smart search",
+			"title": "A local AI model for search",
 			"points": [
-				"Search now covers note text and properties. Use quotes to find an exact phrase like \"work plan\".",
-				"Search recognizes word forms and some typos. It can even find “plan” if you typed здфт with a Russian keyboard layout.",
-				"Files and folders share one list without type filters. You can exclude folders in settings.",
-				"Use ↑ and ↓ to select a result and Enter to open the file. Expand a result to see more passages from that file."
+				"Grid Board now lets you use Blink Multilingual, a local AI model, to find notes by meaning.",
+				"Try searching for hiking essentials. Blink can find a gear checklist even if you wrote it in another language.",
+				"Click AI beside the search field and choose Install (75.65 MB). Keep full-text search enabled.",
+				"Blink works offline after installation. Your notes and search queries stay on your device.",
+				"By default, Blink adds related passages marked “By meaning” to your results. For other modes, such as Reorder only or When no matches, open AI search in Graph settings."
 			]
 		},
 		{
-			"title": "Note cards with properties",
+			"title": "Search and navigation on the board",
 			"points": [
-				"In Full mode, cards show status, type, deadline and all tags from note properties. The button next to the grid toggle shows or hides these fields.",
-				"Each list card grows to fit its contents. In the grid, the largest note card sets the size for all notes in its folder.",
-				"Long titles and tags wrap onto new lines. Colors distinguish statuses, and deadlines keep the time written in the note."
+				"Keep your pins while you search. If none of the pinned cards or their neighbors match, results elsewhere on the board stay bright.",
+				"While you browse matches on the graph, focus returns to search if the current card drops out of the results. Choose another match before pressing Enter.",
+				"Click × to clear the search field and start typing a new query."
 			]
 		},
 		{
-			"title": "Open files and pins",
+			"title": "Graph settings",
 			"points": [
-				"An amber outline marks the file open on the right. With no pins, Shift+2 fits its folder in the window, or the card itself for a file at the vault root.",
-				"A pinned folder and its subfolders share one outline. Subfolders keep their colors."
+				"Layout, Display and Behavior now start collapsed. Expand just the sections you need. They stay open when you reopen the panel on the same board."
 			]
 		}
 	],
 	"ru": [
 		{
-			"title": "Умный поиск",
+			"title": "Локальная AI-модель для поиска",
 			"points": [
-				"Поиск теперь учитывает текст и свойства заметок. Для точной фразы используйте кавычки, например \"план работ\".",
-				"Поиск распознаёт формы слов и некоторые опечатки. Если вы набрали gkfy в английской раскладке, он найдёт «план».",
-				"Файлы и папки собраны в один список без фильтров по типу. Папки можно исключить в настройках.",
-				"Стрелки ↑ и ↓ выбирают результат, Enter открывает файл. Кнопка «Ещё» покажет другие отрывки из него."
+				"Теперь в Grid Board можно подключить локальную модель Blink Multilingual, чтобы искать заметки по смыслу.",
+				"Например, по запросу «что взять в поход» Blink может найти список снаряжения, даже если вы составили его на другом языке.",
+				"Нажмите AI рядом со строкой поиска и выберите «Установить» (75,65 МБ). Для работы модели нужен полнотекстовый поиск.",
+				"После установки Blink работает без интернета. Заметки и поисковые запросы остаются на вашем устройстве.",
+				"По умолчанию Blink добавляет к результатам отрывки с пометкой «По смыслу». В настройках графа откройте «AI-поиск», чтобы выбрать режим «Только сортировка» или «Если ничего не найдено»."
 			]
 		},
 		{
-			"title": "Карточки со свойствами",
+			"title": "Поиск и навигация на доске",
 			"points": [
-				"В полном режиме карточки показывают статус, тип, срок и все теги из свойств заметки. Скрыть поля можно кнопкой рядом с переключателем сетки.",
-				"В списке высота карточки зависит от содержимого. В сетке все карточки заметок в папке подстраиваются под самую большую.",
-				"Длинные названия и теги переносятся на новые строки. Статусы выделены цветом, а срок сохраняет время из заметки."
+				"Если среди закреплённых карточек и их соседей нет совпадений, найденные карточки остаются яркими. Снимать пины для поиска не нужно.",
+				"Если при навигации с клавиатуры текущая карточка исчезнет из результатов, фокус вернётся в строку поиска. Выберите другой результат и нажмите Enter.",
+				"Нажмите × в строке поиска, чтобы очистить её и сразу ввести новый запрос."
 			]
 		},
 		{
-			"title": "Открытый файл и пины",
+			"title": "Настройки графа",
 			"points": [
-				"Янтарная рамка отмечает файл, открытый справа. Если пинов нет, Shift+2 впишет в окно его папку. Для файла в корне — саму карточку.",
-				"У закреплённой папки и её подпапок теперь общая рамка. Подпапки сохраняют свой цвет."
+				"«Раскладка», «Отображение» и «Поведение» теперь свёрнуты по умолчанию. Пока доска открыта, панель запоминает, какие разделы вы раскрыли."
 			]
 		}
 	]

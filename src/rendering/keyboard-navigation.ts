@@ -102,6 +102,7 @@ export class GraphKeyboardNavigation {
 	private exists?: (item: GraphEntityTarget) => boolean;
 	private browsingMatches = false;
 	private searchRevision = 0;
+	private popup?: { item?: NavigationItem };
 	private restoringLayoutFocus = false;
 
 	constructor(
@@ -233,15 +234,34 @@ export class GraphKeyboardNavigation {
 		return true;
 	}
 
+	/** Prevent a path reused by another entity from inheriting activation. */
+	invalidateTargets(changed: (target: GraphEntityTarget) => boolean): void {
+		if (this.popup?.item && changed(this.popup.item)) {
+			this.popup = undefined;
+		}
+		const item = this.itemAt(this.canvas.ownerDocument.activeElement);
+		if (item && changed(item)) {
+			this.endSearchNavigation();
+			this.canvas.focus({ preventScroll: true });
+		}
+	}
+
 	/** Restore the invoking card or control and its search traversal after a popup. */
 	restoreAfterPopup(target: FocusTarget): () => void {
 		const previous = this.itemAt(target);
+		const doc = this.canvas.ownerDocument;
+		const popup = (this.popup = { item: previous });
 		const wasBrowsing = this.browsingMatches;
 		const revision = this.searchRevision;
 		return () => {
-			if (!this.canvas.isConnected) {
+			if (
+				!this.canvas.isConnected ||
+				this.canvas.ownerDocument !== doc ||
+				this.popup !== popup
+			) {
 				return;
 			}
+			this.popup = undefined;
 			const item = this.find(previous);
 			const control = this.restoreControl(target, previous, item);
 			this.browsingMatches =
@@ -331,6 +351,9 @@ export class GraphKeyboardNavigation {
 	}
 
 	private onFocus(event: FocusEvent): void {
+		if (!this.restoringLayoutFocus) {
+			this.popup = undefined;
+		}
 		const target = event.target as Element;
 		const item = this.itemAt(target);
 		if (item) {

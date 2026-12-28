@@ -10,7 +10,7 @@ const stubStoreBundle = compileModule("src/main.ts", [
 	"./settings/store",
 ]);
 const profileStoreBundle = compileModule("src/main.ts", external);
-const { getTranslator } = loadModule("src/i18n.ts");
+const { getTranslator, LANGUAGE_NAMES } = loadModule("src/i18n.ts");
 
 function settingRow(tab, key) {
 	const translate = getTranslator(tab.plugin.settings.language, "en-GB");
@@ -25,6 +25,17 @@ function settingRow(tab, key) {
 function mountControl(definition) {
 	const control = {
 		toggleEl: { setAttribute() {} },
+		selectEl: {
+			ownerDocument: {
+				createDocumentFragment: () => ({}),
+				createElement: () => ({}),
+			},
+			options: [],
+			append(option) {
+				this.options.push(option);
+			},
+			setAttribute() {},
+		},
 		getValue() {
 			return this.value;
 		},
@@ -140,6 +151,9 @@ function fixture(
 			}
 			this.toggle = mountControl(settingRow(this, "sharedSettings"));
 			this.dropdown = mountControl(settingRow(this, "language"));
+			this.exclusions = mountControl(
+				settingRow(this, "searchExcludedFolders"),
+			);
 		}
 		refreshDomState() {}
 	}
@@ -300,6 +314,89 @@ test("unrelated writes keep the current localization and search session", async 
 	]);
 });
 
+test("AI edits keep the active slider usable, serialize writes and preserve the text session", async (t) => {
+	const { plugin } = fixture(t, "system", { profile: new IDBFactory() });
+	await plugin.onload();
+	const configure = t.mock.method(plugin.searchSource, "configure");
+	const slider = mountSlider(plugin.tab, "aiWeight", {});
+	const input = slider.sliderEl;
+	input.valueAsNumber = 65;
+	input.dispatchEvent(new Event("input"));
+	input.dispatchEvent(new Event("change"));
+	assert.equal(plugin.settings.settingsBusy, false);
+	await plugin.settings.setAiSearchPreferences(
+		{ aiSearchMode: "rerank" },
+		plugin.settings.settingsScopeRevision,
+	);
+	assert.equal(plugin.settings.aiSearch.aiSearchMode, "rerank");
+	await plugin.settings.refreshSettings();
+	assert.equal(plugin.settings.aiSearch.aiSearchWeight, 65);
+	const scope = plugin.settings.settingsScopeRevision;
+	await plugin.settings.setAiSearchPreferences(
+		{ aiSearchWeight: 80 },
+		scope + 1,
+	);
+	assert.equal(plugin.settings.aiSearch.aiSearchWeight, 65);
+	assert.equal(configure.mock.callCount(), 0);
+});
+test("the first exclusion edit after a scope switch during an AI drag persists", async (t) => {
+	const { plugin, setRead, writes } = fixture(t);
+	await plugin.onload();
+	plugin.tab.show();
+	await flush();
+	const prefs = {
+		aiSearchMode: "hybrid",
+		aiSearchWeight: 50,
+		aiSearchStrictness: "medium",
+		aiSearchPreferExact: true,
+	};
+	let shared = true;
+	let scopeRevision = 0;
+	setRead(() => ({ ...prefs, shared, scopeRevision }));
+	await plugin.settings.refreshSettings();
+	for (const path of ["Local", "Shared"]) {
+		const el = mountSlider(plugin.tab, "aiWeight", {}).sliderEl;
+		el.valueAsNumber = 65;
+		el.dispatchEvent(new Event("input"));
+		shared = !shared;
+		scopeRevision++;
+		await plugin.settings.refreshSettings();
+		el.dispatchEvent(new Event("change"));
+		el.dispatchEvent(new Event("blur"));
+		const exclusions = plugin.tab.exclusions;
+		exclusions.value = path;
+		for (const type of ["input", "change", "blur"]) {
+			exclusions.inputEl.dispatchEvent(new Event(type));
+		}
+		await flush();
+		assert.equal(writes.length, scopeRevision);
+		assert.deepEqual(writes.at(-1), { searchExcludedFolders: [path] });
+	}
+});
+test("native AI options follow language changes while exclusions stay editable", async (t) => {
+	const { plugin, setRead, writes } = fixture(t, "en");
+	setRead(() => ({ aiSearchMode: "hybrid" }));
+	await plugin.onload();
+	plugin.tab.show();
+	await plugin.settings.refreshSettings();
+	const exclusions = plugin.tab.exclusions;
+	exclusions.value = "Draft";
+	exclusions.inputEl.dispatchEvent(new Event("input"));
+	const mode = mountControl(settingRow(plugin.tab, "aiMode"));
+	const options = [...mode.selectEl.options];
+	assert.ok(options.some((option) => option.value === "hybrid"));
+	for (const language of Object.keys(LANGUAGE_NAMES)) {
+		setRead(() => ({ language, aiSearchMode: "hybrid" }));
+		await plugin.settings.refreshSettings();
+		const t = getTranslator(language, "en");
+		for (const option of options) {
+			assert.equal(option.textContent, t(option.value));
+		}
+		assert.equal(mode.value, "hybrid");
+		assert.equal(plugin.tab.exclusions.value, "Draft");
+	}
+	assert.deepEqual(writes, []);
+});
 test("reopening settings retries a failed initial read", async (t) => {
 	const { plugin, setRead, notices } = fixture(t);
 	setRead(async () => {

@@ -1,6 +1,229 @@
-import { assert, fixture, note, sceneChanges, settle } from "./fixture.mjs";
+import {
+	withGraph,
+	finishHighlights,
+	isolatedNotes,
+	noteOpacity,
+	assert,
+	fixture,
+	note,
+	sceneChanges,
+	settle,
+} from "./fixture.mjs";
 
 export async function runScene({ checkGraph }) {
+	let releaseOnHide;
+	let previews = 0;
+
+	await checkGraph(
+		"ordinary pointer movement repairs missed exits without repeating previews",
+		async ({ host }) => {
+			const svg = host.querySelector(".gg-canvas");
+			const first = host.querySelector('[data-note="Folder/N0.md"]');
+			const send = (el, type, id = 1, pointerType = "mouse") =>
+				el.dispatchEvent(
+					new PointerEvent(type, {
+						bubbles: true,
+						pointerType,
+						pointerId: id,
+					}),
+				);
+			for (const type of [
+				"pointermove",
+				"pointerleave",
+				"pointercancel",
+			]) {
+				send(first, "pointerover");
+				send(first.querySelector(".gg-note-card"), "pointermove");
+				send(first, "pointerout", 2, "touch");
+				assert(
+					first.classList.contains("is-active"),
+					"another pointer cancelled hover",
+				);
+				send(svg, type);
+				assert(
+					!host.querySelector(".gg-note.is-active"),
+					"hover survived " + type,
+				);
+			}
+			send(first, "pointerover", 2, "touch");
+			await finishHighlights(host);
+			assert(
+				[...host.querySelectorAll(".gg-note")].every(
+					(card) => noteOpacity(card) === 1,
+				),
+				"touch left the graph dim",
+			);
+			assert(previews === 3, "duplicated or missing preview");
+		},
+		isolatedNotes,
+		{
+			hover() {
+				previews++;
+			},
+		},
+	);
+
+	await checkGraph(
+		"a second board and a document exit recover a missed SVG leave",
+		async ({ host }) =>
+			withGraph(async ({ host: other }) => {
+				const first = host.querySelector(".gg-note");
+				const second = other.querySelector(".gg-note");
+				const send = (el, type) =>
+					el.dispatchEvent(
+						new PointerEvent(type, {
+							bubbles: type !== "pointerleave",
+							pointerId: 5,
+							pointerType: "mouse",
+						}),
+					);
+				send(first, "pointerover");
+				send(second, "pointermove");
+				assert(
+					!first.matches(".is-active") &&
+						second.matches(".is-active"),
+					"both boards retained hover",
+				);
+				send(document.documentElement, "pointerleave");
+				assert(
+					!second.matches(".is-active"),
+					"window exit did not clear the board",
+				);
+			}, isolatedNotes),
+		isolatedNotes,
+	);
+	await checkGraph(
+		"moving a held menu to another document discards callbacks from its former owner",
+		({ host, graph }) => {
+			const frame = document.body.appendChild(
+				document.createElement("iframe"),
+			);
+			const parent = host.parentElement;
+			const card = host.querySelector(".gg-note");
+			try {
+				card.dispatchEvent(
+					new PointerEvent("pointerover", { bubbles: true }),
+				);
+				card.dispatchEvent(
+					new MouseEvent("contextmenu", {
+						bubbles: true,
+						cancelable: true,
+						button: 2,
+					}),
+				);
+				assert(
+					host.querySelector(".is-hover-held"),
+					"missing menu hold",
+				);
+				frame.contentDocument.body.append(host);
+				graph.resize();
+				assert(
+					!host.querySelector(".is-hover-held,.gg-note.is-active"),
+					"transferred hover survived",
+				);
+				card.dispatchEvent(
+					new PointerEvent("pointerover", { bubbles: true }),
+				);
+				window.dispatchEvent(new Event("blur"));
+				releaseOnHide();
+				assert(
+					card.matches(".is-active"),
+					"a former window cleared the current hover",
+				);
+			} finally {
+				parent.append(host);
+				frame.remove();
+			}
+		},
+		isolatedNotes,
+		{
+			contextMenu: (_, anchor) => {
+				releaseOnHide = anchor.holdHover();
+			},
+		},
+	);
+	await checkGraph(
+		"window blur clears hover even if menu hide runs later",
+		({ host }) => {
+			host.scrollIntoView({ block: "center" });
+			const first = host.querySelector(".gg-note");
+			const box = first
+				.querySelector(".gg-note-card")
+				.getBoundingClientRect();
+			first.dispatchEvent(
+				new PointerEvent("pointerover", { bubbles: true }),
+			);
+			first.dispatchEvent(
+				new MouseEvent("contextmenu", {
+					bubbles: true,
+					button: 2,
+					clientX: box.left + box.width / 2,
+					clientY: box.top + box.height / 2,
+					cancelable: true,
+				}),
+			);
+			window.dispatchEvent(new Event("blur"));
+			releaseOnHide();
+			assert(
+				!host.querySelector(".is-active,.is-hover-held"),
+				"blur restored the menu hover",
+			);
+		},
+		isolatedNotes,
+		{
+			contextMenu: (_, anchor) => {
+				releaseOnHide = anchor.holdHover();
+			},
+		},
+	);
+
+	await checkGraph(
+		"hiding a pane cancels stale hover without clearing pins",
+		async ({ host }) => {
+			const [a, b] = host.querySelectorAll(".gg-note");
+			const pin = b.querySelector(".gg-note-pin");
+			pin.click();
+			a.dispatchEvent(new PointerEvent("pointerover", { bubbles: true }));
+			assert(a.matches(".is-active"), "missing hover");
+			host.style.display = "none";
+			await new Promise(requestAnimationFrame);
+			await new Promise(requestAnimationFrame);
+			host.style.display = "";
+			await finishHighlights(host);
+			assert(
+				!a.matches(".is-active") &&
+					pin.checked &&
+					b.matches(".is-active"),
+				"hidden tab retained hover or lost pins",
+			);
+		},
+		isolatedNotes,
+	);
+	await checkGraph(
+		"a menu callback cannot reclaim another keyboard target",
+		({ host }) => {
+			const [a, b] = host.querySelectorAll(".gg-note-link");
+			a.focus();
+			a.dispatchEvent(
+				new KeyboardEvent("keydown", {
+					key: "ContextMenu",
+					bubbles: true,
+				}),
+			);
+			b.focus();
+			releaseOnHide();
+			assert(
+				document.activeElement === b,
+				"stale menu stole focus from next link",
+			);
+		},
+		isolatedNotes,
+		{
+			contextMenu: (_, anchor) => {
+				releaseOnHide = anchor.keyboard.restore;
+			},
+		},
+	);
 	await checkGraph(
 		"the split outline tracks one card across layout changes without activating its links",
 		async ({ host, graph }) => {
@@ -417,6 +640,7 @@ export async function runScene({ checkGraph }) {
 			await settle(host);
 			host.querySelector(".gg-settings-toggle").click();
 			const slider = host.querySelector(".gg-grid-columns");
+			slider.closest("details").open = true;
 			const frame = host.querySelector('[data-folder-frame="A"]');
 			const width = () => frame.width.baseVal.value;
 			const sparseFrame = host.querySelector(
@@ -507,6 +731,50 @@ export async function runScene({ checkGraph }) {
 			links: [],
 		},
 	);
+
+	for (const count of [1000, 1001]) {
+		await checkGraph(
+			"search does not double-dim unrelated notes at " + count + " cards",
+			async ({ host }) => {
+				const canvas = host.querySelector(".gg-canvas");
+				const a = host.querySelector('[data-note="keep.md"]'),
+					b = host.querySelector('[data-note="other0.md"]');
+				const input = host.querySelector(".gg-search");
+				input.value = "keep";
+				input.dispatchEvent(new Event("input"));
+				await finishHighlights(host);
+				for (const type of ["pointerover", "pointerout"]) {
+					a.dispatchEvent(
+						new PointerEvent(type, {
+							bubbles: true,
+							relatedTarget: canvas,
+						}),
+					);
+					for (const time of [0, 20, 90]) {
+						for (const anim of b.parentElement.getAnimations()) {
+							anim.pause();
+							anim.currentTime = time;
+						}
+						assert(
+							Math.abs(noteOpacity(b) - 0.2) < 0.01,
+							type + " changed non-match at " + time + " ms",
+						);
+					}
+					await finishHighlights(host);
+				}
+			},
+			{
+				folders: [],
+				notes: [
+					note("keep.md"),
+					...Array.from({ length: count - 1 }, (_, i) =>
+						note("other" + i + ".md"),
+					),
+				],
+				links: [],
+			},
+		);
+	}
 	const hoverNotes = Array.from({ length: 183 }, (_, index) =>
 		note(`Graph/Note-${String(index).padStart(3, "0")}.md`),
 	);

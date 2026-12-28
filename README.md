@@ -233,6 +233,45 @@ Settings are shared across vaults in the same Obsidian profile. Turn off
 sharing back on makes the current vault's preferences the shared settings.
 Turning it off again restores previously saved per-vault preferences.
 
+## Optional local model
+
+Choose **AI** beside the search field, then **Install** to download
+[Blink Multilingual 64M INT8](https://huggingface.co/minishlab/blink-multilingual-64M-int8)
+from Hugging Face and its file delivery servers. The download includes only
+the weights, tokenizer data and configuration (75.65 MB). Grid Board verifies
+the size and SHA-256 of each file against a pinned revision before storing
+the bundle in IndexedDB. No notes, paths or search terms are sent.
+
+The download starts only when you choose to install or reinstall. Closing
+the panel keeps the download running. **Cancel** discards unfinished work,
+although an in-flight request may finish. There are no automatic downloads
+or updates. The model information link opens the external model page.
+
+One copy is shared within the current Obsidian profile. **Disable** keeps
+the files and follows your settings sharing preference. **Enable** works
+offline. **Remove** deletes the model for all vaults in this profile after
+confirmation. Remove it here before uninstalling the plugin to reclaim space.
+
+With full-text search enabled, enter a description in the usual search field.
+Text results are available while Blink prepares the index. **By meaning**
+identifies a related Markdown passage. A result without a literal match
+opens without selecting text. Paths, quoted phrases and other literal queries
+always use text search.
+
+Open **AI search** in Grid Board's plugin settings or the board's settings
+panel. **Balanced** combines text and semantic matches and protects the
+first two text results. **Precise** only reorders text hits. **Explore**
+gives semantic matches more weight. You can also use meaning alone or
+only when text search returns nothing. Adjust influence, strictness and
+exact-match priority, or reset these four options. Settings follow the
+plugin's sharing preference. Changing the ranking reuses the index.
+
+Each vault has a separate unencrypted semantic index in local IndexedDB.
+It contains paths, file versions and vectors, without excerpts or query
+history. Disabling AI retains the cache. Turning off full-text search clears
+both indexes for the vault. Removing the model clears semantic indexes
+across the profile. The bundled tokenizer runs locally in a separate worker.
+
 ## Local data
 
 Grid Board builds the graph from Obsidian's local file list and resolved link

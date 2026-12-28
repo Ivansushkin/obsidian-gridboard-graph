@@ -1,3 +1,8 @@
+import {
+	profiles,
+	type AiSearchPreferences,
+	type ChangeAiSearch,
+} from "./settings/ai-search";
 import type { SearchSource, SearchMatch } from "./search/types";
 import { normalizeGraphData, type GraphData } from "./layout";
 import type { GraphEntityTarget, GraphPathChange } from "./layout/model";
@@ -25,6 +30,7 @@ import {
 	type LayoutPreferenceInput,
 } from "./settings/model";
 import type { LayoutSliderKey } from "./settings/layout-sliders";
+import type { AiActions } from "./ai/manager";
 import { GraphControls } from "./rendering/controls";
 import { GraphDom } from "./rendering/dom";
 import { GraphFileDrop, type FileDropActions } from "./rendering/file-drop";
@@ -43,6 +49,7 @@ import type { LocalizedReleaseNotes } from "./rendering/release-notes";
 export type { SearchOpenContext };
 
 interface GraphActions extends FileDropActions {
+	changeAiSearch?: ChangeAiSearch;
 	open: (
 		id: string,
 		newLeaf: boolean,
@@ -52,6 +59,7 @@ interface GraphActions extends FileDropActions {
 	hover?: (id: string, event: MouseEvent, target: SVGElement) => void;
 	contextMenu?: GraphContextMenuAction;
 	isContextMenuOpen?: () => boolean;
+	dismissContextMenu?: () => void;
 	imageResource?: (path: string) => string | undefined;
 	previewLayoutPreferences?: (
 		value: LayoutPreferences,
@@ -69,6 +77,7 @@ interface GraphActions extends FileDropActions {
 	) => Promise<void> | void;
 	resetPalette?: (theme: PaletteTheme) => Promise<void> | void;
 	searchSource?: SearchSource;
+	ai?: AiActions;
 	setFileSortOrder?: (value: FileSortOrder) => Promise<void> | void;
 	setShowNoteProperties?: (value: boolean) => Promise<void> | void;
 	setImagePreviews?: (value: boolean) => Promise<void> | void;
@@ -107,7 +116,9 @@ export class GraphRenderer {
 	private readonly scene: GraphScene;
 	private readonly viewport: GraphViewport;
 	private readonly controls: GraphControls;
-	private fontDocument?: Document;
+	private currentDocument?: Document;
+	private documentEvents?: AbortController;
+	private readonly fileDrop?: GraphFileDrop;
 	private readonly layout: LayoutSession;
 	private readonly search: GraphSearch;
 	private disposed = false;
@@ -132,6 +143,7 @@ export class GraphRenderer {
 			markerId,
 			{
 				...actions,
+				isCurrentFile: (path) => this.layout.isCurrentFile(path),
 				setGridMode: (enabled, path) => {
 					void this.changeGrid(enabled, path);
 				},
@@ -157,6 +169,8 @@ export class GraphRenderer {
 			this.scene.svg,
 			markerId,
 			{
+				ai: actions.ai,
+				changeAiSearch: actions.changeAiSearch,
 				query: (query) => this.search.setQuery(query),
 				resumeSearch: () => this.search.resumeSearch(),
 				focusSearchHit: (path) => this.scene.setSearchFocus(path),
@@ -247,7 +261,7 @@ export class GraphRenderer {
 			actions.isContextMenuOpen,
 		);
 		if (actions.beginMove || actions.importFiles) {
-			new GraphFileDrop(
+			this.fileDrop = new GraphFileDrop(
 				dom,
 				this.scene,
 				this.viewport,
@@ -269,7 +283,21 @@ export class GraphRenderer {
 			this.editable,
 			this.paletteScopeRevision,
 		);
-		this.syncFontDocument();
+		for (const type of [
+			"pointerover",
+			"pointermove",
+			"pointerdown",
+			"focusin",
+			"keydown",
+			"dragenter",
+			"wheel",
+		] as const) {
+			this.root.addEventListener(type, () => this.syncDocument(), {
+				capture: true,
+				signal: this.abort.signal,
+			});
+		}
+		this.syncDocument();
 		this.localize();
 	}
 
@@ -556,9 +584,20 @@ export class GraphRenderer {
 		return this.controls.focusSearch();
 	}
 
-	setSearchOptions(enabled: boolean, excluded: readonly string[]): void {
+	setAiActive(active: boolean) {
+		this.controls.aiSettings?.setActive(active);
+	}
+
+	setSearchOptions(
+		enabled: boolean,
+		excluded: readonly string[],
+		options: AiSearchPreferences = profiles.balanced,
+		scope = 0,
+		active = false,
+	): void {
 		if (!this.disposed) {
-			this.search.configure(enabled, excluded);
+			this.search.configure(enabled, excluded, options);
+			this.controls.aiSettings?.sync(options, scope, enabled, active);
 		}
 	}
 
@@ -757,7 +796,7 @@ export class GraphRenderer {
 		if (this.disposed) {
 			return Promise.resolve();
 		}
-		this.search.setSnapshot(snapshot);
+		this.search.setSnapshot(snapshot, pathChanges);
 		return this.layout.setSnapshot(
 			snapshot,
 			pathChanges,
@@ -774,18 +813,61 @@ export class GraphRenderer {
 		}
 	};
 
+	private resetInteraction(): void {
+		this.fileDrop?.finish(null);
+		this.viewport.cancelPan();
+		this.scene.resetPointer();
+		this.search.cancelPendingFocus();
+	}
+
 	/** A detached Obsidian pane may be adopted into another document. */
-	private syncFontDocument(): void {
+	private syncDocument(): void {
 		const doc = this.root.ownerDocument;
-		if (this.fontDocument === doc) {
+		if (this.disposed || doc === this.currentDocument) {
 			return;
 		}
-		this.fontDocument?.fonts.removeEventListener(
-			"loadingdone",
-			this.refreshCardMetrics,
+		this.documentEvents?.abort();
+		if (this.currentDocument) {
+			this.resetInteraction();
+			this.layout.cancelTransientReveal();
+			this.actions.dismissContextMenu?.();
+		}
+		this.currentDocument = doc;
+		this.controls.panels.syncDocument();
+		const { signal } = (this.documentEvents = new AbortController());
+		this.scene.bindDocument(signal);
+		doc.fonts.addEventListener("loadingdone", this.refreshCardMetrics, {
+			signal,
+		});
+		const win = doc.defaultView;
+		win?.addEventListener("blur", () => this.resetInteraction(), {
+			signal,
+		});
+		doc.addEventListener(
+			"visibilitychange",
+			() => {
+				if (doc.hidden) {
+					this.resetInteraction();
+					this.layout.cancelTransientReveal();
+				}
+			},
+			{ signal },
 		);
-		this.fontDocument = doc;
-		doc.fonts.addEventListener("loadingdone", this.refreshCardMetrics);
+		if (win) {
+			const observer = new win.ResizeObserver(([entry]) => {
+				if (signal.aborted || !entry) {
+					return;
+				}
+				if (!entry.contentRect.width || !entry.contentRect.height) {
+					this.resetInteraction();
+					this.layout.cancelTransientReveal();
+				}
+			});
+			observer.observe(this.scene.svg);
+			signal.addEventListener("abort", () => observer.disconnect(), {
+				once: true,
+			});
+		}
 		this.refreshCardMetrics();
 	}
 
@@ -814,9 +896,9 @@ export class GraphRenderer {
 	}
 
 	resize(): void {
-		this.controls.panels.syncDocument();
+		this.syncDocument();
 		this.controls.palette.refreshTheme();
-		this.syncFontDocument();
+		this.scene.schedulePointerCheck();
 		if (
 			this.scene.cardMeasurer.needsMeasure &&
 			this.root.getClientRects().length
@@ -838,10 +920,8 @@ export class GraphRenderer {
 		this.actions.cancelLayoutPreview?.();
 		this.layout.dispose();
 		this.controls.palette.dispose();
-		this.fontDocument?.fonts.removeEventListener(
-			"loadingdone",
-			this.refreshCardMetrics,
-		);
+		this.documentEvents?.abort();
+		this.viewport.cancelPan();
 		this.scene.cardMeasurer.destroy();
 		this.abort.abort();
 		this.root.remove();

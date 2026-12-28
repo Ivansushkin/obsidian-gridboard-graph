@@ -1,5 +1,6 @@
 import type { SearchMatch, SearchSource } from "../search/types";
 import {
+	FileView,
 	ItemView,
 	MarkdownView,
 	Menu,
@@ -14,10 +15,11 @@ import {
 	type WorkspaceLeaf,
 	type WorkspaceParent,
 } from "obsidian";
+import type { AiActions } from "../ai/manager";
 import { GraphRenderer, type SearchOpenContext } from "../renderer";
 import { getFileType } from "../file-types";
 import { resolveLanguage, type Translate } from "../i18n";
-import type { GraphEntityTarget } from "../layout/model";
+import { remapGraphTarget, type GraphEntityTarget } from "../layout/model";
 import {
 	localizeReleaseNotes,
 	type ReleaseNotes,
@@ -86,11 +88,12 @@ export class GridBoardView extends ItemView {
 		private readonly releaseNotes?: ReleaseNotes,
 		private readonly transfers?: FileTransfer,
 		private readonly searchSource?: SearchSource,
+		private readonly ai?: AiActions,
 	) {
 		super(leaf);
 		this.folderMenu = new FolderMenu(this.app, this.t, (file) => {
 			if (this.settings.splitOnOpen) {
-				this.openFile(file.path, false);
+				this.openFile(file, false);
 				return this.splitOpenQueue;
 			}
 			return this.app.workspace.getLeaf(false).openFile(file);
@@ -119,6 +122,10 @@ export class GridBoardView extends ItemView {
 		this.graph?.localize();
 	}
 
+	setAiActive(active: boolean) {
+		this.graph?.setAiActive(active);
+	}
+
 	/** Apply window-local drafts without publishing them to the profile store. */
 	updateSettings(): void {
 		this.graph?.setColorOverrides(
@@ -128,6 +135,9 @@ export class GridBoardView extends ItemView {
 		this.graph?.setSearchOptions(
 			this.settings.settingsReady && this.settings.fullTextSearch,
 			this.settings.searchExcludedFolders,
+			this.settings.aiSearch,
+			this.settings.settingsScopeRevision,
+			this.ai?.isEnabled?.(),
 		);
 		this.graph?.setSplitOnOpen(this.settings.splitOnOpen);
 		this.graph?.setSettingsState(
@@ -240,6 +250,9 @@ export class GridBoardView extends ItemView {
 					this.settings.setPaletteColor(theme, slot, value),
 				resetPalette: (theme) => this.settings.resetPalette(theme),
 				searchSource: this.searchSource,
+				ai: this.ai,
+				changeAiSearch: (patch, scope) =>
+					void this.settings.setAiSearchPreferences(patch, scope),
 				setFileSortOrder: (value) =>
 					this.settings.setFileSortOrder(value),
 				setShowNoteProperties: (value) =>
@@ -259,8 +272,22 @@ export class GridBoardView extends ItemView {
 							)
 					: undefined,
 				imageResource: (path) => this.source.getImageResource(path),
-				open: (path, newLeaf, match, search) =>
-					this.openFile(path, newLeaf, match, search),
+				open: (path, newLeaf, match, search) => {
+					// The scene checks layout changes, but vault events may still be debounced.
+					const target = { kind: "file" as const, path };
+					if (
+						remapGraphTarget(
+							target,
+							this.source.pendingPathChanges,
+						) !== target
+					) {
+						return;
+					}
+					const file = this.app.vault.getFileByPath(path);
+					if (file?.path === path) {
+						this.openFile(file, newLeaf, match, search);
+					}
+				},
 				importFiles: transfers
 					? (data, path) => {
 							const reveal = this.captureDropReveal(path);
@@ -283,6 +310,7 @@ export class GridBoardView extends ItemView {
 						: undefined;
 				},
 				isContextMenuOpen: () => this.contextMenu !== undefined,
+				dismissContextMenu: () => this.dismissContextMenu(),
 				contextMenu: (target, anchor) => {
 					const { vault } = this.app;
 					const entry =
@@ -352,24 +380,19 @@ export class GridBoardView extends ItemView {
 
 	private openRevision = 0;
 
-	/** Guard the editor against a late open, an edited excerpt or a switched tab. */
+	/** Guard the editor against an edited excerpt or a switched file. */
 	private revealMatch(
-		path: string,
+		file: TFile,
 		match: SearchMatch | undefined,
-		revision: number,
 		target: WorkspaceLeaf,
 	): void {
-		if (
-			revision !== this.openRevision ||
-			match?.offset === undefined ||
-			!match.ranges.length
-		) {
+		if (match?.offset === undefined || !match.ranges.length) {
 			return;
 		}
 		const { view } = target;
 		if (
 			!(view instanceof MarkdownView) ||
-			view.file?.path !== path ||
+			view.file !== file ||
 			view.getMode() !== "source"
 		) {
 			return;
@@ -395,7 +418,7 @@ export class GridBoardView extends ItemView {
 		file: TFile,
 		newLeaf: boolean,
 		match: SearchMatch | undefined,
-		revision: number,
+		current: () => boolean,
 		search?: SearchOpenContext,
 	): Promise<void> {
 		const { workspace } = this.app;
@@ -407,50 +430,57 @@ export class GridBoardView extends ItemView {
 		) {
 			const target = workspace.getLeaf(newLeaf);
 			try {
+				if (!current()) {
+					return;
+				}
 				await target.openFile(file, { active: true });
 			} finally {
 				if (newLeaf && target.getViewState().type === "empty") {
 					target.detach();
 				}
 			}
-			if (workspace.getActiveViewOfType(MarkdownView) !== target.view) {
+			if (
+				!current() ||
+				workspace.getActiveViewOfType(MarkdownView) !== target.view
+			) {
 				return;
 			}
-			this.revealMatch(path, match, revision, target);
+			this.revealMatch(file, match, target);
 		} else {
 			await workspace.openLinkText(path, "", newLeaf);
 		}
 		if (
 			search?.cardUnavailable &&
-			revision === this.openRevision &&
-			workspace.getActiveFile()?.path === path
+			current() &&
+			workspace.getActiveFile() === file
 		) {
 			new Notice(this.t("searchCardUnavailable"));
 		}
 	}
 
-	/** Serialize split opens for full card paths. */
+	/** Bind an open to the original vault object and path before waiting for a split. */
 	private openFile(
-		path: string,
+		file: TFile,
 		newLeaf: boolean,
 		match?: SearchMatch,
 		search?: SearchOpenContext,
 	): void {
 		const revision = ++this.openRevision;
+		const { path } = file;
 		const { vault } = this.app;
+		const sameFile = () =>
+			file.path === path && vault.getFileByPath(path) === file;
 		if (newLeaf || !this.settings.splitOnOpen) {
-			const file = vault.getFileByPath(path);
-			if (!file) {
-				return;
-			}
+			// Opening in the workspace intentionally moves focus away from the board.
+			const current = () => revision === this.openRevision && sameFile();
 			void this.openInWorkspace(
 				file,
 				newLeaf,
 				match,
-				revision,
+				current,
 				search,
 			).catch(() => {
-				if (revision === this.openRevision) {
+				if (current()) {
 					new Notice(this.t("fileOpenFailed"));
 				}
 			});
@@ -459,17 +489,18 @@ export class GridBoardView extends ItemView {
 		const graph = this.graph;
 		const current = () =>
 			this.graph === graph &&
+			sameFile() &&
 			(!search || (revision === this.openRevision && search.isCurrent()));
 		this.splitOpenQueue = this.splitOpenQueue
 			.then(async () => {
 				if (!graph || !current()) {
 					return;
 				}
-				const file = vault.getFileByPath(path);
-				if (!file) {
-					return;
-				}
-				const target = await this.openBeside(file, search && current);
+				const target = await this.openBeside(
+					file,
+					current,
+					Boolean(search),
+				);
 				if (
 					!target ||
 					!current() ||
@@ -481,7 +512,9 @@ export class GridBoardView extends ItemView {
 				if (search?.cardUnavailable) {
 					new Notice(this.t("searchCardUnavailable"));
 				}
-				this.revealMatch(path, match, revision, target);
+				if (revision === this.openRevision) {
+					this.revealMatch(file, match, target);
+				}
 			})
 			.catch(() => {
 				if (current()) {
@@ -584,7 +617,8 @@ export class GridBoardView extends ItemView {
 	/** Open or reveal a file in the right group, returning the exact editor for excerpts. */
 	private async openBeside(
 		file: TFile,
-		searchCurrent?: () => boolean,
+		current: () => boolean,
+		fromSearch: boolean,
 	): Promise<WorkspaceLeaf | undefined> {
 		const { workspace } = this.app;
 		if (!this.splitGroup) {
@@ -593,7 +627,9 @@ export class GridBoardView extends ItemView {
 		const isRightGroupTab = (leaf: WorkspaceLeaf) =>
 			isSplitTab(leaf, this.leaf, this.splitGroup);
 		const canReuse = (tab: WorkspaceLeaf) =>
-			isRightGroupTab(tab) && splitFilePath(tab) === file.path;
+			isRightGroupTab(tab) &&
+			splitFilePath(tab) === file.path &&
+			(!(tab.view instanceof FileView) || tab.view.file === file);
 		const leaves = new Set<WorkspaceLeaf>();
 		const tabs: WorkspaceLeaf[] = [];
 		workspace.iterateAllLeaves((leaf) => {
@@ -609,19 +645,19 @@ export class GridBoardView extends ItemView {
 					continue;
 				}
 				await tab.loadIfDeferred();
-			}
-			if (this.graph !== graph || (searchCurrent && !searchCurrent())) {
-				return;
+				if (!current()) {
+					return;
+				}
 			}
 			if (!canReuse(tab)) {
 				continue;
 			}
-			if (searchCurrent) {
+			if (fromSearch) {
 				this.showSearchTab(tab);
 				return tab;
 			}
 			await workspace.revealLeaf(tab);
-			if (this.graph !== graph) {
+			if (!current()) {
 				return;
 			}
 			if (!canReuse(tab)) {
@@ -637,7 +673,7 @@ export class GridBoardView extends ItemView {
 			try {
 				target = workspace.getLeaf("tab");
 			} finally {
-				if (searchCurrent) {
+				if (fromSearch) {
 					workspace.setActiveLeaf(this.leaf, { focus: false });
 				}
 			}
@@ -654,7 +690,10 @@ export class GridBoardView extends ItemView {
 			) {
 				throw new Error("Could not allocate a tab beside Grid Board");
 			}
-			await target.openFile(file, { active: !searchCurrent });
+			if (!current()) {
+				return;
+			}
+			await target.openFile(file, { active: !fromSearch });
 			if (
 				!this.splitGroupState &&
 				this.graph === graph &&
@@ -663,7 +702,7 @@ export class GridBoardView extends ItemView {
 			) {
 				this.rememberSplitGroup(target);
 			}
-			if (searchCurrent && searchCurrent()) {
+			if (fromSearch && current()) {
 				if (!canReuse(target)) {
 					throw new Error(
 						"The requested file was not loaded beside Grid Board",
@@ -763,7 +802,7 @@ export class GridBoardView extends ItemView {
 		const document = keyboard?.document ?? this.contentEl.ownerDocument;
 		const keyboardMenu = keyboard ? new AbortController() : undefined;
 		const releaseHover = holdHover?.();
-		let returnFocus = false;
+		let escapeOrigin: Element | null = null;
 		const context = {
 			menu,
 			finish: () => {
@@ -771,7 +810,13 @@ export class GridBoardView extends ItemView {
 				if (this.contextMenu === context) {
 					this.contextMenu = undefined;
 					try {
-						if (returnFocus) {
+						if (
+							escapeOrigin &&
+							document === this.contentEl.ownerDocument &&
+							document.hasFocus() &&
+							(document.activeElement === escapeOrigin ||
+								document.activeElement === document.body)
+						) {
 							keyboard?.restore();
 						}
 					} finally {
@@ -792,7 +837,7 @@ export class GridBoardView extends ItemView {
 					) {
 						event.preventDefault();
 						event.stopPropagation();
-						returnFocus = true;
+						escapeOrigin = document.activeElement;
 						menu.hide();
 					}
 				},

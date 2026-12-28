@@ -1,3 +1,6 @@
+import { profiles, type AiSearchPreferences } from "./settings/ai-search";
+import type { AiActions, AiState } from "./ai/manager";
+import { MODEL_SIZE } from "./ai/manifest";
 import { displayTitle } from "./file-types";
 import { PreviewSearchSource } from "./search/preview-source";
 import { extractFields } from "./search/extract";
@@ -221,7 +224,7 @@ const demoText = new Map([
 	],
 	["Проекты/Вложения/Настройки.json", '{"layout":"grid"}'],
 ]);
-const searchSource = new PreviewSearchSource([
+const demoSource = new PreviewSearchSource([
 	...folders.map((path) => ({ kind: "folder" as const, path, fields: [] })),
 	...notes.map(({ id: path, label }) => ({
 		kind: "file" as const,
@@ -233,10 +236,96 @@ const searchSource = new PreviewSearchSource([
 		}),
 	})),
 ]);
+// A standalone demo never opens the profile database or downloads model files.
+let options: AiSearchPreferences = profiles.balanced;
+let active = false;
+const listeners = new Set<() => void>();
+const searchSource = {
+	pending: false,
+	error: false,
+	subscribe(fn: () => void) {
+		listeners.add(fn);
+		return () => listeners.delete(fn);
+	},
+	search: demoSource.search.bind(demoSource),
+	verify: demoSource.verify.bind(demoSource),
+	details: demoSource.details.bind(demoSource),
+	semanticAvailable: () => active,
+	semantic: (query: string) =>
+		Promise.resolve(
+			/budget|ремонт|kitchen|renovation|расходы|кухн/iu.test(query)
+				? [{ path: "Проекты/План.md", stamp: "demo", similarity: 0.28 }]
+				: [],
+		),
+	semanticDetails: () =>
+		Promise.resolve({
+			kind: "text" as const,
+			semantic: true,
+			text: "Сверить замеры кухни.",
+			ranges: [] as [number, number][],
+		}),
+	dispose() {
+		demoSource.dispose();
+	},
+};
+function setActive(enabled: boolean) {
+	active = enabled;
+	graph.setSearchOptions(true, [], options, 0, active);
+	for (const listener of listeners) {
+		listener();
+	}
+}
+let previewTimer: number | undefined;
+let showAi: (state: AiState) => void = () => {};
+const previewAi: AiActions = {
+	preview: true,
+	subscribe(listener) {
+		showAi = listener;
+		listener({ phase: "initial" });
+		return () => {
+			window.clearInterval(previewTimer);
+			showAi = () => {};
+		};
+	},
+	refresh() {},
+	install() {
+		let percent = 0;
+		showAi({ phase: "installing", received: 0 });
+		previewTimer = window.setInterval(() => {
+			percent += 2;
+			if (percent === 100) {
+				window.clearInterval(previewTimer);
+				this.setEnabled(true);
+			} else {
+				showAi({
+					phase: "installing",
+					received: Math.ceil((percent * MODEL_SIZE) / 100),
+				});
+			}
+		}, 100);
+	},
+	cancel() {
+		setActive(false);
+		window.clearInterval(previewTimer);
+		showAi({ phase: "initial" });
+	},
+	setEnabled(enabled) {
+		setActive(enabled);
+		showAi({ phase: enabled ? "enabled" : "disabled", id: "demo" });
+	},
+	remove() {
+		this.cancel();
+	},
+};
 const graph = new GraphRenderer(
 	container,
 	{
 		searchSource,
+		ai: previewAi,
+		changeAiSearch: (patch) => {
+			options = { ...options, ...patch };
+			graph.setSearchOptions(true, [], options, 0, active);
+		},
 		imageResource: (path) => demoImageResource(path, container),
 		open: (id) => {
 			openedPath = id;

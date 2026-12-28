@@ -1,6 +1,6 @@
 import { buildSync } from "esbuild";
 import { readFileSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { basename, dirname, resolve } from "node:path";
 
 /** Embed an autonomous local worker and watch all of its bundled dependencies. */
 export function layoutWorkerPlugin() {
@@ -8,15 +8,30 @@ export function layoutWorkerPlugin() {
 		name: "gridboard-workers",
 		setup(builder) {
 			builder.onLoad(
-				{ filter: /[\\/](?:layout-client|search[\\/]client)\.ts$/ },
+				{
+					filter: /[\\/](?:layout-client|(?:search|ai)[\\/]client)\.ts$/,
+				},
 				({ path }) => {
-					const search = !path.endsWith("layout-client.ts");
+					const kind = path.endsWith("layout-client.ts")
+						? "layout"
+						: basename(dirname(path));
+					const attribution =
+						kind === "ai"
+							? "/*! @huggingface/tokenizers (Apache-2.0)\n" +
+								readFileSync(
+									resolve(
+										"node_modules/@huggingface/tokenizers/LICENSE",
+									),
+									"utf8",
+								) +
+								"\n*/\n"
+							: "";
 					const worker = buildSync({
 						entryPoints: [
 							resolve(
-								search
-									? "src/search/worker.ts"
-									: "src/layout-worker.ts",
+								kind === "layout"
+									? "src/layout-worker.ts"
+									: "src/" + kind + "/worker.ts",
 							),
 						],
 						bundle: true,
@@ -29,10 +44,13 @@ export function layoutWorkerPlugin() {
 					});
 					return {
 						contents: readFileSync(path, "utf8").replace(
-							search
-								? '"__GRIDBOARD_SEARCH_WORKER_SOURCE__"'
-								: '"__GRIDBOARD_LAYOUT_WORKER_SOURCE__"',
-							() => JSON.stringify(worker.outputFiles[0].text),
+							'"__GRIDBOARD_' +
+								kind.toUpperCase() +
+								'_WORKER_SOURCE__"',
+							() =>
+								JSON.stringify(
+									attribution + worker.outputFiles[0].text,
+								),
 						),
 						loader: "ts",
 						resolveDir: dirname(path),

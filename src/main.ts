@@ -1,5 +1,9 @@
+import { usesModel } from "./settings/ai-search";
+import { AiManager } from "./ai/manager";
+import { createDownload } from "./obsidian/model-download";
 import { VaultSearchSource } from "./obsidian/search-source";
 import {
+	requestUrl,
 	FileSystemAdapter,
 	Notice,
 	Plugin,
@@ -69,10 +73,32 @@ export default class GridBoardPlugin extends Plugin {
 		},
 	});
 
+	private ai?: AiManager;
+	private getAi() {
+		if (!this.ai) {
+			this.ai = new AiManager(this.settings, createDownload(requestUrl));
+			this.searchSource.bindAi(this.ai);
+			let active = false;
+			this.register(
+				this.ai.subscribe((state) => {
+					const enabled = state.phase === "enabled";
+					if (active !== enabled) {
+						active = enabled;
+						this.forEachGraph((view) => view.setAiActive(enabled));
+						this.settingsTab?.syncAi();
+					}
+				}),
+			);
+			this.searchSource.enableSemantic(usesModel(this.settings.aiSearch));
+		}
+		return this.ai;
+	}
+
 	async onload(): Promise<void> {
 		const transfers = new FileTransfer(this.app, this.t);
 		this.register(() => {
 			transfers.dispose();
+			this.ai?.dispose();
 			this.settingsTab?.disposePalette();
 			this.settings.dispose();
 			this.searchSource.dispose();
@@ -96,6 +122,7 @@ export default class GridBoardPlugin extends Plugin {
 					notes,
 					transfers,
 					this.searchSource,
+					this.getAi(),
 				),
 		);
 		this.registerHoverLinkSource(VIEW_TYPE, {
@@ -117,6 +144,7 @@ export default class GridBoardPlugin extends Plugin {
 			this.settings,
 			this.t,
 			() => this.searchSource.rebuild(),
+			() => this.getAi().isEnabled(),
 		);
 		this.addSettingTab(this.settingsTab);
 		this.registerEvent(
@@ -140,6 +168,8 @@ export default class GridBoardPlugin extends Plugin {
 	}
 
 	private updateSettings(): void {
+		this.ai?.settingsChanged();
+		this.searchSource.enableSemantic(usesModel(this.settings.aiSearch));
 		const enabled = this.settings.showNoteProperties;
 		if (enabled) {
 			this.graphSource.setNotePropertiesEnabled(true);

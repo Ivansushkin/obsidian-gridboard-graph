@@ -42,6 +42,8 @@ export interface VerifiedResult {
 }
 
 export interface SearchMatch extends SearchField {
+	/** Translate Blink's built-in reason when rendering, including cached excerpts. */
+	semantic?: boolean;
 	/** An additional provider may supply its own localized reason without literal ranges. */
 	reason?: string;
 	/** Pairs of UTF-16 offsets in text, end exclusive. */
@@ -55,6 +57,8 @@ export interface SearchResults {
 	error?: boolean;
 	storageError?: boolean;
 	details(hit: SearchHit): Promise<SearchMatch[]>;
+	/** End the open list's shared text reads across provisional and final results. */
+	clearDetails?(): void;
 }
 
 /** Enforce the same subtree boundary in the index and the immediate path search. */
@@ -67,7 +71,21 @@ export function isSearchExcluded(
 	);
 }
 
+export interface SemanticHit {
+	path: string;
+	stamp: string;
+	similarity: number;
+}
 export interface SearchSource {
+	semanticAvailable?(): boolean;
+	semanticFailure?(): boolean;
+	semanticReady?(): boolean;
+	semantic?(query: string, signal: AbortSignal): Promise<SemanticHit[]>;
+	semanticDetails?(
+		query: string,
+		item: SemanticHit,
+		signal: AbortSignal,
+	): Promise<SearchMatch | undefined>;
 	readonly pending: boolean;
 	readonly error: boolean;
 	readonly storageError?: boolean;

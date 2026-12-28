@@ -1,3 +1,5 @@
+import { AiManager } from "../../src/ai/manager.ts";
+import { createDownload } from "../../src/obsidian/model-download.ts";
 import { GraphRenderer } from "../../src/renderer.ts";
 import { getTranslator } from "../../src/i18n.ts";
 import { PaletteControls } from "../../src/rendering/palette-controls.ts";
@@ -12,19 +14,28 @@ export async function runControls({ check, checkGraph }) {
 			toggle.click();
 			try {
 				const panel = host.querySelector(".gg-settings-panel");
-				const groups = [...panel.querySelectorAll("h3, summary")];
+				const groups = [...panel.querySelectorAll("details > summary")];
 				assert(
 					groups.map(({ textContent }) => textContent).join(",") ===
 						"Раскладка,Отображение,Цвета",
-					"expected layout, display and color blocks",
+					"expected layout, display and color disclosures",
 				);
 				assert(
-					!panel.querySelector(
-						'[aria-labelledby$="-settingsBehavior"]',
-					),
+					!panel.querySelector(".gg-split-on-open-toggle"),
 					"standalone graph exposed a host-only behavior setting",
 				);
-				const summary = panel.querySelector("summary");
+				const [layout, display, summary] = groups;
+				layout.click();
+				display.click();
+				assert(
+					layout.parentElement.open && display.parentElement.open,
+					"opening Display closed Layout",
+				);
+				layout.click();
+				assert(
+					!layout.parentElement.open && display.parentElement.open,
+					"Layout did not collapse independently",
+				);
 				const picker = panel.querySelector(".gg-folder-color");
 				picker.focus();
 				assert(
@@ -63,23 +74,30 @@ export async function runControls({ check, checkGraph }) {
 		"split screen switch uses its label and follows committed host state without changing the scene",
 		async ({ host, graph }) => {
 			host.querySelector(".gg-settings-toggle").click();
-			const headings = [
-				...host.querySelectorAll(
-					".gg-settings-panel h3, .gg-settings-panel summary",
-				),
+			const sections = [
+				...host.querySelectorAll(".gg-settings-body > details"),
 			];
-			assert(
-				headings.map(({ textContent }) => textContent).join(",") ===
-					"Раскладка,Отображение,Поведение,Цвета",
-				"Behavior is missing or out of order",
+			const headings = sections.map((section) =>
+				section.querySelector("summary"),
 			);
-			const behavior = headings[2].parentElement;
+			assert(
+				sections.every((section) => !section.open) &&
+					sections[0].matches(".gg-ai-settings") &&
+					document.activeElement === headings[0] &&
+					headings
+						.slice(1)
+						.map(({ textContent }) => textContent)
+						.join(",") === "Раскладка,Отображение,Поведение,Цвета",
+				"expected folded sections with AI search first and focused",
+			);
+			const behavior = sections[3];
+			headings[3].click();
 			const toggle = behavior.querySelector('button[role="switch"]');
 			assert(toggle, "split screen switch is missing");
 			assert(
 				!toggle.hasAttribute("aria-describedby") &&
 					behavior.textContent ===
-						headings[2].textContent + toggle.textContent,
+						headings[3].textContent + toggle.textContent,
 				"split screen switch has extra explanatory text",
 			);
 			assert(
@@ -120,7 +138,10 @@ export async function runControls({ check, checkGraph }) {
 			);
 		},
 		undefined,
-		{ setSplitOnOpen: (value) => saveSplitOnOpen(value) },
+		{
+			changeAiSearch() {},
+			setSplitOnOpen: (value) => saveSplitOnOpen(value),
+		},
 	);
 
 	await check(
@@ -501,8 +522,7 @@ export async function runControls({ check, checkGraph }) {
 				"settings did not expand",
 			);
 			assert(
-				document.activeElement ===
-					panel.querySelector(".gg-layout-balance"),
+				document.activeElement === panel.querySelector("summary"),
 				"opening did not focus first settings control",
 			);
 			search.focus();
@@ -623,6 +643,571 @@ export async function runControls({ check, checkGraph }) {
 	);
 
 	await checkGraph(
+		"AI opens under its search button and stays inside the board without overlapping zoom",
+		({ host }) => {
+			const field = host.querySelector(".gg-search");
+			const button = host.querySelector(".gg-ai-toggle");
+			const panel = host.querySelector(".gg-ai-panel");
+			for (const [width, height] of [
+				[220, 160],
+				[280, 200],
+				[320, 500],
+				[599, 245],
+				[600, 500],
+				[736, 460],
+				[1000, 600],
+				[1800, 680],
+			]) {
+				host.style.cssText =
+					"width:" + width + "px;height:" + height + "px";
+				button.click();
+				const search = field.getBoundingClientRect();
+				const ai = button.getBoundingClientRect();
+				const board = host.getBoundingClientRect();
+				const box = panel.getBoundingClientRect();
+				const zoom = host
+					.querySelector(".gg-zoom-controls")
+					.getBoundingClientRect();
+				assert(
+					search.right < ai.left &&
+						ai.width > 0 &&
+						search.width > 60 &&
+						ai.right < zoom.left,
+					"AI button overlaps toolbar at " + width,
+				);
+				assert(
+					box.top > ai.bottom &&
+						Math.abs(box.right - ai.right) < 1 &&
+						box.left >= board.left &&
+						box.bottom <= board.bottom &&
+						box.height > 0 &&
+						panel.scrollWidth <= panel.clientWidth,
+					"AI is not anchored within board at " + width,
+				);
+				if (height < 210) {
+					const install = panel.querySelector(".gg-ai-primary");
+					panel.scrollTop =
+						install.getBoundingClientRect().top - box.top - 4;
+					const action = install.getBoundingClientRect();
+					assert(
+						action.top >= box.top &&
+							action.bottom <= box.bottom &&
+							panel.scrollTop > 0,
+						"AI actions cannot be reached in a short split",
+					);
+					button.click();
+					button.click();
+					assert(panel.scrollTop === 0, "AI opened scrolled down");
+				}
+				button.click();
+				assert(
+					panel.hidden && document.activeElement === button,
+					"AI toggle did not close the panel",
+				);
+			}
+		},
+	);
+	await check(
+		"AI installer keeps failures on reopen, ignores cancelled requests and rejects corrupt data",
+		async () => {
+			let respond;
+			let calls = 0;
+			const manager = new AiManager(
+				{ aiEnabledInstallId: null, settingsScopeRevision: 0 },
+				createDownload(
+					() =>
+						new Promise((resolve) => {
+							calls++;
+							respond = resolve;
+						}),
+				),
+			);
+			let state;
+			let updates = 0;
+			const wait = async (ready) => {
+				const start = performance.now();
+				while (!ready()) {
+					if (performance.now() - start > 3000) {
+						throw Error(
+							"installer did not settle: " +
+								JSON.stringify(state),
+						);
+					}
+					await new Promise(requestAnimationFrame);
+				}
+			};
+			const sub = manager.subscribe((next) => {
+				state = next;
+				updates++;
+			});
+			try {
+				await wait(() => state.phase !== "reading");
+				assert(
+					state.phase === "initial" && !state.error,
+					"Installer checks require a disposable profile with empty model storage on port 4317. Use a separate profile on port 4318 for AI benchmarks.",
+				);
+				assert(!calls, "installer contacted network on startup");
+				manager.install();
+				manager.install();
+				await wait(() => calls > 0);
+				manager.cancel();
+				await wait(() => state.phase === "initial");
+				respond({ status: 404 });
+				manager.install();
+				await wait(() => calls === 2);
+				respond({ status: 404 });
+				await wait(() => state.error === "aiMissing");
+				const before = updates;
+				const close = manager.refresh();
+				await wait(() => updates > before);
+				close();
+				assert(
+					state.error === "aiMissing",
+					"lost installation failure on reopen",
+				);
+				manager.install();
+				await wait(() => calls === 3);
+				respond({
+					status: 200,
+					arrayBuffer: new ArrayBuffer(86),
+					headers: {},
+				});
+				await wait(() => state.error === "aiInvalid");
+				assert(
+					state.phase === "initial" && calls === 3,
+					"corrupt file reached storage or triggered another request",
+				);
+			} finally {
+				sub();
+				manager.dispose();
+			}
+		},
+	);
+	const aiWrites = [];
+	await checkGraph(
+		"AI sliders keep a gesture in its original scope even before the first movement",
+		({ host, graph }) => {
+			const values = {
+				aiSearchMode: "hybrid",
+				aiSearchWeight: 50,
+				aiSearchStrictness: "medium",
+				aiSearchPreferExact: true,
+			};
+			let revision = 1;
+			const sync = () =>
+				graph.setSearchOptions(true, [], values, revision, true);
+			sync();
+			for (const [selector, value, field, expected] of [
+				[".gg-aiWeight", "75", "aiSearchWeight", 75],
+				[".gg-aiStrictness", "2", "aiSearchStrictness", "high"],
+			]) {
+				const range = host.querySelector(selector);
+				const base = range.value;
+				const start = () =>
+					range.dispatchEvent(
+						new PointerEvent("pointerdown", { isPrimary: true }),
+					);
+				const move = () => {
+					range.value = value;
+					range.dispatchEvent(new Event("input"));
+				};
+				const commit = () => range.dispatchEvent(new Event("change"));
+				for (const moved of [false, true]) {
+					start();
+					if (moved) {
+						move();
+					}
+					revision++;
+					sync();
+					pressKey(range, "Shift");
+					move();
+					commit();
+					assert(
+						!aiWrites.length && range.value === base,
+						"stale slider committed in another scope",
+					);
+				}
+				start();
+				range.dispatchEvent(new Event("pointerup"));
+				commit();
+				start();
+				move();
+				range.dispatchEvent(new Event("pointercancel"));
+				commit();
+				assert(
+					!aiWrites.length && range.value === base,
+					"empty or cancelled gesture saved",
+				);
+				for (const begin of [
+					start,
+					() => pressKey(range, "ArrowRight"),
+				]) {
+					begin();
+					move();
+					sync();
+					assert(
+						!aiWrites.length && range.value === value,
+						"draft lost or committed too soon",
+					);
+					commit();
+					const saved = aiWrites.shift();
+					assert(
+						saved?.scope === revision &&
+							saved.patch[field] === expected,
+						"next gesture lost",
+					);
+					sync();
+				}
+			}
+		},
+		undefined,
+		{
+			changeAiSearch(patch, scope) {
+				aiWrites.push({ patch, scope });
+			},
+		},
+	);
+	const ai = {
+		refresh() {
+			return () => {};
+		},
+		subscribe(fn) {
+			this.emit = fn;
+			fn({ phase: "initial" });
+			return () => {};
+		},
+		subscribeActivity(fn) {
+			this.activity = fn;
+			fn("idle");
+			return () => {
+				this.activity = undefined;
+			};
+		},
+		install() {
+			this.emit({ phase: "installing", received: 37823987 });
+		},
+		cancel() {
+			this.emit({ phase: "initial" });
+		},
+		setEnabled(enabled) {
+			this.emit({ phase: enabled ? "enabled" : "disabled", id: "one" });
+		},
+		remove(id) {
+			if (id === "one") {
+				this.emit({ phase: "initial" });
+			}
+		},
+	};
+	await checkGraph(
+		"Blink breathes only in the button icon and finishes the current cycle without a flash",
+		async ({ host }) => {
+			const button = host.querySelector(".gg-ai-toggle");
+			const icon = button.querySelector("svg");
+			const animations = () => icon.getAnimations();
+			ai.setEnabled(true);
+			assert(!animations().length, "enabled but idle AI moved");
+			const width = button.offsetWidth;
+			const paint = () => {
+				const { stroke, fill, opacity, filter } =
+					getComputedStyle(icon);
+				return [stroke, fill, opacity, filter].join();
+			};
+			const initial = paint();
+			ai.activity("query");
+			if (matchMedia("(prefers-reduced-motion: reduce)").matches) {
+				assert(!animations().length, "reduced motion ignored");
+				return;
+			}
+			assert(animations().length === 1, "missing query animation");
+			const [cycle] = animations();
+			cycle.pause();
+			ai.activity("idle");
+			ai.activity("query");
+			assert(animations()[0] === cycle, "restarted during excerpts");
+			const scales = [0, 175, 350, 525, 700].map((time) => {
+				cycle.currentTime = time;
+				assert(
+					initial === paint() && button.offsetWidth === width,
+					"changed icon paint or button width",
+				);
+				return new DOMMatrix(getComputedStyle(icon).transform).a;
+			});
+			assert(
+				scales[0] === 1 &&
+					scales[4] === 1 &&
+					Math.abs(scales[2] - 1.11) < 0.001 &&
+					scales[1] > 1 &&
+					scales[1] < scales[2] &&
+					Math.abs(scales[1] - scales[3]) < 0.001,
+				"asymmetric or abrupt breath",
+			);
+			ai.activity("index");
+			cycle.finish();
+			await new Promise(requestAnimationFrame);
+			const [slow] = animations();
+			assert(
+				slow?.effect.getTiming().duration === 2150,
+				"missing index cycle",
+			);
+			ai.activity("idle");
+			slow.finish();
+			await new Promise(requestAnimationFrame);
+			assert(!animations().length, "kept breathing while idle");
+			ai.activity("index");
+			ai.setEnabled(false);
+			assert(!animations().length, "kept breathing when disabled");
+		},
+		undefined,
+		{ ai },
+	);
+	await checkGraph(
+		"Blink follows motion preferences when a working board changes windows",
+		({ host, graph }) => {
+			const parent = host.parentElement;
+			const frame = document.body.appendChild(
+				document.createElement("iframe"),
+			);
+			const motion = Object.assign(new EventTarget(), { matches: false });
+			const original = frame.contentWindow.matchMedia.bind(
+				frame.contentWindow,
+			);
+			frame.contentWindow.matchMedia = (query) =>
+				query === "(prefers-reduced-motion: no-preference)"
+					? motion
+					: original(query);
+			const icon = host.querySelector(".gg-ai-toggle svg");
+			try {
+				ai.setEnabled(true);
+				ai.activity("index");
+				frame.contentDocument.body.append(host);
+				graph.resize();
+				assert(
+					!icon.getAnimations().length,
+					"kept motion from original window",
+				);
+				motion.matches = true;
+				motion.dispatchEvent(new Event("change"));
+				assert(
+					icon.getAnimations()[0]?.timeline ===
+						frame.contentDocument.timeline,
+					"did not resume in the new window",
+				);
+				motion.matches = false;
+				motion.dispatchEvent(new Event("change"));
+				assert(
+					!icon.getAnimations().length,
+					"ignored reduced motion during indexing",
+				);
+			} finally {
+				parent.append(host);
+				graph.resize();
+				frame.remove();
+			}
+			assert(
+				icon.getAnimations().length ===
+					Number(
+						matchMedia("(prefers-reduced-motion: no-preference)")
+							.matches,
+					),
+				"lost activity after closing the popout",
+			);
+			ai.emit({ phase: "enabled", id: "one", index: "failed" });
+			assert(
+				!icon.getAnimations().length,
+				"kept moving after worker failure",
+			);
+		},
+		undefined,
+		{ ai },
+	);
+	await checkGraph(
+		"AI pulses only for a missing model before the panel is opened",
+		({ host }) => {
+			const button = host.querySelector(".gg-ai-toggle");
+			const pulses = () =>
+				getComputedStyle(button, "::before").animationName !== "none";
+			const motion = matchMedia(
+				"(prefers-reduced-motion: no-preference)",
+			).matches;
+			assert(
+				pulses() === motion,
+				"missing model ignored motion preference",
+			);
+			for (const phase of [
+				"reading",
+				"installing",
+				"verifying",
+				"saving",
+				"enabled",
+				"disabled",
+				"damaged",
+				"removing",
+			]) {
+				ai.emit({ phase });
+				assert(!pulses(), "AI pulsed while " + phase);
+			}
+			ai.emit({ phase: "initial", error: "aiStorage" });
+			assert(!pulses(), "storage error treated as a missing model");
+			ai.emit({ phase: "initial" });
+			assert(
+				pulses() === motion,
+				"missing model did not restore the hint",
+			);
+			button.click();
+			button.click();
+			assert(!pulses(), "hint returned after opening the panel");
+		},
+		undefined,
+		{ ai },
+	);
+	await checkGraph(
+		"AI drives installation independently of dropdown visibility and preserves the query",
+		({ host }) => {
+			const button = host.querySelector(".gg-ai-toggle");
+			const panel = host.querySelector(".gg-ai-panel");
+			const input = host.querySelector(".gg-search");
+			input.value = "one";
+			button.click();
+			const install = panel.querySelector(".gg-ai-primary");
+			assert(!install.disabled, "connected installer is unavailable");
+			install.click();
+			button.click();
+			button.click();
+			assert(
+				panel.querySelector("progress").position === 0.5,
+				"actual progress lost on reopen",
+			);
+			const meter = panel.querySelector("progress");
+			assert(
+				meter.offsetHeight >= 10 &&
+					getComputedStyle(meter).appearance === "none",
+				"AI progress reverted to a thin native track",
+			);
+			panel.querySelector(".gg-ai-cancel").click();
+			assert(!install.hidden, "cannot retry after cancellation");
+			install.click();
+			ai.emit({ phase: "verifying" });
+			assert(
+				!panel.querySelector(".gg-ai-cancel").hidden,
+				"cannot cancel verification",
+			);
+			ai.emit({ phase: "saving" });
+			assert(
+				panel.querySelector(".gg-ai-cancel").hidden,
+				"cancel allowed during commit",
+			);
+			ai.setEnabled(true);
+			const toggle = panel.querySelector(".gg-ai-disable");
+			toggle.focus();
+			toggle.click();
+			assert(panel.dataset.state === "disabled", "cannot disable");
+			assert(
+				document.activeElement === toggle && !toggle.hidden,
+				"disabling replaced the toggle or moved focus to Remove",
+			);
+			toggle.click();
+			assert(panel.dataset.state === "enabled", "cannot re-enable");
+			panel.querySelector(".gg-ai-remove").click();
+			ai.emit({ phase: "enabled", id: "two" });
+			assert(
+				panel.querySelector(".gg-ai-danger").hidden,
+				"stale confirmation survived replacement",
+			);
+			ai.setEnabled(true);
+			panel.querySelector(".gg-ai-remove").click();
+			panel.querySelector(".gg-ai-danger").click();
+			assert(
+				!install.hidden && input.value === "one",
+				"remove affected search or left model installed",
+			);
+		},
+		undefined,
+		{ ai },
+	);
+	await checkGraph(
+		"AI shares panel focus, dismissal and search precedence without installing a model",
+		({ host, graph }) => {
+			const field = host.querySelector(".gg-search");
+			const button = host.querySelector(".gg-ai-toggle");
+			const panel = host.querySelector(".gg-ai-panel");
+			const help = panel.querySelector(".gg-ai-help");
+			const tip = panel.querySelector(".gg-ai-tip");
+			const settings = host.querySelector(".gg-settings-toggle");
+			field.focus();
+			field.value = "one";
+			field.dispatchEvent(new Event("input", { bubbles: true }));
+			button.click();
+			assert(
+				!panel.hidden &&
+					button.getAttribute("aria-expanded") === "true" &&
+					panel.contains(document.activeElement) &&
+					field.value === "one" &&
+					field.getAttribute("aria-expanded") === "false",
+				"opening AI interfered with search or lost focus",
+			);
+			assert(
+				panel.querySelector(".gg-ai-primary").disabled &&
+					panel.querySelectorAll(
+						".gg-ai-actions button:not([hidden])",
+					).length === 1 &&
+					panel.querySelector(".gg-ai-remove").getClientRects()
+						.length === 0,
+				"preview controls leaked into production",
+			);
+			help.click();
+			const link = tip.querySelector("a");
+			link.focus();
+			assert(
+				document.activeElement === link && !tip.hidden,
+				"model help closed before its link could receive focus",
+			);
+			pressKey(link, "Escape");
+			assert(
+				!panel.hidden && tip.hidden && document.activeElement === help,
+				"Escape did not dismiss only the model help",
+			);
+			pressKey(help, "Escape");
+			assert(
+				panel.hidden &&
+					document.activeElement === button &&
+					field.value === "one",
+				"closing AI lost toolbar focus or query",
+			);
+			button.click();
+			settings.click();
+			assert(
+				panel.hidden &&
+					settings.getAttribute("aria-expanded") === "true",
+				"settings did not replace AI",
+			);
+			button.click();
+			assert(
+				!panel.hidden &&
+					settings.getAttribute("aria-expanded") === "false",
+				"AI did not replace settings",
+			);
+			assert(
+				graph.focusSearch() && panel.hidden && field.value === "one",
+				"find did not restore search",
+			);
+			button.click();
+			host.querySelector(".gg-canvas").dispatchEvent(
+				new MouseEvent("click", { bubbles: true }),
+			);
+			assert(
+				panel.hidden && document.activeElement !== button,
+				"outside click did not dismiss AI independently",
+			);
+			button.click();
+			panel.querySelector(".gg-panel-close").click();
+			assert(
+				panel.hidden && document.activeElement === button,
+				"close button did not return focus to AI",
+			);
+		},
+	);
+
+	await checkGraph(
 		"search remains usable when preferences are unavailable",
 		({ host, graph }) => {
 			graph.setSettingsState(false, false);
@@ -665,6 +1250,7 @@ export async function runControls({ check, checkGraph }) {
 				const card = container.querySelector('[data-note="C/c.md"]');
 				const initial = card.getAttribute("transform");
 				const balance = container.querySelector(".gg-layout-balance");
+				balance.closest("details").open = true;
 				const spacing = container.querySelector(".gg-block-spacing");
 				const stage = container.querySelector(".gg-stage");
 				const canvas = container.querySelector(".gg-canvas");
@@ -893,7 +1479,8 @@ export async function runControls({ check, checkGraph }) {
 			}
 			const panel = host.querySelector(".gg-settings-panel");
 			host.querySelector(".gg-settings-toggle").click();
-			panel.querySelector("summary").click();
+			panel.querySelector(".gg-folder-color").closest("details").open =
+				true;
 			const reset = panel.querySelector(".gg-reset-palette");
 			const resetDisabled = () =>
 				reset.getAttribute("aria-disabled") === "true";
@@ -1113,7 +1700,8 @@ export async function runControls({ check, checkGraph }) {
 			document.head.append(style);
 			try {
 				host.querySelector(".gg-settings-toggle").click();
-				host.querySelector(".gg-settings-panel summary").click();
+				host.querySelector(".gg-folder-color").closest("details").open =
+					true;
 				const input = host.querySelector(
 					'[data-file-color="markdown"]',
 				);
@@ -1158,7 +1746,7 @@ export async function runControls({ check, checkGraph }) {
 			const camera = host
 				.querySelector(".gg-stage")
 				.getAttribute("transform");
-			panel.querySelector(".gg-layout-balance").dispatchEvent(
+			panel.querySelector("summary").dispatchEvent(
 				new KeyboardEvent("keydown", {
 					key: "Escape",
 					bubbles: true,
@@ -1271,7 +1859,7 @@ export async function runControls({ check, checkGraph }) {
 				assert(
 					document.activeElement ===
 						container.querySelector(".gg-settings-panel summary"),
-					"opening unavailable settings did not focus the Colors disclosure",
+					"opening unavailable settings did not focus the first disclosure",
 				);
 				assert(
 					reads === 1 &&
@@ -1285,6 +1873,8 @@ export async function runControls({ check, checkGraph }) {
 					"search disabled with storage",
 				);
 				controlled.setSettingsState(true, false);
+				balance.closest("details").open = true;
+				color.closest("details").open = true;
 				balance.value = "35";
 				balance.dispatchEvent(new Event("change"));
 				assert(
@@ -1426,7 +2016,9 @@ export async function runControls({ check, checkGraph }) {
 						body.scrollHeight > body.clientHeight,
 						"short panel did not scroll",
 					);
-					panel.querySelector("summary").click();
+					panel
+						.querySelector(".gg-folder-color")
+						.closest("details").open = true;
 					const lastControl = panel.querySelector(
 						'[data-file-color="other"]',
 					);

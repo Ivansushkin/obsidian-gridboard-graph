@@ -286,7 +286,7 @@ export async function runReleaseNotes({ check, checkGraph }) {
 			button.click();
 			assert(
 				body.scrollTop === 0 &&
-					document.activeElement === body.querySelector("input"),
+					document.activeElement === body.querySelector("summary"),
 				"reopening available settings lost the first control",
 			);
 		},

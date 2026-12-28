@@ -127,6 +127,7 @@ export class GraphViewport {
 	}
 
 	private transform(): void {
+		this.scene.schedulePointerCheck();
 		this.scene.stage.setAttribute(
 			"transform",
 			`translate(${this.offset.x}, ${this.offset.y}) scale(${this.scale})`,
@@ -591,6 +592,20 @@ export class GraphViewport {
 		this.transform();
 	}
 
+	cancelPan(release?: PointerEvent): void {
+		const drag = this.drag;
+		if (!drag) {
+			return;
+		}
+		this.drag = undefined;
+		const { svg } = this.scene;
+		svg.classList.remove("is-dragging");
+		if (svg.hasPointerCapture(drag.id)) {
+			svg.releasePointerCapture(drag.id);
+		}
+		this.scene.finishPan(release);
+	}
+
 	private bindViewport(): void {
 		const signal = this.signal;
 		this.scene.svg.addEventListener(
@@ -610,6 +625,7 @@ export class GraphViewport {
 			(event) => {
 				const target = event.target as Element;
 				if (
+					this.drag ||
 					event.defaultPrevented ||
 					event.button !== 0 ||
 					target.closest(
@@ -634,6 +650,10 @@ export class GraphViewport {
 				if (!this.drag || this.drag.id !== event.pointerId) {
 					return;
 				}
+				if (!(event.buttons & 1)) {
+					this.cancelPan(event);
+					return;
+				}
 				this.pan(
 					event.clientX - this.drag.x,
 					event.clientY - this.drag.y,
@@ -643,9 +663,10 @@ export class GraphViewport {
 			},
 			{ signal },
 		);
-		const endDrag = () => {
-			this.drag = undefined;
-			this.scene.svg.classList.remove("is-dragging");
+		const endDrag = (event: PointerEvent) => {
+			if (event.pointerId === this.drag?.id) {
+				this.cancelPan(event.type === "pointerup" ? event : undefined);
+			}
 		};
 		this.scene.svg.addEventListener("pointerup", endDrag, { signal });
 		this.scene.svg.addEventListener("pointercancel", endDrag, { signal });

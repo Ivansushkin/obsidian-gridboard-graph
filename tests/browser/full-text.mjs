@@ -86,7 +86,7 @@ async function withRepublishedResults(run, count = 2) {
 				notify();
 				await until(
 					() =>
-						!previous.isConnected &&
+						!previous?.isConnected &&
 						grid.getAttribute("aria-busy") === String(pending),
 				);
 			};
@@ -114,6 +114,528 @@ async function withRepublishedResults(run, count = 2) {
 }
 
 export async function runFullText({ check }) {
+	await check(
+		"Clear search resets the list, count and focus in one click",
+		() =>
+			withGraph(({ host, opened }) => {
+				const input = host.querySelector(".gg-search");
+				const clear = host.querySelector(".gg-search-clear");
+				const count = host.querySelector(".gg-search-count");
+				const visible = () => clear.getClientRects().length > 0;
+				assert(
+					clear && !visible(),
+					"missing clear button or visible for empty search",
+				);
+				setSearchInput(input, "one", { focus: true });
+				pressKey(input, "ArrowDown");
+				const field = input.getBoundingClientRect();
+				const button = clear.getBoundingClientRect();
+				assert(
+					visible() &&
+						button.right <= field.right &&
+						count.getBoundingClientRect().right <= button.left,
+					"clear action overlaps the count or escapes the input",
+				);
+				clear.focus();
+				clear.click();
+				assert(
+					!input.value &&
+						!visible() &&
+						!count.textContent &&
+						input.getAttribute("aria-expanded") === "false" &&
+						!input.hasAttribute("aria-activedescendant") &&
+						document.activeElement === input &&
+						!opened.count,
+					"clearing search left an active result or lost input focus",
+				);
+				setSearchInput(input, "   ");
+				assert(visible(), "spaces cannot be cleared");
+				setSearchInput(input, "");
+				assert(
+					!visible(),
+					"clear button remained after deleting the last character",
+				);
+			}),
+	);
+
+	await check(
+		"a final reply dropping the focused result requires a new selection",
+		() =>
+			withRepublishedResults(
+				async ({ input, opened, paths, press, update }) => {
+					press("Enter");
+					const link = document.activeElement;
+					assert(
+						link.closest("[data-note]")?.dataset.note === paths[0],
+						"missing focus",
+					);
+					await update([paths[1]], undefined, true);
+					assert(
+						document.activeElement === link,
+						"interim response moved focus",
+					);
+					await update([paths[1]]);
+					assert(
+						document.activeElement === input,
+						"lost result kept focus",
+					);
+					press("Enter");
+					assert(
+						opened.count === 1,
+						"the removed choice defaulted to another file",
+					);
+					press("ArrowDown");
+					press("Enter");
+					assert(
+						opened.path === paths[1] && opened.count === 2,
+						"explicit choice did not open",
+					);
+				},
+			),
+	);
+
+	await check(
+		"a search error preserves traversal and a later reply respects editor focus",
+		() =>
+			withRepublishedResults(
+				async ({ host, paths, press, update, opened }) => {
+					press("Enter");
+					const link = document.activeElement;
+					await update([paths[1]], undefined, true);
+					await update([paths[1]], undefined, false, true);
+					assert(
+						document.activeElement === link &&
+							link.matches(".gg-note-link"),
+						"an error stole focus",
+					);
+					const editor = host.appendChild(
+						document.createElement("textarea"),
+					);
+					editor.focus();
+					await update(paths, undefined, true);
+					await update([paths[1]]);
+					assert(
+						document.activeElement === editor && opened.count === 1,
+						"a late reply reclaimed editor focus",
+					);
+				},
+			),
+	);
+	await check(
+		"Hybrid search respects strictness, fallback, quotes and stale replies",
+		async () => {
+			let stale;
+			let calls = 0;
+			const source = {
+				pending: false,
+				error: false,
+				subscribe: () => () => {},
+				search: async (q) =>
+					q === "word"
+						? [
+								{
+									kind: "file",
+									path: "A/one.md",
+									score: 1,
+									partial: false,
+								},
+							]
+						: [],
+				details: async () => [],
+				semantic: async (q) => {
+					calls++;
+					if (q === "old") {
+						return new Promise((done) => {
+							stale = done;
+						});
+					}
+					return [
+						{ path: "A/B/two.md", stamp: "1", similarity: 0.25 },
+						{ path: "A/one.md", stamp: "1", similarity: 0.21 },
+					];
+				},
+				semanticDetails: async () => ({
+					kind: "text",
+					text: "A remote village",
+					ranges: [],
+					reason: "By meaning",
+				}),
+			};
+			await withGraph(
+				async ({ host, graph }) => {
+					const input = host.querySelector(".gg-search");
+					const grid = host.querySelector(".gg-search-results");
+					const type = (q) => setSearchInput(input, q);
+					const prefs = {
+						aiSearchWeight: 50,
+						aiSearchStrictness: "medium",
+						aiSearchMode: "hybrid",
+						aiSearchPreferExact: true,
+					};
+					graph.setSearchOptions(true, [], prefs);
+					type("old");
+					await until(() => !!stale);
+					type("village");
+					await until(() => grid.textContent.includes("By meaning"));
+					stale([]);
+					await new Promise(requestAnimationFrame);
+					assert(
+						grid.getAttribute("aria-rowcount") === "1",
+						"threshold",
+					);
+					graph.setSearchOptions(true, [], {
+						...prefs,
+						aiSearchStrictness: "low",
+					});
+					await until(
+						() => grid.getAttribute("aria-rowcount") === "2",
+					);
+					type('"village"');
+					await until(
+						() => grid.getAttribute("aria-busy") === "false",
+					);
+					assert(
+						!grid.textContent.includes("By meaning") && calls === 3,
+						"literal bypass",
+					);
+					graph.setSearchOptions(true, [], {
+						...prefs,
+						aiSearchMode: "fallback",
+					});
+					type("word");
+					await until(
+						() => grid.getAttribute("aria-busy") === "false",
+					);
+					assert(
+						calls === 3 &&
+							grid.getAttribute("aria-rowcount") === "1",
+						"fallback replaced text",
+					);
+					source.error = true;
+					type("empty");
+					await until(
+						() => grid.getAttribute("aria-busy") === "false",
+					);
+					assert(
+						calls === 3,
+						"partial response incorrectly triggers fallback",
+					);
+					source.semanticReady = () => true;
+					graph.setSearchOptions(true, [], {
+						...prefs,
+						aiSearchMode: "semantic",
+						aiSearchPreferExact: false,
+					});
+					type("one");
+					assert(
+						!grid.querySelector(".gg-search-result"),
+						"intermediate text in semantic-only mode",
+					);
+					await until(() => grid.textContent.includes("By meaning"));
+					assert(
+						calls === 4,
+						"partial file error blocked healthy notes",
+					);
+					source.error = false;
+					graph.setSearchOptions(true, [], {
+						...prefs,
+						aiSearchWeight: 0,
+					});
+					type("word");
+					await until(
+						() => grid.getAttribute("aria-busy") === "false",
+					);
+					assert(calls === 4, "zero influence still calls model");
+					graph.setSearchOptions(true, [], {
+						...prefs,
+						aiSearchMode: "rerank",
+					});
+					await until(
+						() =>
+							calls === 5 &&
+							grid.getAttribute("aria-busy") === "false",
+					);
+					assert(
+						grid.getAttribute("aria-rowcount") === "1",
+						"rerank added a document",
+					);
+					type("empty");
+					await until(
+						() => grid.getAttribute("aria-busy") === "false",
+					);
+					assert(
+						calls === 5,
+						"rerank called Blink without any text files",
+					);
+				},
+				undefined,
+				{ searchSource: source },
+			);
+		},
+	);
+	await check(
+		"A shared Blink failure retains each view's choice until retry or a new selection",
+		async () => {
+			const listeners = new Set();
+			let failed = false;
+			const notify = () => listeners.forEach((listener) => listener());
+			const source = {
+				pending: false,
+				error: false,
+				subscribe(listener) {
+					listeners.add(listener);
+					return () => listeners.delete(listener);
+				},
+				search: async () => [
+					{ kind: "file", path: "B.md", score: 1, partial: false },
+				],
+				details: async () => [],
+				semanticAvailable: () => !failed,
+				semanticFailure: () => failed,
+				semantic: async () =>
+					["A.md", "C.md"].map((path) => ({
+						path,
+						stamp: "1",
+						similarity: 0.6,
+					})),
+			};
+			const data = {
+				notes: ["A.md", "B.md", "C.md"].map(note),
+				folders: [],
+				links: [],
+			};
+			const view = (run) =>
+				withGraph(run, data, { searchSource: source });
+			await view((first) =>
+				view(async (second) => {
+					const inputs = [first, second].map(({ host }) =>
+						host.querySelector(".gg-search"),
+					);
+					const grids = [first, second].map(({ host }) =>
+						host.querySelector(".gg-search-results"),
+					);
+					const selection = (grid) =>
+						grid.querySelector('[aria-selected="true"]')?.dataset
+							.path;
+					for (const input of inputs) {
+						setSearchInput(input, "needle");
+					}
+					await until(() =>
+						grids.every(
+							(grid) =>
+								grid.getAttribute("aria-rowcount") === "3",
+						),
+					);
+					const [input] = inputs;
+					pressKey(input, "ArrowDown");
+					pressKey(input, "ArrowDown");
+					grids[1].querySelector('[data-path="C.md"]').dispatchEvent(
+						new PointerEvent("pointermove", {
+							bubbles: true,
+							pointerType: "mouse",
+						}),
+					);
+					assert(
+						selection(grids[0]) === "A.md" &&
+							selection(grids[1]) === "C.md",
+						"initial choices",
+					);
+					failed = true;
+					notify();
+					await until(() =>
+						grids.every(
+							(grid) =>
+								grid.getAttribute("aria-rowcount") === "1" &&
+								grid.getAttribute("aria-busy") === "false",
+						),
+					);
+					pressKey(input, "Enter");
+					pressKey(input, "ArrowDown");
+					failed = false;
+					notify();
+					await until(() =>
+						grids.every(
+							(grid) =>
+								grid.getAttribute("aria-rowcount") === "3",
+						),
+					);
+					assert(
+						selection(grids[0]) === "B.md" &&
+							selection(grids[1]) === "C.md" &&
+							!first.opened.count &&
+							!second.opened.count &&
+							document.activeElement === input,
+						"retry lost the untouched choice, replaced a fresh one or replayed Enter",
+					);
+				}),
+			);
+		},
+	);
+	await check(
+		"Reopening retries missing excerpts and ignores reads from the closed popup",
+		async () => {
+			let reads = 0,
+				release;
+			const passage = (text) => [{ kind: "text", text, ranges: [] }];
+			const source = {
+				pending: false,
+				error: false,
+				subscribe: () => () => {},
+				search: async () => [
+					{
+						kind: "file",
+						path: "A/one.md",
+						score: 1,
+						partial: false,
+					},
+				],
+				async details() {
+					reads++;
+					if (reads === 1) {
+						return [];
+					}
+					if (reads === 2) {
+						return [
+							{ kind: "name", text: "one", ranges: [[0, 3]] },
+						];
+					}
+					if (reads === 3) {
+						return new Promise((resolve) => {
+							release = resolve;
+						});
+					}
+					return passage("recovered passage");
+				},
+			};
+			await withGraph(
+				async ({ host }) => {
+					const input = host.querySelector(".gg-search");
+					const grid = host.querySelector(".gg-search-results");
+					const reopen = () => {
+						pressKey(input, "Escape");
+						input.click();
+					};
+					setSearchInput(input, "one", { focus: true });
+					await until(
+						() =>
+							reads === 1 &&
+							grid.querySelector(".gg-search-mark"),
+					);
+					reopen();
+					await until(
+						() =>
+							reads === 2 &&
+							grid.querySelector(".gg-search-mark"),
+					);
+					reopen();
+					await until(() => release);
+					reopen();
+					await until(() =>
+						grid.textContent.includes("recovered passage"),
+					);
+					release(passage("stale passage"));
+					await new Promise(requestAnimationFrame);
+					assert(
+						reads === 4 &&
+							grid.textContent.includes("recovered passage"),
+						"old read replaced the new excerpt",
+					);
+				},
+				undefined,
+				{ searchSource: source },
+			);
+		},
+	);
+	await check(
+		"An empty Blink reply reuses text details and late failures cannot replace newer results",
+		async () => {
+			let reads = 0,
+				finish,
+				fail;
+			const source = {
+				pending: false,
+				error: false,
+				subscribe: () => () => {},
+				search: async () => [
+					{
+						kind: "file",
+						path: "A/one.md",
+						score: 1,
+						partial: false,
+					},
+				],
+				details: async () => {
+					reads++;
+					return [
+						{
+							kind: "text",
+							text: "word passage",
+							ranges: [[0, 4]],
+						},
+					];
+				},
+				semantic: async () =>
+					new Promise((resolve, reject) => {
+						finish = resolve;
+						fail = reject;
+					}),
+			};
+			await withGraph(
+				async ({ host, graph }) => {
+					const input = host.querySelector(".gg-search");
+					const grid = host.querySelector(".gg-search-results");
+					setSearchInput(input, "word");
+					await until(
+						() =>
+							finish && grid.textContent.includes("word passage"),
+					);
+					finish([]);
+					await until(
+						() => grid.getAttribute("aria-busy") === "false",
+					);
+					assert(
+						reads === 1 &&
+							grid.textContent.includes("word passage"),
+						"second text read for the same row",
+					);
+					finish = undefined;
+					setSearchInput(input, "another");
+					await until(() => finish);
+					const rejectPrevious = fail;
+					graph.setSearchOptions(true, [], {
+						aiSearchWeight: 50,
+						aiSearchMode: "semantic",
+						aiSearchStrictness: "low",
+						aiSearchPreferExact: false,
+					});
+					await until(() => fail !== rejectPrevious);
+					finish([
+						{ path: "A/B/two.md", stamp: "1", similarity: 0.31 },
+					]);
+					await until(() =>
+						grid.querySelector('[data-path="A/B/two.md"]'),
+					);
+					rejectPrevious(new Error("late failure"));
+					await new Promise(requestAnimationFrame);
+					assert(
+						grid.querySelector('[data-path="A/B/two.md"]'),
+						"a superseded failure restored the previous text",
+					);
+					finish = undefined;
+					setSearchInput(input, "third");
+					await until(() => finish);
+					setSearchInput(input, "");
+					finish([
+						{ path: "A/one.md", stamp: "1", similarity: 0.31 },
+					]);
+					await new Promise(requestAnimationFrame);
+					assert(grid.hidden, "cleared search reopened");
+				},
+				undefined,
+				{ searchSource: source },
+			);
+		},
+	);
 	const docs = [
 		documentFor(
 			"A/Plan.md",
@@ -193,7 +715,18 @@ export async function runFullText({ check }) {
 					new Uint8Array(index)[0] === 31,
 					"snapshot was not compressed",
 				);
-				await cache.configure("a", true);
+				const firstPolicy = await cache.configure("a", true);
+				assert(
+					firstPolicy === (await cache.configure("a", false)),
+					"cache policy changed on reopen",
+				);
+				await cache.expireVectors("a");
+				const expired = await cache.configure("a", false);
+				assert(
+					expired !== firstPolicy &&
+						(await cache.configure("a", true)) !== expired,
+					"failed invalidation or rebuild reused old vectors",
+				);
 				await cache.save("a", {
 					index,
 					stamps: new Map([[docs[0].path, "1"]]),
@@ -1065,6 +1598,49 @@ export async function runFullText({ check }) {
 			}),
 	);
 	await check(
+		"An empty interim list keeps the visible row and fragment at the same offset",
+		() =>
+			withRepublishedResults(
+				async ({ grid, press, update, paths, select }) => {
+					grid.style.maxHeight = "250px";
+					for (let i = 0; i < 14; i++) {
+						press("ArrowDown");
+					}
+					const frame = () => new Promise(requestAnimationFrame);
+					const y = () =>
+						select().getBoundingClientRect().top -
+						grid.getBoundingClientRect().top;
+					for (const fragment of [false, true]) {
+						await frame();
+						if (fragment) {
+							select().querySelector(".gg-search-more").click();
+							press("ArrowDown");
+							await frame();
+						}
+						grid.scrollTop += y() - 70;
+						await frame();
+						const before = y();
+						await update([], undefined, true);
+						await frame();
+						assert(
+							!select() && !grid.scrollTop,
+							"the interim list did not collapse",
+						);
+						await update(fragment ? paths : paths.slice(2));
+						await until(() => select()?.dataset.path === paths[13]);
+						await frame();
+						assert(
+							select().classList.contains(
+								"gg-search-fragment",
+							) === fragment && Math.abs(y() - before) <= 1,
+							"selected row moved after temporary empty results",
+						);
+					}
+				},
+				20,
+			),
+	);
+	await check(
 		"Reordered fragments follow the same text and offset without reading a hit twice",
 		() =>
 			withRepublishedResults(
@@ -1180,6 +1756,85 @@ export async function runFullText({ check }) {
 				32,
 			),
 	);
+	for (const method of ["pointer", "keyboard", "fragment"]) {
+		await check(
+			"Late ranking keeps the visible row in place for " + method,
+			() =>
+				withRepublishedResults(
+					async ({
+						grid,
+						host,
+						input,
+						paths,
+						press,
+						update,
+						select,
+						opened,
+					}) => {
+						const settle = async () => {
+							for (let i = 0; i < 4; i++) {
+								await new Promise(requestAnimationFrame);
+							}
+						};
+						await settle();
+						const third = grid.querySelector('[data-index="2"]');
+						if (method === "pointer") {
+							third.dispatchEvent(
+								new PointerEvent("pointermove", {
+									bubbles: true,
+									pointerType: "mouse",
+									clientY:
+										third.getBoundingClientRect().top + 5,
+								}),
+							);
+						} else if (method === "fragment") {
+							third.querySelector(".gg-search-more").click();
+							press("ArrowDown");
+						} else {
+							for (let i = 0; i < 3; i++) {
+								press("ArrowDown");
+							}
+						}
+						await settle();
+						const before = select().getBoundingClientRect().top;
+						assert(
+							select().dataset.path === paths[2],
+							"wrong initial row",
+						);
+						await update([
+							...paths.slice(0, 2),
+							...paths.slice(3, 14),
+							paths[2],
+							...paths.slice(14),
+						]);
+						await settle();
+						const row = select();
+						assert(
+							row?.dataset.path === paths[2] &&
+								Math.abs(
+									row.getBoundingClientRect().top - before,
+								) <= 1 &&
+								input.getAttribute("aria-activedescendant") ===
+									row.id &&
+								host.querySelector(".is-search-focused")
+									?.dataset.note === paths[2] &&
+								document.activeElement === input &&
+								!opened.count,
+							"selected row shifted or lost focus after ranking",
+						);
+						press("Enter");
+						assert(
+							opened.count === 1 &&
+								opened.path === paths[2] &&
+								(method !== "fragment" ||
+									opened.match?.offset === 100),
+							"unexpected open after ranking",
+						);
+					},
+					24,
+				),
+		);
+	}
 	await check(
 		"A late ranking keeps the keyboard preview visible and announced",
 		() =>

@@ -1,7 +1,16 @@
 import { GraphRenderer } from "../../src/renderer.ts";
 import { getTranslator } from "../../src/i18n.ts";
 import { normalizeGraphData } from "../../src/layout/model.ts";
-import { assert, note, pressKey, settle, withGraph } from "./fixture.mjs";
+import {
+	isolatedNotes,
+	finishHighlights,
+	noteOpacity,
+	assert,
+	note,
+	pressKey,
+	settle,
+	withGraph,
+} from "./fixture.mjs";
 
 const repackingFolders = ["A/history", "B", "C", "D"];
 const repackingScene = {
@@ -50,6 +59,224 @@ function expectPinRefit(host, previous, message) {
 }
 
 export async function runViewport({ check, checkGraph }) {
+	let hideMenu;
+	await checkGraph(
+		"a captured pan never checks the old press point after release",
+		async ({ host }) => {
+			host.scrollIntoView({ block: "center" });
+			const svg = host.querySelector(".gg-canvas");
+			const box = host
+				.querySelector(".gg-note-card")
+				.getBoundingClientRect();
+			const x = box.right + 30,
+				y = (box.top + box.bottom) / 2;
+			const end = x + (x - (box.left + box.right) / 2);
+			const send = (type, clientX, buttons) =>
+				svg.dispatchEvent(
+					new PointerEvent(type, {
+						bubbles: true,
+						pointerType: "mouse",
+						pointerId: 7,
+						clientX,
+						clientY: y,
+						buttons,
+					}),
+				);
+			let captured = false;
+			svg.setPointerCapture = () => {
+				captured = true;
+			};
+			svg.hasPointerCapture = () => captured;
+			svg.releasePointerCapture = () => {
+				captured = false;
+			};
+			send("pointerover", x, 0);
+			send("pointerdown", x, 1);
+			send("pointermove", end, 1);
+			send("pointerup", end, 0);
+			await new Promise(requestAnimationFrame);
+			assert(
+				document.elementFromPoint(x, y)?.closest(".gg-note") &&
+					document.elementFromPoint(end, y) === svg,
+				"pan fixture missed old position",
+			);
+			assert(
+				!host.querySelector(".gg-note.is-active"),
+				"pan revived a card at obsolete coordinates",
+			);
+		},
+		isolatedNotes,
+	);
+	await checkGraph(
+		"free pointer motion stops panning when the mouse button was released elsewhere",
+		({ host }) => {
+			const svg = host.querySelector(".gg-canvas"),
+				stage = host.querySelector(".gg-stage");
+			const send = (type, pointerId, buttons, clientX) =>
+				svg.dispatchEvent(
+					new PointerEvent(type, {
+						bubbles: true,
+						pointerId,
+						buttons,
+						clientX,
+					}),
+				);
+			const capture = svg.setPointerCapture;
+			svg.setPointerCapture = () => {};
+			try {
+				send("pointerdown", 12, 1, 100);
+				send("pointerup", 13, 0, 100);
+				assert(
+					svg.classList.contains("is-dragging"),
+					"a second pointer ended the pan",
+				);
+				const before = stage.getAttribute("transform");
+				send("pointermove", 12, 0, 140);
+				assert(
+					stage.getAttribute("transform") === before &&
+						!svg.classList.contains("is-dragging"),
+					"motion without buttons moved camera",
+				);
+			} finally {
+				svg.setPointerCapture = capture;
+			}
+		},
+	);
+	await checkGraph(
+		"creating a file under a menu rechecks a stationary pointer after fitting",
+		async ({ host, graph }) => {
+			host.scrollIntoView({ block: "center" });
+			const heading = host.querySelector(".gg-folder-label");
+			const rect = host
+				.querySelector('[data-note="Folder/N0.md"] .gg-note-card')
+				.getBoundingClientRect();
+			const point = {
+				clientX: rect.left + 2,
+				clientY: rect.top + rect.height / 2,
+			};
+			heading.dispatchEvent(
+				new PointerEvent("pointerover", { bubbles: true }),
+			);
+			heading.dispatchEvent(
+				new MouseEvent("contextmenu", {
+					bubbles: true,
+					cancelable: true,
+					button: 2,
+				}),
+			);
+			document.body.dispatchEvent(
+				new PointerEvent("pointermove", { bubbles: true, ...point }),
+			);
+			hideMenu();
+			assert(
+				host.querySelector('[data-note="Folder/N0.md"].is-active'),
+				"missing hover under menu",
+			);
+			const updating = graph.setData({
+				...isolatedNotes,
+				notes: [...isolatedNotes.notes, note("Folder/Znew.md")],
+			});
+			graph.captureCreationReveal()({
+				kind: "file",
+				path: "Folder/Znew.md",
+			});
+			await updating;
+			await new Promise((resolve) => setTimeout(resolve, 1300));
+			const hit = document
+				.elementFromPoint(point.clientX, point.clientY)
+				?.closest(".gg-note");
+			assert(
+				(host.querySelector(".gg-note.is-active") ?? null) ===
+					(hit ?? null),
+				"hover stayed on the previous card after creation",
+			);
+		},
+		isolatedNotes,
+		{
+			contextMenu: (_, anchor) => {
+				hideMenu = anchor.holdHover();
+			},
+		},
+	);
+
+	await checkGraph(
+		"offscreen keyboard targets do not dim the viewport after panning or clearing pins",
+		async ({ host }) => {
+			const a = host.querySelector(
+				'[data-note="Folder/N0.md"] .gg-note-link',
+			);
+			const b = host.querySelector(
+				'[data-note="Folder/N11.md"] .gg-note-pin',
+			);
+			const svg = host.querySelector(".gg-canvas");
+			const checkFocus = async () => {
+				await new Promise(requestAnimationFrame);
+				await finishHighlights(host);
+				const bounds = svg.getBoundingClientRect(),
+					box = a.getBoundingClientRect();
+				assert(
+					box.bottom < bounds.top || box.top > bounds.bottom,
+					"expected offscreen card",
+				);
+				assert(
+					document.activeElement === a &&
+						!host.querySelector(".gg-note.is-active") &&
+						noteOpacity(b.closest(".gg-note")) === 1,
+					"offscreen focus dimmed notes or moved",
+				);
+			};
+			a.focus({ focusVisible: true });
+			for (let i = 0; i < 5; i++) {
+				pressKey(a, "ArrowDown", { shiftKey: true });
+			}
+			await checkFocus();
+			pressKey(a, "0", { code: "Digit0" });
+			await new Promise(requestAnimationFrame);
+			assert(
+				a.closest(".is-active"),
+				"returning to view lost keyboard highlight",
+			);
+			b.click();
+			pressKey(a, "@", { code: "Digit2", shiftKey: true });
+			pressKey(a, "Backspace", { shiftKey: true });
+			await checkFocus();
+		},
+		isolatedNotes,
+	);
+
+	await checkGraph(
+		"returning from a closing popout releases its temporary highlight",
+		async ({ host, graph }) => {
+			const frame = document.body.appendChild(
+				document.createElement("iframe"),
+			);
+			frame.style.cssText = "width:1000px;height:680px";
+			const parent = host.parentElement;
+			try {
+				frame.contentDocument.body.append(host);
+				graph.resize();
+				graph.captureCreationReveal()({
+					kind: "file",
+					path: "Folder/N0.md",
+				});
+				assert(
+					host.querySelector(".gg-note.is-active"),
+					"missing reveal",
+				);
+				parent.append(host);
+				graph.resize();
+				assert(
+					!host.querySelector(".gg-note.is-active"),
+					"popout left its reveal on the board",
+				);
+			} finally {
+				parent.append(host);
+				frame.remove();
+			}
+		},
+		isolatedNotes,
+	);
+
 	await checkGraph(
 		"a root deletion restores the original camera when the layout beats the confirmation",
 		async ({ host, graph }) => {
@@ -1237,6 +1464,7 @@ export async function runViewport({ check, checkGraph }) {
 			);
 			host.querySelector(".gg-settings-toggle").click();
 			const slider = host.querySelector(".gg-layout-balance");
+			slider.closest("details").open = true;
 			slider.focus();
 			assert(
 				!pressKey(slider, "@", fitSelection) &&
@@ -1525,6 +1753,7 @@ export async function runViewport({ check, checkGraph }) {
 			}
 			host.querySelector(".gg-settings-toggle").click();
 			const slider = host.querySelector(".gg-layout-balance");
+			slider.closest("details").open = true;
 			slider.value = "-100";
 			slider.dispatchEvent(new Event("input"));
 			slider.dispatchEvent(new Event("change"));
@@ -1551,6 +1780,7 @@ export async function runViewport({ check, checkGraph }) {
 			const panel = host.querySelector(".gg-settings-panel");
 			for (const selector of displaySwitches) {
 				const toggle = panel.querySelector(selector);
+				toggle.closest("details").open = true;
 				toggle.focus();
 				for (const enabled of [false, true]) {
 					const world = note.getAttribute("transform");
@@ -1595,6 +1825,7 @@ export async function runViewport({ check, checkGraph }) {
 			const panel = host.querySelector(".gg-settings-panel");
 			for (const selector of displaySwitches) {
 				const toggle = panel.querySelector(selector);
+				toggle.closest("details").open = true;
 				toggle.focus();
 				for (const enabled of [false, true]) {
 					const previous = stage.getAttribute("transform");
@@ -1710,6 +1941,7 @@ export async function runViewport({ check, checkGraph }) {
 			settings.focus();
 			settings.click();
 			const toggle = host.querySelector(displaySwitches[0]);
+			toggle.closest("details").open = true;
 			toggle.focus();
 			toggle.click();
 			await settle(host);

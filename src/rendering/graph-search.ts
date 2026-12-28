@@ -1,4 +1,15 @@
-import type { GraphData, GraphEntityTarget } from "../layout/model";
+import { allowSemantic, mergeHits } from "../search/hybrid";
+import {
+	profiles,
+	sameAiOptions,
+	type AiSearchPreferences,
+} from "../settings/ai-search";
+import {
+	remapGraphTarget,
+	type GraphData,
+	type GraphEntityTarget,
+	type GraphPathChange,
+} from "../layout/model";
 import {
 	isSearchExcluded,
 	type SearchSource,
@@ -57,6 +68,8 @@ export class GraphSearch {
 	private selected?: SearchHit;
 	private unsubscribe?: () => void;
 	private generation = 0;
+	private options: AiSearchPreferences = profiles.balanced;
+	private semantic?: AbortController;
 	private timer?: number;
 	private running = false;
 	private queued?: number;
@@ -84,6 +97,7 @@ export class GraphSearch {
 	}
 
 	private stop(): void {
+		this.semantic?.abort();
 		this.generation++;
 		this.queued = undefined;
 		window.clearTimeout(this.timer);
@@ -91,11 +105,20 @@ export class GraphSearch {
 		this.unsubscribe = undefined;
 	}
 
-	configure(enabled: boolean, excluded: readonly string[]): void {
+	configure(
+		enabled: boolean,
+		excluded: readonly string[],
+		options: AiSearchPreferences,
+	): void {
+		const changed = !sameAiOptions(options, this.options);
+		this.options = options;
 		if (
 			this.indexed === enabled &&
 			sameFolderPaths(this.excluded, excluded)
 		) {
+			if (changed) {
+				this.scheduleSearch();
+			}
 			return;
 		}
 		this.stop();
@@ -104,7 +127,15 @@ export class GraphSearch {
 		this.refreshTargets();
 	}
 
-	setSnapshot(snapshot: GraphData): void {
+	setSnapshot(
+		snapshot: GraphData,
+		changes: readonly GraphPathChange[],
+	): void {
+		if (changes.length) {
+			this.invalidateSelection(
+				(hit) => remapGraphTarget(hit, changes) !== hit,
+			);
+		}
 		if (snapshot !== this.snapshot) {
 			this.snapshot = snapshot;
 			this.refreshTargets();
@@ -142,9 +173,15 @@ export class GraphSearch {
 			add({ kind: "folder", path });
 		}
 		this.targets = targets;
-		if (this.selected && !this.keys.has(key(this.selected))) {
-			void this.endNavigation();
+		this.invalidateSelection((hit) => !this.keys.has(key(hit)));
+	}
+
+	/** Removal and exclusion are conclusive even while the provider is unavailable. */
+	private invalidateSelection(missing: (hit: SearchHit) => boolean): void {
+		if (this.selected && missing(this.selected)) {
+			this.loseSelection(this.selected);
 		}
+		this.controls.searchDropdown.invalidateChoice(missing);
 	}
 
 	setQuery(query: string): void {
@@ -252,7 +289,12 @@ export class GraphSearch {
 		this.names = rankTargets(terms, this.targets ?? []);
 		this.publish({
 			query,
-			hits: this.names,
+			hits:
+				this.options.aiSearchMode === "semantic" &&
+				source?.semanticReady?.() &&
+				allowSemantic(query, terms, this.names, this.options)
+					? []
+					: this.names,
 			pending: !!source,
 			details: (hit) => Promise.resolve(nameDetails(terms, hit)),
 		});
@@ -266,6 +308,7 @@ export class GraphSearch {
 		if (!source || !this.indexed || !this.query || this.signal.aborted) {
 			return;
 		}
+		this.semantic?.abort();
 		const id = ++this.generation;
 		window.clearTimeout(this.timer);
 		this.timer = window.setTimeout(
@@ -302,17 +345,31 @@ export class GraphSearch {
 		const terms = this.terms;
 		// Retain the first page of verified snippets only for this result generation.
 		const verified = new Map<SearchHit, SearchMatch[]>();
-		const details = async (hit: SearchHit) => {
+		const excerpts = new Map<SearchHit, Promise<SearchMatch[]>>();
+		const details = (hit: SearchHit) => {
 			const cached = verified.get(hit);
 			if (cached && id === this.generation) {
-				return cached;
+				return Promise.resolve(cached);
 			}
-			try {
-				const fields = await source.details(query, hit);
-				return fields.length ? fields : nameDetails(terms, hit);
-			} catch {
-				return nameDetails(terms, hit);
+			const read = excerpts.get(hit);
+			if (read) {
+				return read;
 			}
+			const request = source
+				.details(query, hit)
+				.catch(() => [])
+				.then((fields) => {
+					if (fields.length) {
+						return fields;
+					}
+					// Never let an old failure evict a newer read after the list reopened.
+					if (excerpts.get(hit) === request) {
+						excerpts.delete(hit);
+					}
+					return nameDetails(terms, hit);
+				});
+			excerpts.set(hit, request);
+			return request;
 		};
 		try {
 			const indexed = await source.search(query);
@@ -348,6 +405,7 @@ export class GraphSearch {
 			if (source.pending || source.error) {
 				for (const hit of this.names) {
 					if (!seen.has(key(hit))) {
+						seen.add(key(hit));
 						hits.push(hit);
 						changed = true;
 					}
@@ -356,14 +414,103 @@ export class GraphSearch {
 			if (changed) {
 				hits.sort(compareHits);
 			}
-			this.publish({
+			const base: SearchResults = {
 				query,
 				hits,
 				pending: source.pending,
 				error: source.error,
 				storageError: source.storageError,
 				details,
+				clearDetails: () => excerpts.clear(),
+			};
+			const options = this.options;
+			const failed = source.semanticFailure?.();
+			if (
+				!source.semantic ||
+				(!failed && source.semanticAvailable?.() === false) ||
+				source.pending ||
+				(source.error && options.aiSearchMode === "fallback") ||
+				!allowSemantic(query, terms, hits, options)
+			) {
+				this.publish(base);
+				return;
+			}
+			// A shared failure notifies every view and supersedes the rejecting query.
+			if (failed) {
+				this.publish({ ...base, error: true });
+				return;
+			}
+			const controller = (this.semantic = new AbortController());
+			const signal = controller.signal;
+			this.publish({
+				...base,
+				hits:
+					options.aiSearchMode === "semantic" &&
+					source.semanticReady?.()
+						? []
+						: hits,
+				pending: true,
 			});
+			// Do not block the next text search on startup, indexing or a superseded query.
+			void source
+				.semantic(query, signal)
+				.then((items) => {
+					if (id !== this.generation) {
+						return;
+					}
+					const { hits: merged, reasons } = mergeHits(
+						hits,
+						items.filter((item) =>
+							this.keys.has(
+								key({ kind: "file", path: item.path }),
+							),
+						),
+						options,
+					);
+
+					this.publish({
+						...base,
+						hits: merged,
+						error: base.error || source.semanticReady?.() === false,
+						details: (hit) => {
+							const item = reasons.get(hit);
+							if (!item || !source.semanticDetails) {
+								return details(hit);
+							}
+							return Promise.all([
+								seen.has(key(hit))
+									? details(hit)
+									: Promise.resolve<SearchMatch[]>([]),
+								source
+									.semanticDetails(query, item, signal)
+									.catch(() => undefined),
+							]).then(([matches, reason]) => {
+								if (!reason || signal.aborted) {
+									return matches;
+								}
+								return matches.some(
+									(m) => m.text === reason.text,
+								)
+									? matches.map((m) =>
+											m.text === reason.text
+												? {
+														...m,
+														reason: reason.reason,
+														semantic:
+															reason.semantic,
+													}
+												: m,
+										)
+									: [...matches, reason];
+							});
+						},
+					});
+				})
+				.catch(() => {
+					if (this.generation === id) {
+						this.publish({ ...base, error: true });
+					}
+				});
 		} catch {
 			if (id === this.generation) {
 				this.publish({
@@ -385,7 +532,7 @@ export class GraphSearch {
 				(hit) => key(hit) === key(selected),
 			);
 			if (this.position === -1 && !results.pending && !results.error) {
-				void this.endNavigation();
+				this.loseSelection(selected);
 			}
 		}
 		this.scene.setSearch(
@@ -464,6 +611,7 @@ export class GraphSearch {
 			isCurrent: () =>
 				!this.signal.aborted &&
 				this.revision === revision &&
+				this.scene.svg.ownerDocument === document &&
 				document.activeElement === origin &&
 				!this.menuOpen?.(),
 		});
@@ -497,6 +645,27 @@ export class GraphSearch {
 	cancelPendingFocus(): void {
 		this.pendingFocus?.abort();
 		this.pendingFocus = undefined;
+	}
+
+	/** Recover only when the vanished result still owns keyboard navigation. */
+	private loseSelection(selected: SearchHit): void {
+		const { keyboard, svg } = this.scene;
+		const doc = svg.ownerDocument;
+		const item = keyboard.itemAt(doc.activeElement);
+		const restoreFocus =
+			keyboard.isBrowsingMatches &&
+			item?.kind === selected.kind &&
+			item.path === selected.path &&
+			doc.activeElement === (item.folderLabel ?? item.target) &&
+			doc.hasFocus() &&
+			!this.menuOpen?.();
+		if (this.pendingFocus || restoreFocus) {
+			this.controls.searchDropdown.requireChoice();
+		}
+		if (restoreFocus) {
+			this.controls.focusSearch();
+		}
+		void this.endNavigation();
 	}
 
 	private endNavigation(): Promise<void> | undefined {

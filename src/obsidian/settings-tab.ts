@@ -5,6 +5,17 @@ import {
 	type SettingDefinitionItem,
 	type Setting,
 } from "obsidian";
+import {
+	selectionPatch,
+	profiles,
+	type ChangeAiSearch,
+} from "../settings/ai-search";
+import {
+	bindAiRange,
+	bindAiOptions,
+	profileOf,
+	disabledField,
+} from "../rendering/ai-settings";
 import { FILE_TYPES } from "../file-types";
 import {
 	isLanguagePreference,
@@ -29,6 +40,14 @@ let nextToggleDescriptionId = 0;
 /** Present committed graph preferences through Obsidian's public settings controls. */
 export class GridBoardSettingsTab extends PluginSettingTab {
 	private refreshOnOpen = true;
+	private renderedScope?: number;
+	private aiEditing = false;
+	private aiWrites = 0;
+	private aiRefresh?: () => void;
+	syncAi() {
+		this.aiRefresh?.();
+	}
+
 	private renderRevision = 0;
 	private editingExclusions?: number;
 	private palette?: PaletteControls;
@@ -39,6 +58,7 @@ export class GridBoardSettingsTab extends PluginSettingTab {
 		private readonly state: SettingsController,
 		private readonly t: Translate,
 		private readonly rebuildSearch: () => void,
+		private readonly aiEnabled: () => boolean,
 	) {
 		super(plugin.app, plugin);
 	}
@@ -49,13 +69,22 @@ export class GridBoardSettingsTab extends PluginSettingTab {
 		this.editingExclusions = undefined;
 		this.renderRevision++;
 		this.controls.clear();
+		this.aiEditing = false;
+		this.aiRefresh = undefined;
 		this.disposePalette();
 		super.hide();
 	}
 
 	/** Keep active drafts and native slider capture across external updates. */
 	update(): void {
-		if (
+		const scope = this.state.settingsScopeRevision;
+		if (scope !== this.renderedScope) {
+			// Scope-bound handlers (including exclusions) must follow the new snapshot.
+			this.renderedScope = scope;
+			this.aiEditing = false;
+		} else if (
+			this.aiEditing ||
+			this.aiWrites > 0 ||
 			this.state.hasLayoutPreview ||
 			this.editingExclusions === this.state.settingsScopeRevision
 		) {
@@ -69,6 +98,7 @@ export class GridBoardSettingsTab extends PluginSettingTab {
 		this.renderRevision++;
 		this.controls.clear();
 		this.disposePalette();
+		this.aiRefresh = undefined;
 		super.update();
 	}
 
@@ -161,6 +191,48 @@ export class GridBoardSettingsTab extends PluginSettingTab {
 			},
 			{
 				type: "group",
+				heading: this.t("settingsSearch"),
+				items: [
+					this.toggleSetting(
+						"fullTextSearch",
+						(value) => this.state.setFullTextSearch(value),
+						"fullTextSearchDescription",
+					),
+					this.exclusionsSetting(),
+					{
+						name: this.t("searchRebuild"),
+						desc: this.t("searchRebuildDescription"),
+						render: (setting) => {
+							setting.addButton((button) => {
+								this.trackControl(
+									setting,
+									"searchRebuild",
+									"searchRebuildDescription",
+									() => {
+										button
+											.setButtonText(
+												this.t("searchRebuild"),
+											)
+											.setDisabled(
+												!this.state.fullTextSearch ||
+													!this.state.settingsReady ||
+													this.state.settingsBusy,
+											);
+									},
+								);
+								button.onClick(this.rebuildSearch);
+							});
+						},
+					},
+				],
+			},
+			{
+				type: "group",
+				heading: this.t("aiSettings"),
+				items: this.aiRows(),
+			},
+			{
+				type: "group",
 				heading: this.t("settingsLayout"),
 				items: [
 					this.layoutSetting("layoutBalance"),
@@ -191,42 +263,6 @@ export class GridBoardSettingsTab extends PluginSettingTab {
 					this.toggleSetting("splitOnOpen", (value) =>
 						this.state.setSplitOnOpen(value),
 					),
-				],
-			},
-			{
-				type: "group",
-				heading: this.t("settingsSearch"),
-				items: [
-					this.toggleSetting(
-						"fullTextSearch",
-						(value) => this.state.setFullTextSearch(value),
-						"fullTextSearchDescription",
-					),
-					this.exclusionsSetting(),
-					{
-						name: this.t("searchRebuild"),
-						render: (setting) => {
-							setting.addButton((button) => {
-								this.trackControl(
-									setting,
-									"searchRebuild",
-									undefined,
-									() => {
-										button
-											.setButtonText(
-												this.t("searchRebuild"),
-											)
-											.setDisabled(
-												!this.state.fullTextSearch ||
-													!this.state.settingsReady ||
-													this.state.settingsBusy,
-											);
-									},
-								);
-								button.onClick(this.rebuildSearch);
-							});
-						},
-					},
 				],
 			},
 			{
@@ -340,7 +376,158 @@ export class GridBoardSettingsTab extends PluginSettingTab {
 		};
 	}
 
-	/** Bind a switch to committed state and discard events from old renders. */
+	/** Bind native controls to the same committed values as the board. */
+	private aiRows(): SettingDefinitionRender[] {
+		const t = this.t;
+		const state = this.state;
+		const revision = this.renderRevision;
+		const locked = () => !state.settingsReady || state.settingsBusy;
+		const change: ChangeAiSearch = (patch, scope) => {
+			if (revision !== this.renderRevision) {
+				return;
+			}
+			this.aiWrites++;
+			void state.setAiSearchPreferences(patch, scope).finally(() => {
+				this.aiWrites--;
+			});
+		};
+		const select = (
+			key: "aiProfile" | "aiMode",
+		): SettingDefinitionRender => ({
+			name: t(key),
+			render: (setting) => {
+				setting.addDropdown((dropdown) => {
+					const profile = key === "aiProfile";
+					const localize = bindAiOptions(dropdown.selectEl, key, t);
+					this.trackControl(setting, key, undefined, () => {
+						localize();
+						dropdown
+							.setDisabled(locked())
+							.setValue(
+								profile
+									? profileOf(state.aiSearch)
+									: state.aiSearch.aiSearchMode,
+							);
+					});
+					if (profile) {
+						const refresh = () => {
+							setting.setDesc(
+								!state.fullTextSearch
+									? t("aiNeedText")
+									: !this.aiEnabled()
+										? t("aiNeedModel")
+										: "",
+							);
+						};
+						this.aiRefresh = refresh;
+						this.controls.add(refresh);
+						refresh();
+					}
+					dropdown.onChange((value) => {
+						const patch = selectionPatch(key, value);
+						if (patch) {
+							change(patch, state.settingsScopeRevision);
+						}
+					});
+				});
+			},
+		});
+		const range = (
+			key: "aiWeight" | "aiStrictness",
+		): SettingDefinitionRender => ({
+			name: t(key),
+			render: (setting) => {
+				setting.addSlider((slider) => {
+					const input = slider.sliderEl;
+					const output = setting.controlEl.createEl("output", {
+						cls: "gg-balance-value",
+					});
+					const bind = bindAiRange(
+						input,
+						output,
+						key,
+						t,
+						change,
+						(active) => {
+							if (revision === this.renderRevision) {
+								this.aiEditing = active;
+							}
+						},
+					);
+					this.trackControl(
+						setting,
+						key,
+						key === "aiWeight" ? "aiWeightHint" : "aiStrictHint",
+						() =>
+							bind(
+								state.aiSearch,
+								state.settingsScopeRevision,
+								locked(),
+							),
+					);
+				});
+			},
+		});
+		return [
+			select("aiProfile"),
+			select("aiMode"),
+			range("aiWeight"),
+			range("aiStrictness"),
+			{
+				name: t("aiExact"),
+				render: (setting) => {
+					setting.addToggle((toggle) => {
+						this.trackControl(
+							setting,
+							"aiExact",
+							"aiExactHint",
+							() => {
+								toggle
+									.setValue(
+										state.aiSearch.aiSearchPreferExact,
+									)
+									.setDisabled(
+										locked() ||
+											disabledField(
+												state.aiSearch,
+												"aiExact",
+											),
+									);
+								toggle.toggleEl.setAttribute(
+									"aria-label",
+									t("aiExact"),
+								);
+							},
+						);
+						toggle.onChange((value) =>
+							change(
+								{ aiSearchPreferExact: value },
+								state.settingsScopeRevision,
+							),
+						);
+					});
+				},
+			},
+			{
+				name: t("aiReset"),
+				render: (setting) => {
+					setting.addButton((button) => {
+						this.trackControl(setting, "aiReset", undefined, () => {
+							button
+								.setDisabled(locked())
+								.setButtonText(t("aiReset"));
+						});
+						button.onClick(() =>
+							change(
+								profiles.balanced,
+								state.settingsScopeRevision,
+							),
+						);
+					});
+				},
+			},
+		];
+	}
 	private toggleSetting(
 		key:
 			| "imagePreviews"

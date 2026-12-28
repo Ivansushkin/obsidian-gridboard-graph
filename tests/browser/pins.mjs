@@ -1,4 +1,13 @@
-import { assert, note, pressKey, settle, withGraph } from "./fixture.mjs";
+import {
+	finishHighlights,
+	noteOpacity,
+	setSearchInput,
+	assert,
+	note,
+	pressKey,
+	settle,
+	withGraph,
+} from "./fixture.mjs";
 
 const first = "One/topic.md";
 const second = "Two/topic.md";
@@ -23,6 +32,38 @@ const folderData = {
 };
 
 export async function runPins({ checkGraph }) {
+	await checkGraph(
+		"an unrelated pin or hover cannot hide the only matching file",
+		async ({ host }) => {
+			const a = host.querySelector('[data-note="a.md"]'),
+				b = host.querySelector('[data-note="b.md"]');
+			const pin = a.querySelector(".gg-note-pin"),
+				input = host.querySelector(".gg-search");
+			pin.click();
+			setSearchInput(input, "b.md", { focus: true });
+			await finishHighlights(host);
+			assert(
+				noteOpacity(a) === 0.2 && noteOpacity(b) === 1 && pin.checked,
+				"pin hid the only match",
+			);
+			setSearchInput(input, ".md");
+			await finishHighlights(host);
+			assert(
+				noteOpacity(a) === 1 && noteOpacity(b) === 0.2,
+				"related matches lost priority",
+			);
+			pin.click();
+			setSearchInput(input, "b.md");
+			a.dispatchEvent(new PointerEvent("pointerover", { bubbles: true }));
+			await finishHighlights(host);
+			assert(noteOpacity(b) === 1, "hover hid the only match");
+			setSearchInput(input, "");
+			await finishHighlights(host);
+			assert(noteOpacity(b) === 0.2, "clearing search lost hover");
+		},
+		{ folders: [], notes: ["a.md", "b.md"].map(note), links: [] },
+	);
+
 	await checkGraph(
 		"hovering the folder body and its cards reveals the innermost folder pin",
 		({ host }) => {

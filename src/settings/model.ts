@@ -1,4 +1,11 @@
 import {
+	weightLimits,
+	modes,
+	levels,
+	profiles,
+	type AiSearchPreferences,
+} from "./ai-search";
+import {
 	isLanguagePreference,
 	type LanguagePreference,
 	type Translate,
@@ -29,7 +36,8 @@ export const DEFAULT_GRID_PREFERENCES: GridPreferences = {
 	rootCollapsed: false,
 };
 
-export interface GraphPreferences {
+export interface GraphPreferences extends AiSearchPreferences {
+	aiEnabledInstallId: string | null;
 	grid: GridPreferences;
 	language: LanguagePreference;
 	layoutBalance: number;
@@ -257,6 +265,36 @@ const preferenceDefinitions: {
 		normalize?: (value: unknown) => GraphPreferences[Key];
 	};
 } = {
+	aiSearchMode: {
+		defaultValue: profiles.balanced.aiSearchMode,
+		isValid: (v): v is AiSearchPreferences["aiSearchMode"] =>
+			modes.some((m) => m === v),
+	},
+	aiSearchWeight: {
+		defaultValue: profiles.balanced.aiSearchWeight,
+		isValid: (v): v is number =>
+			typeof v === "number" &&
+			v >= weightLimits.min &&
+			v <= weightLimits.max &&
+			v % weightLimits.step === 0,
+	},
+	aiSearchStrictness: {
+		defaultValue: profiles.balanced.aiSearchStrictness,
+		isValid: (v): v is AiSearchPreferences["aiSearchStrictness"] =>
+			levels.some((m) => m === v),
+	},
+	aiSearchPreferExact: {
+		defaultValue: profiles.balanced.aiSearchPreferExact,
+		isValid: (v): v is boolean => typeof v === "boolean",
+	},
+	aiEnabledInstallId: {
+		defaultValue: null,
+		isValid: (value): value is string | null =>
+			value === null ||
+			(typeof value === "string" &&
+				value.length > 0 &&
+				value.length <= 64),
+	},
 	language: { defaultValue: "system", isValid: isLanguagePreference },
 	gridColumns: { defaultValue: DEFAULT_GRID_COLUMNS, isValid: isGridColumns },
 	blockSpacing: {

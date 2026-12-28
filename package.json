@@ -1,6 +1,6 @@
 {
 	"name": "obsidian-gridboard-graph",
-	"version": "1.7.0",
+	"version": "1.8.0",
 	"private": true,
 	"type": "module",
 	"license": "MIT",
@@ -23,6 +23,7 @@
 		"test:browser:build": "npm run build -- --no-install && node scripts/build-browser-check.mjs"
 	},
 	"devDependencies": {
+		"@huggingface/tokenizers": "0.1.3",
 		"esbuild": "0.25.5",
 		"eslint": "9.39.4",
 		"eslint-config-prettier": "10.1.8",

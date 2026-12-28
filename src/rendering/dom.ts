@@ -54,6 +54,12 @@ export class GraphDom {
 		return GraphDom.mount(parent, tag, className);
 	}
 
+	closeIcon(): SVGSVGElement {
+		const cross = this.strokeIcon(1.8, { width: "16", height: "16" });
+		cross.append(this.vector("path", { d: "M6 6l12 12M18 6 6 18" }));
+		return cross;
+	}
+
 	/** Draw the glyphs for the two actions available on a layout toggle. */
 	addGridIcon(button: HTMLButtonElement, size: number): void {
 		const icon = this.strokeIcon(2, {

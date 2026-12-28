@@ -1,3 +1,5 @@
+import { createAiSettings } from "./ai-settings";
+import type { ChangeAiSearch } from "../settings/ai-search";
 import { FILE_TYPES } from "../file-types";
 import type { Messages, Translate } from "../i18n";
 import type { FileSortOrder } from "../layout/file-sort";
@@ -8,6 +10,7 @@ import {
 	layoutSliders,
 	type LayoutSliderKey,
 } from "../settings/layout-sliders";
+import type { AiActions } from "../ai/manager";
 import { GraphDom } from "./dom";
 import { FileSortMenu } from "./file-sort-menu";
 import { FolderDisplayControls } from "./folder-display";
@@ -18,6 +21,8 @@ import type { SelectionFitTarget } from "./svg-scene";
 import type { PaletteSlot, PaletteTheme } from "../settings/palette";
 
 interface ControlActions extends SearchActions {
+	changeAiSearch?: ChangeAiSearch;
+	ai?: AiActions;
 	imagePreviews: (enabled: boolean) => void;
 	showNoteProperties: (enabled: boolean) => void;
 	splitOnOpen?: (enabled: boolean) => void;
@@ -49,12 +54,13 @@ export interface GraphDisplayStatus {
 /** Render the toolbar, panel and accessible labels without replacing focused controls. */
 export class GraphControls {
 	readonly viewport: HTMLElement;
+	readonly aiSettings?: ReturnType<typeof createAiSettings>;
 	readonly overlay: HTMLElement;
 	readonly searchPanel: HTMLElement;
 	readonly zoomLabel: HTMLElement;
 	readonly palette: PaletteControls;
 	private readonly layoutStatus: HTMLElement;
-	private readonly searchDropdown: SearchDropdown;
+	readonly searchDropdown: SearchDropdown;
 	private readonly empty: HTMLElement;
 	private readonly labels: (() => void)[] = [];
 	private readonly searchInput: HTMLInputElement;
@@ -168,18 +174,20 @@ export class GraphControls {
 		);
 		this.clearPins.append(clearPinsIcon);
 		this.searchPanel = this.dom.html("div", "gg-search-panel", buttons);
-		this.searchInput = this.dom.html(
-			"input",
-			"gg-search",
-			this.searchPanel,
-		);
-		this.searchPanel.setAttribute("role", "search");
+		const field = this.dom.html("div", "gg-search-field", this.searchPanel);
+		this.searchInput = this.dom.html("input", "gg-search", field);
+		field.setAttribute("role", "search");
 		this.searchInput.type = "search";
 		this.label(this.searchInput, "searchPlaceholder", "placeholder");
 		this.label(this.searchInput, "searchLabel", "aria-label");
+		const clear = this.button(field, "", "clearSearch", () =>
+			this.searchDropdown.clear(),
+		);
+		clear.classList.add("gg-search-clear");
+		clear.append(this.dom.closeIcon());
 		this.searchDropdown = new SearchDropdown(
 			this.dom,
-			this.searchPanel,
+			field,
 			this.searchInput,
 			markerId,
 			this.actions,
@@ -192,6 +200,7 @@ export class GraphControls {
 			this.viewport,
 			buttons,
 			zoom,
+			this.searchPanel,
 			markerId,
 			t,
 			signal,
@@ -202,6 +211,7 @@ export class GraphControls {
 				actions.panel(open);
 			},
 			actions.dismissReleaseNotes,
+			actions.ai,
 		);
 		const scale = this.dom.html("div", "gg-zoom-level", zoom);
 		this.button(scale, "+", "zoomIn", () => this.actions.zoom(1.2));
@@ -213,6 +223,13 @@ export class GraphControls {
 		this.fitPins.classList.add("gg-fit-pins");
 		this.addFitIcon(this.fitPins, true);
 		this.setPinAvailability(false);
+		if (actions.changeAiSearch) {
+			this.aiSettings = createAiSettings(
+				this.panels.settings.body,
+				t,
+				actions.changeAiSearch,
+			);
+		}
 		const layoutSettings = this.addSettingsSection("settingsLayout");
 		this.addSlider(layoutSettings, "layoutBalance");
 		this.addSlider(layoutSettings, "blockSpacing");
@@ -250,22 +267,8 @@ export class GraphControls {
 				actions.splitOnOpen,
 			);
 		}
-		const colorSettings = this.dom.html(
-			"details",
-			"gg-settings-section gg-color-settings",
-			this.panels.settings.body,
-		);
-		const colorSummary = this.dom.html(
-			"summary",
-			"gg-settings-heading gg-color-settings-summary",
-			colorSettings,
-		);
-		this.label(colorSummary, "settingsColors");
-		const palette = this.dom.html(
-			"div",
-			"gg-file-color-settings",
-			colorSettings,
-		);
+		const palette = this.addSettingsSection("settingsColors");
+		palette.classList.add("gg-file-color-settings");
 		const paletteTheme = this.dom.html("p", "gg-palette-theme", palette);
 		this.palette = new PaletteControls(
 			this.dom.root,
@@ -397,20 +400,26 @@ export class GraphControls {
 		return input;
 	}
 
-	/** Mount a named section for controls that are available without expansion. */
+	/** Keep each group independently collapsible across panel toggles. */
 	private addSettingsSection(
-		key: "settingsLayout" | "settingsDisplay" | "settingsBehavior",
+		key:
+			| "settingsLayout"
+			| "settingsDisplay"
+			| "settingsBehavior"
+			| "settingsColors",
 	): HTMLElement {
 		const section = this.dom.html(
-			"section",
+			"details",
 			"gg-settings-section",
 			this.panels.settings.body,
 		);
-		const heading = this.dom.html("h3", "gg-settings-heading", section);
-		heading.id = `${this.panels.settings.element.id}-${key}`;
+		const heading = this.dom.html(
+			"summary",
+			"gg-settings-heading",
+			section,
+		);
 		this.label(heading, key);
-		section.setAttribute("aria-labelledby", heading.id);
-		return section;
+		return this.dom.html("div", "gg-settings-fields", section);
 	}
 
 	/** Keep a switch focusable while saving and flip only its confirmed value. */
@@ -485,8 +494,10 @@ export class GraphControls {
 			input.setAttribute("aria-valuetext", label);
 		}
 	}
+
 	localize(): void {
 		this.panels.localize();
+		this.aiSettings?.refresh();
 		this.labelGridToggle();
 		this.labelPropertiesButton();
 		this.displayControls.localize();
@@ -629,6 +640,7 @@ export class GraphControls {
 
 	setEditable(editable: boolean): void {
 		this.editable = editable;
+		this.aiSettings?.editable(editable);
 		this.gridToggle.setAttribute("aria-disabled", String(!editable));
 		this.propertiesButton.setAttribute("aria-disabled", String(!editable));
 		this.fileSortMenu.setEditable(editable);

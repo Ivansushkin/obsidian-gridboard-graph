@@ -80,6 +80,12 @@ export class LayoutSession {
 		return this.pathChanges;
 	}
 
+	/** A reused path may already point at a different file while the old scene is visible. */
+	isCurrentFile(path: string): boolean {
+		const target = { kind: "file" as const, path };
+		return remapGraphTarget(target, this.pathChanges) === target;
+	}
+
 	private applied?: LayoutSelection;
 	private flight?: LayoutSelection & {
 		fit: boolean;
@@ -108,7 +114,6 @@ export class LayoutSession {
 		selection: GraphSelection;
 		window: Window;
 		timer: number;
-		visibility: ResizeObserver;
 	};
 	private previewFrame?: { window: Window; id: number };
 
@@ -312,28 +317,28 @@ export class LayoutSession {
 			this.fittedPins = [];
 		}
 		this.scene.setRevealHighlight(selection);
-		const timer = window.setTimeout(
-			() => this.clearRevealHighlight(true),
-			1000,
-		);
-		const visibility = new window.ResizeObserver(([entry]) => {
+		const timer = window.setTimeout(() => {
 			if (
-				!entry ||
-				entry.contentRect.width <= 0 ||
-				entry.contentRect.height <= 0
+				this.revealHighlight?.window === window &&
+				this.revealHighlight.timer === timer
 			) {
-				this.clearRevealHighlight();
+				this.clearRevealHighlight(true);
 			}
-		});
-		visibility.observe(svg);
-		this.revealHighlight = { selection, window, timer, visibility };
+		}, 1000);
+		this.revealHighlight = { selection, window, timer };
+	}
+
+	/** Invalidate pending callbacks when this scene leaves its window. */
+	cancelTransientReveal(): void {
+		this.latestReveal = ++this.revealRevision;
+		this.pendingReveal = undefined;
+		this.clearRevealHighlight();
 	}
 
 	private clearRevealHighlight(fade = false): void {
 		const active = this.revealHighlight;
 		if (active) {
 			active.window.clearTimeout(active.timer);
-			active.visibility.disconnect();
 			this.revealHighlight = undefined;
 			this.scene.setRevealHighlight(undefined, fade);
 		}
@@ -565,7 +570,10 @@ export class LayoutSession {
 		if (this.disposed) {
 			return Promise.resolve();
 		}
-		this.pathChanges.push(...pathChanges);
+		if (pathChanges.length) {
+			this.pathChanges.push(...pathChanges);
+			this.invalidateTransientTargets(pathChanges);
+		}
 		if (this.snapshot !== next || this.summaries !== summaries) {
 			this.summaries = summaries;
 			if (this.snapshot !== next) {
@@ -590,9 +598,51 @@ export class LayoutSession {
 		return this.requestLayout(fit, false);
 	}
 
+	/** Forget transient targets as soon as the vault publishes their replacement. */
+	private invalidateTransientTargets(
+		changes: readonly GraphPathChange[],
+	): void {
+		const changed = (target: GraphEntityTarget) =>
+			remapGraphTarget(target, changes) !== target;
+		this.scene.invalidateTargets(changed);
+		const pending = this.pendingReveal;
+		if (pending) {
+			pending.targets = pending.targets.filter(
+				(target) => !changed(target),
+			);
+			if (!pending.targets.length) {
+				this.pendingReveal = undefined;
+			}
+		}
+		const active = this.revealHighlight;
+		if (active) {
+			const keep = (
+				paths: ReadonlySet<string>,
+				kind: GraphEntityTarget["kind"],
+			) => new Set([...paths].filter((path) => !changed({ kind, path })));
+			const files = keep(active.selection.files, "file");
+			const folders = keep(active.selection.folders, "folder");
+			if (!files.size && !folders.size) {
+				this.clearRevealHighlight();
+			} else if (
+				files.size !== active.selection.files.size ||
+				folders.size !== active.selection.folders.size
+			) {
+				active.selection = { files, folders };
+				this.scene.setRevealHighlight(active.selection);
+			}
+		}
+	}
+
 	/** Refit after a vault command changes a fitted entity or its subtree. */
 	private takePathChanges(): GraphPathChange[] {
 		const changes = this.pathChanges.splice(0);
+		if (changes.length) {
+			// The user may have re-entered the old scene while the worker was busy.
+			this.scene.invalidateTargets(
+				(target) => remapGraphTarget(target, changes) !== target,
+			);
+		}
 		for (const change of changes) {
 			const { target, newPath } = change;
 			if (

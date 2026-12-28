@@ -1,5 +1,104 @@
 # Changelog
 
+## 1.8.0
+
+### Added
+
+#### Local AI search
+
+You can now install [Blink Multilingual 64M INT8](https://huggingface.co/minishlab/blink-multilingual-64M-int8)
+to search Markdown notes by meaning. Describe what you remember in the
+usual search field. For example, `what to pack for a hike` can bring up a
+gear checklist written in another language.
+
+- **Get started.** Choose **AI** beside the search field, then **Install**.
+  Grid Board downloads 75.65 MB from Hugging Face and verifies the files.
+  The model is optional. Updating the plugin does not start a download.
+- **Search offline.** Blink compares your query with note titles, headings
+  and body text on your device. Grid Board sends no notes, paths or queries
+  to the model host. Keep **Full-text search** enabled to use Blink.
+- **See why a note matched.** Grid Board marks related passages from your
+  notes with **By meaning**. If the same file also contains the words you
+  typed, you can see both kinds of matches in one result. Selecting a
+  passage found by meaning alone opens the note without selecting text.
+- **Text-only queries.** Blink skips queries with double quotes, paths
+  and filenames such as `Trips/Gear` and `gear.md`. Terms containing
+  Han, Hiragana, Katakana or Hangul characters also use text search only.
+
+#### Choosing how Blink affects results
+
+Open **AI search** in Graph settings or in Obsidian’s Grid Board settings.
+Changes apply to your current query without rebuilding the index.
+
+| Profile                | What changes in the results                                        | AI influence | Strictness |
+| ---------------------- | ------------------------------------------------------------------ | -----------: | ---------- |
+| **Balanced** (default) | Adds related notes and keeps the first two text results in place.  |          50% | Medium     |
+| **Precise**            | Reorders text matches only and keeps the first two in place.       |          25% | High       |
+| **Explore**            | Gives related notes more weight, including at the top of the list. |          75% | Low        |
+
+- **Hybrid** combines text results with up to 20 related notes.
+  **Reorder only** keeps the same set of results. Choose **Meaning only**
+  to see just the notes Blink finds, or **When no matches** to use Blink
+  only if text search comes up empty.
+- **Fine-tuning.** Adjust **AI influence** to change the order in Hybrid
+  and Reorder only. Raise **Strictness** to filter out weaker matches.
+  **Prefer exact matches** keeps the original text results when you enter
+  a complete file or folder title. In Hybrid and Reorder only, it also
+  protects the first two text results for other queries.
+- **Reset AI search** restores the Balanced profile. The model stays
+  installed and your excluded folders stay the same.
+
+#### Managing the model and your data
+
+- **AI panel.** Check download and indexing progress beside the search
+  field. Closing the panel keeps the download running. Text search stays
+  available while Blink prepares the index. If semantic search fails,
+  choose **Retry** in the AI panel.
+- **Vaults.** One installation serves all vaults in the Obsidian profile.
+  If you turn off settings sharing, you can enable Blink and choose
+  a search profile separately for each vault.
+  Each vault has a separate local index that respects excluded folders.
+  It stores paths, file versions and vectors without encryption. It
+  contains no excerpts or query history.
+- **Disable or delete.** Disable Blink to keep the files and indexes for
+  offline use later. Deleting the model removes it and the semantic indexes
+  from **all vaults in the profile**. Notes and text indexes stay intact.
+- **Rebuild index** now also resets the semantic index. Blink rebuilds it
+  on the next search by meaning. Turning off **Full-text search** clears
+  both indexes for the current vault and leaves the model installed.
+
+### Changed
+
+- **Search on the graph.** When pinned or hovered cards and their neighbors
+  have no matches, the matching cards elsewhere on the board stay bright.
+  You can keep your pins while searching for an unrelated note.
+- **Search results.** When the list changes order, Grid Board keeps the
+  selected row or passage in the same spot on screen where possible.
+  The **×** button clears the query and returns focus to the search field.
+- **Keyboard navigation.** When you browse matches on the graph and the
+  focused card drops out of the results, focus returns to the search
+  field. Choose another result before pressing **Enter**.
+- **Graph settings.** Layout, Display and Behavior now start collapsed.
+  Expand only the sections you need. They stay open when you reopen the
+  panel on the same board. In Obsidian’s plugin settings, Search has moved
+  above Layout, next to AI search.
+
+### Fixed
+
+- **Opening files.** If a file is deleted and replaced at the same path,
+  an earlier click can no longer open the replacement in the right pane.
+  Replacement files and folders no longer inherit keyboard focus or
+  temporary highlights.
+- **Graph highlights.** Panning a focused card out of view stops it from
+  dimming the board. Pressing **Shift** after a click no longer highlights
+  connections. After zooming or moving the graph, the highlight follows
+  the card under the pointer.
+- **Menus and windows.** Closing a context menu no longer takes focus
+  away from a newly selected card. Moving the board between windows clears
+  the old menu and temporary highlights.
+- **Interrupted drags.** Panning and Shift-dragging now stop if you
+  release the mouse button outside the board or the window loses focus.
+
 ## 1.7.0
 
 ### Added

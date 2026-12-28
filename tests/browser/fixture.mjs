@@ -108,3 +108,24 @@ export async function withGraph(run, data = fixture, actions = {}) {
 		host.remove();
 	}
 }
+
+export function noteOpacity(card) {
+	return (
+		Number(getComputedStyle(card).opacity) *
+		Number(getComputedStyle(card.parentElement).opacity)
+	);
+}
+
+export async function finishHighlights(host) {
+	const stage = host.querySelector(".gg-stage");
+	for (const animation of stage.getAnimations({ subtree: true })) {
+		animation.finish();
+	}
+	await new Promise(requestAnimationFrame);
+}
+
+export const isolatedNotes = {
+	folders: ["Folder"],
+	notes: Array.from({ length: 12 }, (_, i) => note("Folder/N" + i + ".md")),
+	links: [],
+};

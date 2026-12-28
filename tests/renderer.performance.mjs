@@ -1,3 +1,5 @@
+import { SemanticClient } from "../src/ai/client.ts";
+import { ModelStore } from "../src/ai/store.ts";
 import { SearchClient } from "../src/search/client.ts";
 import { GraphRenderer } from "../src/renderer.ts";
 import { getTranslator } from "../src/i18n.ts";
@@ -201,6 +203,8 @@ async function benchmark(data) {
 async function measureIndex() {
 	const data = performanceFixture(10000);
 	const client = new SearchClient();
+	const model = params.has("ai") ? new ModelStore() : undefined;
+	let ai;
 	const docs = data.notes.map(({ id: path, label }, i) => ({
 		path,
 		label,
@@ -246,8 +250,34 @@ async function measureIndex() {
 		const broad = performance.now();
 		result.broadCount = (await client.search("тер")).length;
 		result.broadMs = performance.now() - broad;
+		if (model) {
+			const id = (await model.readStatus())?.id;
+			if (!id) {
+				throw new Error(
+					"Install a verified test bundle in the disposable browser profile first",
+				);
+			}
+			const start = performance.now();
+			ai = new SemanticClient();
+			await ai.load(
+				await model.loadVerified(id, new AbortController().signal),
+			);
+			result.aiLoadMs = performance.now() - start;
+			const indexed = performance.now();
+			let bytes = 0;
+			for (let i = 0; i < docs.length; i += 32) {
+				const entries = await ai.add(
+					docs.slice(i, i + 32).map((doc) => ({ doc, stamp: "1" })),
+				);
+				for (const entry of entries) {
+					bytes += entry.vector?.byteLength ?? 0;
+				}
+			}
+			result.aiIndexMs = performance.now() - indexed;
+			result.vectorBytes = bytes;
+		}
 		const documents = new Map(docs.map((doc) => [doc.path, doc]));
-		let completed,
+		let sample,
 			failure,
 			pendingDetails = 0;
 		const source = {
@@ -255,16 +285,40 @@ async function measureIndex() {
 			pending: false,
 			error: false,
 			async search(query) {
+				const current = sample;
 				try {
 					const hits = await client.search(query);
 					if (!hits.length) {
 						throw new Error("Missing indexed hits");
 					}
-					completed = query;
+					if (current !== sample || current.query !== query) {
+						throw new Error("Unexpected text response");
+					}
+					current.textAt = performance.now();
 					return hits;
 				} catch (error) {
 					failure = error;
 					throw error;
+				}
+			},
+			async semanticDetails(query, hit) {
+				pendingDetails++;
+				try {
+					const text = await ai.excerpt(
+						query,
+						documents.get(hit.path),
+					);
+					return {
+						kind: "text",
+						reason: "By meaning",
+						text: text ?? "",
+						ranges: [],
+					};
+				} catch (error) {
+					failure = error;
+					throw error;
+				} finally {
+					pendingDetails--;
 				}
 			},
 			async details(query, hit) {
@@ -301,15 +355,52 @@ async function measureIndex() {
 		const input = host.querySelector(".gg-search");
 		const grid = host.querySelector(".gg-search-results");
 		input.focus();
-		for (const enabled of [false, true]) {
+		for (const scenario of ai
+			? ["names", "fullText", "hybrid"]
+			: ["names", "fullText"]) {
+			const enabled = scenario !== "names";
+			source.semantic =
+				scenario === "hybrid"
+					? async (query) => {
+							// GraphSearch starts Blink immediately after publishing the text list.
+							const current = sample;
+							current.publishedAt = performance.now();
+							try {
+								const hits = await ai.search(query);
+								if (
+									current !== sample ||
+									current.query !== query
+								) {
+									throw new Error(
+										"Unexpected semantic response",
+									);
+								}
+								current.semanticMs =
+									performance.now() - current.publishedAt;
+								return hits;
+							} catch (e) {
+								failure = e;
+								throw e;
+							}
+						}
+					: undefined;
 			graph.setSearchOptions(enabled, []);
 			const measurements = { frame: [], first: [], complete: [] };
+			if (enabled) {
+				measurements.text = [];
+			}
+			if (source.semantic) {
+				measurements.published = [];
+				measurements.semantic = [];
+				measurements.afterText = [];
+			}
 			for (let i = enabled ? -1 : 0; i < warmups + samples; i++) {
-				completed = undefined;
 				input.value =
 					i < 0
 						? "Обновлено"
 						: "Note-000" + (i % 10) + " термин" + (1200 + i);
+				// Each iteration owns its results, even if a query repeats.
+				sample = { query: input.value };
 				const start = performance.now();
 				input.dispatchEvent(new Event("input", { bubbles: true }));
 				let frame, first;
@@ -332,7 +423,17 @@ async function measureIndex() {
 						!!mark &&
 						grid.getAttribute("aria-busy") !== "true" &&
 						(!enabled ||
-							(completed === input.value && !pendingDetails));
+							(Number.isFinite(sample.textAt) &&
+								!pendingDetails));
+					if (
+						complete &&
+						scenario === "hybrid" &&
+						!Number.isFinite(sample.semanticMs)
+					) {
+						throw new Error(
+							"Missing semantic response for iteration " + i,
+						);
+					}
 					if (
 						complete &&
 						i < 0 &&
@@ -343,12 +444,22 @@ async function measureIndex() {
 					}
 				} while (!complete);
 				if (i >= warmups) {
+					if (enabled) {
+						measurements.text.push(sample.textAt - start);
+					}
+					if (source.semantic) {
+						measurements.published.push(sample.publishedAt - start);
+						measurements.semantic.push(sample.semanticMs);
+						measurements.afterText.push(
+							performance.now() - sample.publishedAt,
+						);
+					}
 					measurements.frame.push(frame);
 					measurements.first.push(first);
 					measurements.complete.push(performance.now() - start);
 				}
 			}
-			result[enabled ? "fullText" : "names"] = Object.fromEntries(
+			result[scenario] = Object.fromEntries(
 				Object.entries(measurements).map(([name, values]) => [
 					name,
 					{
@@ -365,6 +476,8 @@ async function measureIndex() {
 		clearInterval(timer);
 		graph?.dispose();
 		client.dispose();
+		ai?.dispose();
+		model?.dispose();
 	}
 }
 

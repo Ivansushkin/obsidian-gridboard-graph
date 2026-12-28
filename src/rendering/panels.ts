@@ -1,4 +1,6 @@
 import type { Translate } from "../i18n";
+import type { AiActions } from "../ai/manager";
+import { aiIcon, createAiPanel } from "./ai-panel";
 import type { GraphDom } from "./dom";
 import { ReleaseNotesPanel, type LocalizedReleaseNotes } from "./release-notes";
 import { GRAPH_SHORTCUT_REFERENCE, renderShortcutKeys } from "./shortcuts";
@@ -16,6 +18,8 @@ interface Panel {
 export class GraphPanels {
 	readonly settings: Panel;
 	private readonly shortcuts: Panel;
+	private readonly ai: Panel;
+	private readonly aiContent: ReturnType<typeof createAiPanel>;
 	private readonly release: Panel;
 	private readonly notes: ReleaseNotesPanel;
 	private active?: Panel;
@@ -40,34 +44,42 @@ export class GraphPanels {
 		private readonly viewport: HTMLElement,
 		buttons: HTMLElement,
 		zoom: HTMLElement,
+		searchPanel: HTMLElement,
 		markerId: string,
 		t: Translate,
 		private readonly signal: AbortSignal,
 		private readonly settingsChanged: (open: boolean) => void,
 		private readonly dismissRelease?: () => Promise<void> | void,
+		ai?: AiActions,
 	) {
 		const container = dom.html("div", "gg-right-panels", buttons);
 		const create = (
 			name: string,
 			bodyTag: "div" | "dl",
-			iconPath: string,
+			icon: string | SVGSVGElement,
 			title: () => string,
 			openLabel: () => string,
 			closeLabel: () => string,
+			toggleParent = zoom,
+			panelParent: HTMLElement = container,
 		): Panel => {
 			const toggle = dom.html(
 				"button",
 				`gg-button gg-panel-toggle gg-${name}-toggle`,
-				name === "settings" ? buttons : zoom,
+				toggleParent,
 			);
 			toggle.type = "button";
-			const icon = dom.strokeIcon(1.7);
-			icon.append(dom.vector("path", { d: iconPath }));
-			toggle.append(icon);
+			if (typeof icon === "string") {
+				const svg = dom.strokeIcon(1.7);
+				svg.append(dom.vector("path", { d: icon }));
+				toggle.append(svg);
+			} else {
+				toggle.append(icon);
+			}
 			const element = dom.html(
 				"section",
 				`gg-panel gg-${name}${name === "release-notes" ? "" : "-panel"}`,
-				container,
+				panelParent,
 			);
 			element.hidden = true;
 			element.id = `${markerId}-${name}`;
@@ -82,9 +94,7 @@ export class GraphPanels {
 				header,
 			);
 			close.type = "button";
-			const cross = dom.strokeIcon(1.8, { width: "16", height: "16" });
-			cross.append(dom.vector("path", { d: "M6 6l12 12M18 6 6 18" }));
-			close.append(cross);
+			close.append(dom.closeIcon());
 			const updateToggle = () => {
 				toggle.setAttribute("aria-expanded", String(!element.hidden));
 				toggle.title = element.hidden ? openLabel() : closeLabel();
@@ -129,6 +139,7 @@ export class GraphPanels {
 			() => t("graphSettings"),
 			() => t("openGraphSettings"),
 			() => t("closeGraphSettings"),
+			buttons,
 		);
 		// Put the settings toggle ahead of the scrollable column in keyboard order.
 		buttons.insertBefore(this.settings.toggle, zoom);
@@ -162,6 +173,31 @@ export class GraphPanels {
 			});
 			renderShortcutKeys(dom.html("dd", "", row), shortcut);
 		}
+
+		this.ai = create(
+			"ai",
+			"div",
+			aiIcon(dom, "button"),
+			() => t("aiTitle"),
+			() => t("aiTitle"),
+			() => t("aiClose"),
+			searchPanel,
+			searchPanel,
+		);
+		this.ai.toggle.append("AI");
+		this.aiContent = createAiPanel(dom, this.ai, t, signal, ai);
+		searchPanel.addEventListener(
+			"focusin",
+			(event) => {
+				if (
+					this.active === this.ai &&
+					(event.target as Element).closest(".gg-search-field")
+				) {
+					this.select(undefined, "outside");
+				}
+			},
+			{ signal },
+		);
 		viewport.addEventListener(
 			"keydown",
 			(event) => {
@@ -170,7 +206,7 @@ export class GraphPanels {
 					!event.defaultPrevented &&
 					!event.repeat &&
 					!event.isComposing &&
-					!(event.target as Element).closest(".gg-search-panel") &&
+					!(event.target as Element).closest(".gg-search-field") &&
 					this.closeActive()
 				) {
 					event.preventDefault();
@@ -186,6 +222,7 @@ export class GraphPanels {
 			update();
 		}
 		this.notes.localize();
+		this.aiContent.localize();
 	}
 
 	/** Rebind outside clicks when Obsidian moves this view to another window. */
@@ -196,6 +233,7 @@ export class GraphPanels {
 		}
 		this.document?.removeEventListener("click", this.outside, true);
 		this.document = document;
+		this.aiContent.syncDocument?.();
 		document.addEventListener("click", this.outside, {
 			capture: true,
 			signal: this.signal,
@@ -215,6 +253,7 @@ export class GraphPanels {
 			!path.includes(this.active.element) &&
 			!path.includes(this.settings.toggle) &&
 			!path.includes(this.shortcuts.toggle) &&
+			!path.includes(this.ai.toggle) &&
 			!path.includes(this.release.toggle)
 		) {
 			this.select(undefined, "outside");
@@ -295,11 +334,18 @@ export class GraphPanels {
 		this.active = next;
 		this.automatic = next === this.release && reason === "sync";
 		if (previous) {
+			if (previous === this.ai) {
+				this.aiContent.reset();
+			}
 			previous.element.hidden = true;
 			previous.updateToggle();
 		}
 		if (next) {
 			this.syncDocument();
+			if (next === this.ai) {
+				next.toggle.classList.add("is-seen");
+				this.aiContent.refresh();
+			}
 			next.element.hidden = false;
 			next.updateToggle();
 		}
@@ -307,6 +353,7 @@ export class GraphPanels {
 			this.settingsChanged(next === this.settings);
 		}
 		if (next && reason === "user") {
+			next.element.scrollTop = 0;
 			next.body.scrollTop = 0;
 			const focus = next.element.querySelector<HTMLElement>(
 				'input:enabled:not([aria-disabled="true"]), button:not(.gg-panel-close):enabled:not([aria-disabled="true"]), summary, [tabindex="0"]',

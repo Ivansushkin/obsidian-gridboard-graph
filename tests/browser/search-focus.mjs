@@ -1,3 +1,4 @@
+import { normalizeGraphData } from "../../src/layout.ts";
 import { GraphRenderer } from "../../src/renderer.ts";
 import { getTranslator } from "../../src/i18n.ts";
 import {
@@ -12,6 +13,345 @@ import {
 } from "./fixture.mjs";
 
 export async function runSearchFocus({ check, checkGraph }) {
+	await check(
+		"Blink reasons follow the interface language and a direct failure preserves graph traversal",
+		async () => {
+			const container = document.createElement("div");
+			container.style.cssText = "width:1000px;height:600px";
+			document.body.append(container);
+			let t = getTranslator("en", "en");
+			let notify,
+				calls = 0,
+				reads = 0,
+				opens = 0;
+			const snippet = (text) => ({ kind: "text", text, ranges: [] });
+			const source = {
+				pending: false,
+				error: false,
+				subscribe(listener) {
+					notify = listener;
+					return () => {};
+				},
+				search: async () => [
+					{
+						kind: "file",
+						path: "A/one.md",
+						score: 1,
+						partial: false,
+					},
+				],
+				details: async () => [snippet("first"), snippet("second")],
+				async semantic() {
+					calls++;
+					if (calls === 2) {
+						throw new Error("temporary failure");
+					}
+					if (calls === 4) {
+						return [];
+					}
+					return fixture.notes.map(({ id }) => ({
+						path: id,
+						stamp: "1",
+						similarity: 0.6,
+					}));
+				},
+				async semanticDetails(query, { path }) {
+					reads++;
+					return {
+						...snippet(path === "A/one.md" ? "second" : "other"),
+						semantic: true,
+					};
+				},
+			};
+			const renderer = new GraphRenderer(
+				container,
+				{
+					open() {
+						opens++;
+					},
+					searchSource: source,
+				},
+				(...args) => t(...args),
+			);
+			try {
+				await renderer.setData(fixture);
+				const input = container.querySelector(".gg-search");
+				const grid = container.querySelector(".gg-search-results");
+				const frame = () => new Promise(requestAnimationFrame);
+				const waitForReply = async (count) => {
+					const start = performance.now();
+					while (
+						calls < count ||
+						grid.getAttribute("aria-busy") === "true"
+					) {
+						assert(
+							performance.now() - start < 5000,
+							"missing semantic response",
+						);
+						await frame();
+					}
+				};
+				setSearchInput(input, "needle", { focus: true });
+				await waitForReply(1);
+				grid.querySelector(".gg-search-more").click();
+				pressKey(input, "ArrowDown");
+				for (const language of ["ru", "en"]) {
+					t = getTranslator(language, language);
+					renderer.localize();
+					await frame();
+					const captions = [
+						...grid.querySelectorAll(".gg-search-source"),
+					];
+					assert(
+						captions.length === 2 &&
+							captions.every(
+								(caption) =>
+									caption.textContent === t("aiByMeaning") &&
+									caption
+										.closest("button")
+										.title.includes(t("aiByMeaning")),
+							) &&
+							grid.querySelector(
+								'.gg-search-fragment[aria-selected="true"]',
+							) &&
+							calls === 1 &&
+							reads === 2,
+						"merged or standalone reason became stale, selection changed or the model ran again",
+					);
+				}
+				pressKey(input, "ArrowDown");
+				pressKey(input, "Enter");
+				const link = document.activeElement;
+				assert(
+					link.closest("[data-note]")?.dataset.note === "A/B/two.md",
+					"wrong semantic target",
+				);
+				notify();
+				await waitForReply(2);
+				assert(
+					document.activeElement === link && opens === 1,
+					"failed search changed focus",
+				);
+				notify();
+				await waitForReply(3);
+				assert(
+					document.activeElement === link && opens === 1,
+					"retry reopened a result",
+				);
+				notify();
+				await waitForReply(4);
+				assert(
+					document.activeElement === input && opens === 1,
+					"successful empty response retained a missing target",
+				);
+			} finally {
+				renderer.dispose();
+				container.remove();
+			}
+		},
+	);
+	await checkGraph(
+		"a new folder at a reused path loses the old reveal and keyboard target",
+		async ({ host, graph, opened }) => {
+			const link = host.querySelector(
+				'[data-note="A/one.md"] .gg-note-link',
+			);
+			link.focus({ focusVisible: true });
+			graph.capturePanReveal()([
+				{ kind: "file", path: "A/one.md" },
+				{ kind: "file", path: "A/B/two.md" },
+			]);
+			await graph.setSnapshot(
+				normalizeGraphData({
+					...fixture,
+					notes: [...fixture.notes, note("extra.md")],
+				}),
+				undefined,
+				[{ target: { kind: "folder", path: "A" } }],
+			);
+			pressKey(document.activeElement, "Enter");
+			assert(
+				!opened.count && !host.querySelector(".gg-note.is-active"),
+				"the new subtree inherited a reveal or focus",
+			);
+		},
+	);
+	await checkGraph(
+		"replacing one revealed file preserves its peers",
+		async ({ host, graph }) => {
+			const snapshot = normalizeGraphData(fixture);
+			await graph.setSnapshot(snapshot);
+			graph.capturePanReveal()(
+				snapshot.notes.map(({ id }) => ({ kind: "file", path: id })),
+			);
+			assert(
+				host.querySelectorAll(".gg-note.is-active").length === 2,
+				"expected two highlights",
+			);
+			await graph.setSnapshot(snapshot, undefined, [
+				{ target: { kind: "file", path: "A/one.md" } },
+			]);
+			assert(
+				!host.querySelector('[data-note="A/one.md"].is-active') &&
+					host.querySelector('[data-note="A/B/two.md"].is-active'),
+				"partial replacement lost the group or kept a stale file",
+			);
+		},
+	);
+	await checkGraph(
+		"an unchanged snapshot cannot give a replacement file the old focus",
+		async ({ host, graph, opened }) => {
+			const snapshot = normalizeGraphData(fixture);
+			await graph.setSnapshot(snapshot);
+			const card = host.querySelector('[data-note="A/one.md"]');
+			const link = card.querySelector(".gg-note-link");
+			link.focus({ focusVisible: true });
+			card.querySelector(".gg-note-pin").click();
+			await graph.setSnapshot(snapshot, undefined, [
+				{ target: { kind: "file", path: "A/one.md" } },
+			]);
+			pressKey(document.activeElement, "Enter");
+			assert(
+				!opened.count &&
+					document.activeElement ===
+						host.querySelector(".gg-canvas") &&
+					!card.matches(".is-active,.is-pinned"),
+				"replacement inherited keyboard activation",
+			);
+		},
+	);
+
+	await checkGraph(
+		"an unconfirmed search row loses selection when the file is replaced",
+		async ({ host, graph, opened }) => {
+			const snapshot = normalizeGraphData(fixture);
+			await graph.setSnapshot(snapshot);
+			const input = host.querySelector(".gg-search");
+			setSearchInput(input, "one.md", { focus: true });
+			pressKey(input, "ArrowDown");
+			assert(
+				input.hasAttribute("aria-activedescendant"),
+				"no selected row",
+			);
+			await graph.setSnapshot(snapshot, undefined, [
+				{ target: { kind: "file", path: "A/one.md" } },
+			]);
+			pressKey(input, "Enter");
+			assert(
+				!opened.count &&
+					!input.hasAttribute("aria-activedescendant") &&
+					!host.querySelector(".is-search-focused"),
+				"reused path inherited selected row",
+			);
+		},
+	);
+	await checkGraph(
+		"a stale link cannot activate its replacement while layout is still pending",
+		async ({ host, graph, opened }) => {
+			const link = host.querySelector(
+				'[data-note="A/one.md"] .gg-note-link',
+			);
+			link.focus({ focusVisible: true });
+			const updating = graph.setSnapshot(
+				normalizeGraphData({
+					...fixture,
+					notes: [...fixture.notes, note("extra.md")],
+				}),
+				undefined,
+				[{ target: { kind: "file", path: "A/one.md" } }],
+			);
+			pressKey(document.activeElement, "Enter");
+			link.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+			await updating;
+			assert(
+				!opened.count &&
+					document.activeElement === host.querySelector(".gg-canvas"),
+				"an outdated link activated the new file",
+			);
+		},
+	);
+	await checkGraph(
+		"a replacement cannot receive a creation reveal queued during layout",
+		async ({ host, graph }) => {
+			const snapshot = normalizeGraphData({
+				...fixture,
+				notes: [...fixture.notes, note("added.md")],
+			});
+			const target = { kind: "file", path: "added.md" };
+			const updating = graph.setSnapshot(snapshot);
+			graph.captureCreationReveal()(target);
+			await graph.setSnapshot(snapshot, undefined, [{ target }]);
+			await updating;
+			assert(
+				host.querySelector('[data-note="added.md"]') &&
+					!host.querySelector(".gg-note.is-active"),
+				"replacement inherited queued reveal",
+			);
+		},
+	);
+	await checkGraph(
+		"a reused path cancels an outstanding open even if the snapshot is identical",
+		async ({ host, graph, opened }) => {
+			const snapshot = normalizeGraphData(fixture);
+			await graph.setSnapshot(snapshot);
+			host.querySelector(
+				'.gg-density-panel [data-display-mode="folded"]',
+			).click();
+			await settle(host);
+			const input = host.querySelector(".gg-search");
+			setSearchInput(input, "one.md", { focus: true });
+			pressKey(input, "Enter");
+			await graph.setSnapshot(snapshot, undefined, [
+				{ target: { kind: "file", path: "A/one.md" } },
+			]);
+			await settle(host);
+			assert(
+				document.activeElement === input && !opened.count,
+				"opened a different object at the reused path",
+			);
+			pressKey(input, "Enter");
+			await settle(host);
+			assert(!opened.count, "opened replacement on implicit Enter");
+		},
+	);
+	await checkGraph(
+		"a new document cancels a search reveal awaiting layout",
+		async ({ host, graph, opened }) => {
+			const input = host.querySelector(".gg-search");
+			host.querySelector(
+				'.gg-density-panel [data-display-mode="folded"]',
+			).click();
+			await settle(host);
+			const frame = document.body.appendChild(
+				document.createElement("iframe"),
+			);
+			const parent = host.parentElement;
+			try {
+				setSearchInput(input, "one.md", { focus: true });
+				pressKey(input, "Enter");
+				assert(
+					host
+						.querySelector(".gg-canvas")
+						.getAttribute("aria-busy") === "true",
+					"reveal must be pending",
+				);
+				frame.contentDocument.body.append(host);
+				graph.resize();
+				host.querySelector(".gg-settings-toggle").dispatchEvent(
+					new PointerEvent("pointerdown", {
+						button: 2,
+						bubbles: true,
+					}),
+				);
+				await settle(host);
+				assert(!opened.count, "old reveal opened in the new document");
+			} finally {
+				parent.append(host);
+				frame.remove();
+			}
+		},
+	);
+
 	await checkGraph(
 		"bulk Hide folds every folder, retains root cards, and restores hidden pins",
 		async ({ host }) => {
