@@ -1,19 +1,55 @@
 {
-	"version": "1.6.0",
+	"version": "1.7.0",
 	"en": [
-		"Hold Shift and drag a file card or folder name to move it. Press Escape to cancel.",
-		"Hold Shift and drag any pinned item to move all pinned files and folders in this tab.",
-		"Drag files or folders from your desktop onto the graph to copy them into the vault.",
-		"If a name is taken, Grid Board adds a number and keeps both items.",
-		"The graph keeps your zoom when you import, move, or delete items.",
-		"Use the buttons above the zoom controls to reopen What’s new or view keyboard shortcuts."
+		{
+			"title": "Smart search",
+			"points": [
+				"Search now covers note text and properties. Use quotes to find an exact phrase like \"work plan\".",
+				"Search recognizes word forms and some typos. It can even find “plan” if you typed здфт with a Russian keyboard layout.",
+				"Files and folders share one list without type filters. You can exclude folders in settings.",
+				"Use ↑ and ↓ to select a result and Enter to open the file. Expand a result to see more passages from that file."
+			]
+		},
+		{
+			"title": "Note cards with properties",
+			"points": [
+				"In Full mode, cards show status, type, deadline and all tags from note properties. The button next to the grid toggle shows or hides these fields.",
+				"Each list card grows to fit its contents. In the grid, the largest note card sets the size for all notes in its folder.",
+				"Long titles and tags wrap onto new lines. Colors distinguish statuses, and deadlines keep the time written in the note."
+			]
+		},
+		{
+			"title": "Open files and pins",
+			"points": [
+				"An amber outline marks the file open on the right. With no pins, Shift+2 fits its folder in the window, or the card itself for a file at the vault root.",
+				"A pinned folder and its subfolders share one outline. Subfolders keep their colors."
+			]
+		}
 	],
 	"ru": [
-		"Зажмите Shift и потяните за карточку файла или название папки. Для отмены нажмите Escape.",
-		"Чтобы переместить все закреплённые файлы и папки во вкладке, перетащите любой из них с зажатым Shift.",
-		"Перетащите файлы или папки с рабочего стола на граф, чтобы скопировать их в хранилище.",
-		"Если имя занято, Grid Board добавит номер и сохранит оба объекта.",
-		"При импорте, перемещении и удалении масштаб графа сохраняется.",
-		"Над кнопками масштаба можно снова открыть «Что нового» или посмотреть горячие клавиши."
+		{
+			"title": "Умный поиск",
+			"points": [
+				"Поиск теперь учитывает текст и свойства заметок. Для точной фразы используйте кавычки, например \"план работ\".",
+				"Поиск распознаёт формы слов и некоторые опечатки. Если вы набрали gkfy в английской раскладке, он найдёт «план».",
+				"Файлы и папки собраны в один список без фильтров по типу. Папки можно исключить в настройках.",
+				"Стрелки ↑ и ↓ выбирают результат, Enter открывает файл. Кнопка «Ещё» покажет другие отрывки из него."
+			]
+		},
+		{
+			"title": "Карточки со свойствами",
+			"points": [
+				"В полном режиме карточки показывают статус, тип, срок и все теги из свойств заметки. Скрыть поля можно кнопкой рядом с переключателем сетки.",
+				"В списке высота карточки зависит от содержимого. В сетке все карточки заметок в папке подстраиваются под самую большую.",
+				"Длинные названия и теги переносятся на новые строки. Статусы выделены цветом, а срок сохраняет время из заметки."
+			]
+		},
+		{
+			"title": "Открытый файл и пины",
+			"points": [
+				"Янтарная рамка отмечает файл, открытый справа. Если пинов нет, Shift+2 впишет в окно его папку. Для файла в корне — саму карточку.",
+				"У закреплённой папки и её подпапок теперь общая рамка. Подпапки сохраняют свой цвет."
+			]
+		}
 	]
 }

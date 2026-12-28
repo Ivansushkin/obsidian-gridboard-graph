@@ -1,3 +1,4 @@
+import type { NotePropertySummary } from "../note-properties";
 import {
 	containsGraphTarget,
 	remapGraphTarget,
@@ -23,6 +24,7 @@ import type {
 	GraphScene,
 	GraphSelection,
 	LayoutAnchorTarget,
+	SelectionFitTarget,
 } from "./svg-scene";
 import type { GraphViewport, LayoutCameraAnchor } from "./viewport";
 
@@ -64,10 +66,12 @@ export class LayoutSession {
 	private hasRootFiles = false;
 	private visibleCollapsed: readonly string[] = [];
 	private visibleFolded: readonly string[] = [];
-	private revealedFolders = new Set<string>();
+	private revealedFolders: readonly string[] = [];
+	private appliedReveals: readonly string[] = [];
 	private readonly dropReveals = new Set<string>();
 	private readonly client = new LayoutClient();
 	private snapshot?: GraphData;
+	private summaries: ReadonlyMap<string, NotePropertySummary> = new Map();
 	private workerSnapshot?: GraphData;
 	private readonly pathChanges: GraphPathChange[] = [];
 
@@ -83,14 +87,12 @@ export class LayoutSession {
 		settled: Promise<void>;
 	};
 	status: "busy" | "failed" | "ready" = "ready";
-	/** Track layout inputs that can reorder results outside a search reveal. */
-	searchOrderRevision = 0;
 	private disposed = false;
 	previewActive = false;
 	private previewRunning = false;
 	private previewQueued = false;
 	private queuedFit = false;
-	private queuedPinFit = false;
+	private queuedSelectionFit?: SelectionFitTarget;
 	private fittedPins: GraphEntityTarget[] = [];
 	private cameraRevision = 0;
 	private layoutAnchor?: LayoutCameraIntent;
@@ -117,31 +119,57 @@ export class LayoutSession {
 		private readonly controls: GraphControls,
 	) {}
 
-	/** Fit pins once the current layout settles, giving explicit toolbar actions priority. */
-	fit(target: "graph" | "pins"): void {
+	/** Fit the requested selection after the latest layout settles. */
+	fit(target: "graph" | "selection"): void {
 		this.cancelPendingCameraFit();
 		if (target === "graph") {
 			this.viewport.fit();
 			return;
 		}
-		this.queuedPinFit = this.previewQueued || this.status === "busy";
-		if (!this.queuedPinFit) {
-			this.fitPinnedSelection();
+		this.queuedSelectionFit = this.scene.selectionFitTarget;
+		if (!this.previewQueued && this.status !== "busy") {
+			this.flushSelectionFit();
 		}
 	}
 
-	pinsChanged(hasPins: boolean): void {
-		this.fittedPins = this.fittedPins.filter((target) =>
-			this.scene.isPinned(target),
+	/** Fitting a split file is a one-off camera action and never creates a pin. */
+	private flushSelectionFit(): void {
+		const target = this.queuedSelectionFit;
+		this.queuedSelectionFit = undefined;
+		if (target === "pins") {
+			this.fitPinnedSelection();
+		} else if (target) {
+			const selection = this.scene.visibleSelection([target], false);
+			if (selection) {
+				this.viewport.fitSelection(selection);
+			}
+		}
+	}
+
+	/** Keep queued pin fits live, but never redirect a pending folder fit to a new selection. */
+	selectionChanged(hasPins: boolean, target?: SelectionFitTarget): void {
+		this.fittedPins = this.fittedPins.filter((pin) =>
+			this.scene.isPinned(pin),
 		);
-		if (!hasPins) {
-			this.queuedPinFit = false;
+		const pending = this.queuedSelectionFit;
+		if (pending === "pins") {
+			if (!hasPins) {
+				this.queuedSelectionFit = undefined;
+			}
+		} else if (
+			pending &&
+			(!target ||
+				target === "pins" ||
+				pending.kind !== target.kind ||
+				pending.path !== target.path)
+		) {
+			this.queuedSelectionFit = undefined;
 		}
 	}
 
 	cancelPendingCameraFit(): void {
 		this.cameraRevision++;
-		this.queuedPinFit = false;
+		this.queuedSelectionFit = undefined;
 		this.fittedPins = [];
 		this.pendingReveal = undefined;
 		this.viewport.panelLayoutTarget = undefined;
@@ -311,8 +339,8 @@ export class LayoutSession {
 		}
 	}
 
-	private get pinFitReady(): boolean {
-		return this.queuedPinFit && !this.previewQueued;
+	private get selectionFitReady(): boolean {
+		return this.queuedSelectionFit !== undefined && !this.previewQueued;
 	}
 
 	/** Display completed draft scenes during a drag, retaining just the newest waiting value. */
@@ -369,9 +397,6 @@ export class LayoutSession {
 	}
 
 	private setDesired(value: LayoutPreferences): void {
-		if (!samePreferences(this.desired, value)) {
-			this.searchOrderRevision++;
-		}
 		this.desired = { ...value };
 		this.controls.updateSliders(this.desired);
 	}
@@ -381,10 +406,11 @@ export class LayoutSession {
 		const collapsed = this.collapsedFolders.filter((path) =>
 			this.folderPaths.has(path),
 		);
+		const revealed = new Set(this.revealedFolders);
 		const folded = this.foldedFolders.filter(
 			(path) =>
 				this.folderPaths.has(path) &&
-				!this.revealedFolders.has(path) &&
+				!revealed.has(path) &&
 				!this.dropReveals.has(path),
 		);
 		const changed =
@@ -425,14 +451,15 @@ export class LayoutSession {
 		if (confirmed && !this.layoutAnchor?.matches(this)) {
 			this.layoutAnchor = undefined;
 		}
-		if (sortChanged || propertiesChanged) {
+		if (
+			sortChanged ||
+			propertiesChanged ||
+			(this.showNoteProperties && (foldersChanged || gridChanged))
+		) {
 			this.syncWorkerSnapshot();
 		}
 		const otherOptionsChanged =
 			gridChanged || sortChanged || imagesChanged || propertiesChanged;
-		if (pathsChanged || otherOptionsChanged) {
-			this.searchOrderRevision++;
-		}
 		return foldersChanged || otherOptionsChanged;
 	}
 
@@ -444,11 +471,26 @@ export class LayoutSession {
 		};
 	}
 
+	get searchReveals(): readonly string[] {
+		return this.revealedFolders;
+	}
+
+	/** A failed reveal must not silently retry on an unrelated vault refresh. */
+	restoreAppliedReveals(): void {
+		this.revealedFolders = this.appliedReveals;
+		if (
+			this.updateVisibleFolders() &&
+			this.showNoteProperties &&
+			this.summaries.size
+		) {
+			this.syncWorkerSnapshot();
+		}
+	}
+
 	/** Temporarily exclude folded ancestors from layout without changing saved options. */
 	revealFolders(paths: readonly string[]): Promise<void> {
-		this.revealedFolders = new Set(paths);
-		this.updateVisibleFolders();
-		return this.refreshReveals();
+		this.revealedFolders = paths;
+		return this.refreshReveals(this.updateVisibleFolders());
 	}
 
 	/** Keep the hovered header still when opening a branch or restoring the first one. */
@@ -471,7 +513,7 @@ export class LayoutSession {
 			kind: "folder",
 			path: anchor,
 		});
-		await this.refreshReveals();
+		await this.refreshReveals(true);
 		if (
 			camera &&
 			!this.disposed &&
@@ -484,7 +526,10 @@ export class LayoutSession {
 		}
 	}
 
-	private refreshReveals(): Promise<void> {
+	private refreshReveals(foldersChanged: boolean): Promise<void> {
+		if (foldersChanged && this.showNoteProperties && this.summaries.size) {
+			this.syncWorkerSnapshot();
+		}
 		const fit = this.queuedFit || Boolean(this.flight?.fit);
 		this.clearQueuedPreview();
 		return this.requestLayout(fit, true);
@@ -514,14 +559,31 @@ export class LayoutSession {
 	setSnapshot(
 		next: GraphData,
 		pathChanges: readonly GraphPathChange[],
+		summaries: ReadonlyMap<string, NotePropertySummary>,
+		recoveredDeadlines: boolean,
 	): Promise<void> {
 		if (this.disposed) {
 			return Promise.resolve();
 		}
 		this.pathChanges.push(...pathChanges);
-		if (this.snapshot !== next) {
-			this.snapshot = next;
+		if (this.snapshot !== next || this.summaries !== summaries) {
+			this.summaries = summaries;
+			if (this.snapshot !== next) {
+				this.snapshot = next;
+				this.folderPaths = new Set(next.folders);
+				this.updateVisibleFolders();
+			}
+			const previous = this.workerSnapshot;
 			this.syncWorkerSnapshot();
+			// A late deadline can grow a fitted folder after the toggle's anchor was consumed.
+			if (
+				recoveredDeadlines &&
+				this.showNoteProperties &&
+				previous !== this.workerSnapshot &&
+				this.fittedPins.length
+			) {
+				this.queuedSelectionFit = "pins";
+			}
 		}
 		const fit = this.queuedFit || Boolean(this.flight?.fit);
 		this.clearQueuedPreview();
@@ -541,7 +603,7 @@ export class LayoutSession {
 				(newPath !== undefined &&
 					this.belongsToFittedPin({ ...target, path: newPath }))
 			) {
-				this.queuedPinFit = true;
+				this.queuedSelectionFit = "pins";
 			}
 			this.fittedPins = this.fittedPins.flatMap(
 				(pin) => remapGraphTarget(pin, [change]) ?? [],
@@ -550,24 +612,57 @@ export class LayoutSession {
 		return changes;
 	}
 
+	/** Repeat per-window measurements without resetting the camera or search. */
+	async refreshCardSizes(): Promise<void> {
+		if (
+			this.disposed ||
+			!this.showNoteProperties ||
+			!this.snapshot ||
+			!this.summaries.size
+		) {
+			return;
+		}
+		this.syncWorkerSnapshot();
+		await this.requestLayout(
+			this.queuedFit || Boolean(this.flight?.fit),
+			false,
+		);
+	}
+
 	/** Send the latest snapshot once a change affects the selected layout. */
 	private syncWorkerSnapshot(): void {
-		const next = this.snapshot;
+		let next = this.snapshot;
+		if (!next) {
+			return;
+		}
+		if (this.showNoteProperties && this.summaries.size) {
+			// Canonical folder paths put every parent before its descendants.
+			const hidden = new Set(this.visibleFolded);
+			if (hidden.size) {
+				for (const path of next.folders) {
+					const slash = path.lastIndexOf("/");
+					if (slash > 0 && hidden.has(path.slice(0, slash))) {
+						hidden.add(path);
+					}
+				}
+			}
+			for (const path of this.visibleCollapsed) {
+				hidden.add(path);
+			}
+			if (this.grid.rootCollapsed) {
+				hidden.add("/");
+			}
+			next = this.scene.measureCards(next, this.summaries, hidden);
+		} else {
+			this.scene.cardMeasurer.clear();
+		}
 		if (
-			!next ||
-			(this.workerSnapshot &&
-				sameGraphData(
-					this.workerSnapshot,
-					next,
-					this.fileSortOrder,
-					this.showNoteProperties,
-				))
+			this.workerSnapshot &&
+			sameGraphData(this.workerSnapshot, next, this)
 		) {
 			return;
 		}
 		this.workerSnapshot = next;
-		this.searchOrderRevision++;
-		this.folderPaths = new Set(next.folders);
 		this.folderOwners.clear();
 		this.hasRootFiles = false;
 		for (const { folder } of next.notes) {
@@ -577,7 +672,6 @@ export class LayoutSession {
 				this.hasRootFiles = true;
 			}
 		}
-		this.updateVisibleFolders();
 		this.client.setSnapshot(next);
 	}
 
@@ -603,12 +697,13 @@ export class LayoutSession {
 		if (!this.workerSnapshot) {
 			return Promise.resolve();
 		}
-		if (fit && !this.pinFitReady) {
+		if (fit && !this.selectionFitReady) {
 			this.layoutAnchor = undefined;
 			this.viewport.panelLayoutTarget = undefined;
 			this.fittedPins = [];
 		}
 		if (this.matches(this.applied)) {
+			this.scene.refreshCards(this.summaries);
 			if (this.flight) {
 				this.flight = undefined;
 				this.client.cancel();
@@ -618,7 +713,7 @@ export class LayoutSession {
 				this.snapshot,
 			);
 			this.takeLayoutAnchor(this);
-			this.viewport.resize(fit && !this.pinFitReady);
+			this.viewport.resize(fit && !this.selectionFitReady);
 			this.setStatus("ready");
 			return Promise.resolve();
 		}
@@ -665,7 +760,8 @@ export class LayoutSession {
 				}
 				this.scene.applyLayout(
 					layout,
-					selection.imagePreviews,
+					this.summaries,
+					selection,
 					this.takePathChanges(),
 					this.snapshot,
 				);
@@ -678,7 +774,7 @@ export class LayoutSession {
 				}
 				const anchor = this.takeLayoutAnchor(selection);
 				if (
-					(selection.fit && !this.pinFitReady) ||
+					(selection.fit && !this.selectionFitReady) ||
 					(this.layoutAnchor?.camera &&
 						!this.scene.layoutAnchorElements(
 							this.layoutAnchor.camera.target,
@@ -698,10 +794,10 @@ export class LayoutSession {
 				this.controls.setEmpty(
 					layout.folders.length === 0 && layout.notes.length === 0,
 				);
-				const fitGraph = selection.fit && !this.pinFitReady;
+				const fitGraph = selection.fit && !this.selectionFitReady;
 				const anchored =
 					!fitGraph &&
-					!this.pinFitReady &&
+					!this.selectionFitReady &&
 					!this.pendingReveal &&
 					anchor?.cameraRevision === this.cameraRevision &&
 					this.applyLayoutAnchor(anchor);
@@ -721,10 +817,11 @@ export class LayoutSession {
 			})
 			.catch((error: unknown) => {
 				if (this.flight === selection && !isLayoutCancelled(error)) {
-					if (this.previewActive && !this.pinFitReady) {
+					if (this.previewActive && !this.selectionFitReady) {
 						this.queuedFit ||= selection.fit;
 					}
 					this.takeLayoutAnchor(selection);
+					this.viewport.resize();
 					this.setStatus("failed");
 				}
 			})
@@ -776,12 +873,16 @@ export class LayoutSession {
 
 	private setStatus(status: typeof this.status): void {
 		this.status = status;
+		if (status === "ready") {
+			this.appliedReveals = this.revealedFolders;
+		}
 		this.scene.svg.setAttribute("aria-busy", String(status === "busy"));
 		this.refreshStatus();
-		if (status !== "busy" && this.pinFitReady) {
-			this.queuedPinFit = false;
-			if (!this.pendingReveal?.pan) {
-				this.fitPinnedSelection();
+		if (status !== "busy" && this.selectionFitReady) {
+			if (this.pendingReveal?.pan) {
+				this.queuedSelectionFit = undefined;
+			} else {
+				this.flushSelectionFit();
 			}
 		}
 		this.flushRevealFit();

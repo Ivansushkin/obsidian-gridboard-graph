@@ -18,6 +18,19 @@ export function assert(condition, message) {
 	}
 }
 
+/** Simulate input separately from focus for scenarios that retain focus on the graph. */
+export function setSearchInput(
+	input,
+	value,
+	{ focus = false, bubbles = false } = {},
+) {
+	if (focus) {
+		input.focus();
+	}
+	input.value = value;
+	input.dispatchEvent(new Event("input", { bubbles }));
+}
+
 export function pressKey(target, key, options) {
 	return !target.dispatchEvent(
 		new KeyboardEvent("keydown", {
@@ -70,12 +83,16 @@ export async function withGraph(run, data = fixture, actions = {}) {
 		.getElementById("host")
 		.appendChild(document.createElement("div"));
 	host.style.cssText = "width:100%;height:100%";
-	const opened = { path: "" };
+	const opened = { path: "", count: 0 };
 	const graph = new GraphRenderer(
 		host,
 		{
 			...actions,
-			open(id) {
+			open(id, newLeaf, match, search) {
+				opened.count++;
+				opened.search = search;
+				opened.match = match;
+				opened.newLeaf = newLeaf;
 				opened.path = id;
 			},
 		},

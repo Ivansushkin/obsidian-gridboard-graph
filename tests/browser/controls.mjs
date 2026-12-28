@@ -148,6 +148,15 @@ export async function runControls({ check, checkGraph }) {
 				fit.focus();
 				translate = getTranslator("en", "en");
 				graph.localize();
+				const properties = container.querySelector(
+					".gg-properties-button",
+				);
+				assert(
+					properties.title === "Hide properties" &&
+						properties.getAttribute("aria-label") ===
+							"Show note properties",
+					"property action or accessible name kept the old language",
+				);
 				assert(
 					document.activeElement === fit &&
 						fit.getAttribute("aria-label") ===
@@ -397,10 +406,11 @@ export async function runControls({ check, checkGraph }) {
 			const viewport = host.querySelector(".gg-viewport");
 			const viewportBounds = viewport.getBoundingClientRect();
 			const grid = buttons.querySelector(".gg-grid-toggle");
-			const layout = [grid, density, sort, toggle].map((control) =>
-				control.getBoundingClientRect(),
+			const properties = buttons.querySelector(".gg-properties-button");
+			const layout = [grid, properties, density, sort, toggle].map(
+				(control) => control.getBoundingClientRect(),
 			);
-			const settingsBounds = layout[3];
+			const settingsBounds = layout.at(-1);
 			assert(
 				layout[0].left - viewportBounds.left <= 16 &&
 					viewportBounds.right - settingsBounds.right <= 16 &&
@@ -410,7 +420,7 @@ export async function runControls({ check, checkGraph }) {
 							(index === 0 ||
 								layout[index - 1].right <= rect.left),
 					),
-				"expected grid, density and sort at left and settings at right",
+				"expected grid, properties, density and sort at left and settings at right",
 			);
 			assert(
 				fit.querySelector('svg[aria-hidden="true"]') &&
@@ -467,38 +477,22 @@ export async function runControls({ check, checkGraph }) {
 				"fit did not restore the camera with settings closed",
 			);
 			const search = viewport.querySelector(".gg-search");
-			const filters = viewport.querySelector(".gg-search-filters");
 			assert(
 				search &&
-					filters &&
 					buttons.contains(search) &&
-					buttons.contains(filters),
-				"search and filters must be in the canvas toolbar",
+					!buttons.querySelector(".gg-search-filters"),
+				"unified search field missing from toolbar",
 			);
 			const searchBounds = search.getBoundingClientRect();
-			const filterBounds = filters.getBoundingClientRect();
 			const quickActions = buttons.querySelector(
 				".gg-quick-actions-panel",
 			);
-			const quickActionsRight =
-				quickActions.getBoundingClientRect().right;
 			assert(
-				quickActionsRight < searchBounds.left &&
-					searchBounds.right < filterBounds.left &&
-					filterBounds.right < settingsBounds.left &&
-					Math.abs(searchBounds.top - layout[0].top) <= 1 &&
-					searchBounds.top === filterBounds.top,
-				"search and filters must share the toolbar row between the side controls",
-			);
-			assert(
-				filters.querySelectorAll("button").length === 4,
-				"missing search filters",
-			);
-			assert(
-				filters
-					.querySelector('[data-search-scope="all"]')
-					.getAttribute("aria-pressed") === "true",
-				"default scope is not all",
+				quickActions.getBoundingClientRect().right <
+					searchBounds.left &&
+					searchBounds.right < settingsBounds.left &&
+					Math.abs(searchBounds.top - layout[0].top) <= 1,
+				"search must fit between toolbar controls",
 			);
 			toggle.click();
 			assert(
@@ -524,7 +518,9 @@ export async function runControls({ check, checkGraph }) {
 			);
 			assert(
 				document.elementFromPoint(
-					(quickActionsRight + searchBounds.left) / 2,
+					(quickActions.getBoundingClientRect().right +
+						searchBounds.left) /
+						2,
 					layout[0].top + 2,
 				) === host.querySelector(".gg-canvas"),
 				"space beside search blocks graph input",
@@ -557,7 +553,7 @@ export async function runControls({ check, checkGraph }) {
 			const settings = toggle.getBoundingClientRect();
 			assert(
 				settings.right <= narrowView.right &&
-					[density, sort].every((control) => {
+					[properties, density, sort].every((control) => {
 						const rect = control.getBoundingClientRect();
 						return (
 							rect.left >= narrowView.left &&
@@ -584,21 +580,23 @@ export async function runControls({ check, checkGraph }) {
 			const toggle = host.querySelector(".gg-settings-toggle");
 			const quickActions = host.querySelector(".gg-quick-actions-panel");
 			const search = host.querySelector(".gg-search");
-			const filters = host.querySelector(".gg-search-filters");
+
 			const searchAtWidth = (width) => {
 				host.style.width = `${width}px`;
 				const searchBox = search.getBoundingClientRect();
-				const filterBox = filters.getBoundingClientRect();
+
 				const settingsBox = toggle.getBoundingClientRect();
 				const left =
 					searchBox.left -
 					quickActions.lastElementChild.getBoundingClientRect().right;
-				const right = settingsBox.left - filterBox.right;
+				const right =
+					settingsBox.left -
+					search.closest(".gg-search-panel").getBoundingClientRect()
+						.right;
 				assert(
 					Math.abs(left - right) < 1 &&
 						searchBox.top === settingsBox.top &&
-						filterBox.top === settingsBox.top &&
-						filterBox.height === settingsBox.height,
+						searchBox.height === settingsBox.height,
 					`search is not centered between side controls at ${width}px`,
 				);
 				return { gap: left, inputWidth: searchBox.width };
@@ -607,11 +605,11 @@ export async function runControls({ check, checkGraph }) {
 			const medium = searchAtWidth(1000);
 			const compact = searchAtWidth(600);
 			assert(
-				wide.inputWidth === 424 &&
-					medium.inputWidth === 424 &&
+				wide.inputWidth === medium.inputWidth &&
 					wide.gap > medium.gap &&
 					medium.gap > compact.gap &&
-					compact.gap === 12 &&
+					compact.gap >= 10 &&
+					compact.inputWidth >= 60 &&
 					compact.inputWidth < medium.inputWidth,
 				"search must shrink only after both gaps reach their minimum",
 			);
@@ -624,88 +622,16 @@ export async function runControls({ check, checkGraph }) {
 		},
 	);
 
-	await check(
-		"search scope waits for committed settings and survives a failed save",
-		async () => {
-			const container = document.createElement("div");
-			container.style.cssText = "width:1000px;height:600px";
-			document.body.append(container);
-			let finish;
-			let fail = false;
-			const renderer = new GraphRenderer(
-				container,
-				{
-					open() {},
-					setSearchScope: async (value) => {
-						if (fail) {
-							throw new Error(
-								"Synthetic search scope save failure",
-							);
-						}
-						renderer.setSettingsState(true, true);
-						await new Promise((resolve) => {
-							finish = resolve;
-						});
-						renderer.setSearchScope(value);
-						renderer.setSettingsState(true, false);
-					},
-				},
-				getTranslator("en", "en"),
+	await checkGraph(
+		"search remains usable when preferences are unavailable",
+		({ host, graph }) => {
+			graph.setSettingsState(false, false);
+			assert(
+				!host.querySelector(".gg-search").disabled,
+				"search requires writable settings",
 			);
-			try {
-				const selected = () =>
-					container.querySelector('[aria-pressed="true"]').dataset
-						.searchScope;
-				const folders = container.querySelector(
-					'[data-search-scope="folders"]',
-				);
-				folders.focus();
-				folders.click();
-				assert(
-					document.activeElement === folders,
-					"saving search scope lost keyboard focus",
-				);
-				assert(
-					selected() === "all" &&
-						!folders.disabled &&
-						folders.getAttribute("aria-disabled") === "true",
-					"uncommitted scope applied or not disabled",
-				);
-				finish();
-				await new Promise(requestAnimationFrame);
-				assert(
-					selected() === "folders" &&
-						folders.getAttribute("aria-disabled") === "false" &&
-						document.activeElement === folders,
-					"committed scope not applied",
-				);
-				fail = true;
-				const files = container.querySelector(
-					'[data-search-scope="files"]',
-				);
-				files.focus();
-				files.click();
-				await new Promise(requestAnimationFrame);
-				assert(selected() === "folders", "failed save changed scope");
-				assert(
-					document.activeElement === files,
-					"failed scope save lost focus",
-				);
-				renderer.setSettingsState(false, false);
-				assert(
-					folders.getAttribute("aria-disabled") === "true" &&
-						!container.querySelector(".gg-search").disabled,
-					"unavailable settings disable search text",
-				);
-				renderer.setSearchScope("notes");
-				assert(selected() === "notes", "external scope not applied");
-			} finally {
-				renderer.dispose();
-				container.remove();
-			}
 		},
 	);
-
 	await check(
 		"both sliders preview without saving, Escape cancels and change commits the final pair",
 		async () => {

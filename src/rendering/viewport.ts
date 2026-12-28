@@ -47,7 +47,7 @@ export class GraphViewport {
 	}
 	resize(requestFit = false): void {
 		this.fitPending ||= requestFit;
-		if (this.fitPending) {
+		if (this.fitPending && !this.scene.cardMeasurer.needsMeasure) {
 			this.fit();
 		}
 	}
@@ -331,12 +331,13 @@ export class GraphViewport {
 		if (viewport.width <= 0 || viewport.height <= 0) {
 			return;
 		}
+		const header = target.closest(".gg-folder-header");
 		const figure =
-			target.closest(".gg-folder-header") ??
+			header ??
 			target.closest(".gg-note-pin-box, .gg-folder-pin-box") ??
 			target.querySelector(".gg-note-card") ??
 			target;
-		const box = figure.getBoundingClientRect();
+		let box = figure.getBoundingClientRect();
 		const buttons = this.controls.searchPanel.parentElement!;
 		let top = viewport.top + this.toolbarInset(viewport);
 		for (const selector of [
@@ -363,6 +364,19 @@ export class GraphViewport {
 		}
 		const panel = this.controls.panels.visiblePanel;
 		const panelBox = panel?.element.getBoundingClientRect();
+		const notes = panel?.isRelease ? panelBox : undefined;
+		// A wide header can leave the focused controls clipped at its far end.
+		if (header) {
+			const fitsBelow =
+				notes && box.height <= bottom - notes.bottom - padding;
+			const limit =
+				panelBox && panelBox.bottom > top && !fitsBelow
+					? Math.min(right, panelBox.left - padding)
+					: right;
+			if (box.width > limit - left || box.height > bottom - top) {
+				box = target.getBoundingClientRect();
+			}
+		}
 		const settingsBox = panel?.isRelease ? undefined : panelBox;
 		if (settingsBox && settingsBox.height > 0 && settingsBox.bottom > top) {
 			const beforeSettings = settingsBox.left - padding;
@@ -375,7 +389,6 @@ export class GraphViewport {
 		}
 		let dx = keepVisible(box.left, box.right, left, right);
 		let dy = keepVisible(box.top, box.bottom, top, bottom);
-		const notes = panel?.isRelease ? panelBox : undefined;
 		if (
 			notes &&
 			box.right + dx > notes.left - padding &&
@@ -415,27 +428,37 @@ export class GraphViewport {
 		}
 	}
 
-	/** Center a search match and remember the camera before the first jump. */
-	centerOnSearchMatch(point: Point): boolean {
-		const viewport = this.scene.svg.getBoundingClientRect();
-		const top = this.toolbarInset(viewport);
-		if (viewport.width <= 0 || viewport.height <= top) {
-			return false;
+	/** Keep the previous camera if a rendered search result cannot take focus. */
+	focusSearchMatch(item: GraphEntityTarget, fit: boolean): boolean {
+		if (!fit) {
+			return this.scene.keyboard.focusSearchTarget(item);
 		}
 		this.actions.cancelPendingCameraFit();
-		this.rememberSearchOrigin();
-		this.offset = {
-			x: viewport.width / 2 - point.x * this.scale,
-			y: (viewport.height + top) / 2 - point.y * this.scale,
-		};
-		this.fitPending = false;
-		this.transform();
-		return true;
+		const before = this.captureCamera();
+		this.searchOrigin ??= before;
+		const target =
+			item.kind === "file" ? this.scene.fileFitTarget(item.path) : item;
+		if (!target) {
+			return false;
+		}
+		const selection = this.scene.visibleSelection([target], false);
+		if (!selection || !this.fitSelection(selection, false)) {
+			return false;
+		}
+		if (this.scene.keyboard.focusSearchTarget(item)) {
+			return true;
+		}
+		this.applyCamera(before, before.maximumScale);
+		return false;
 	}
 
 	/** Capture the camera before opening a folded search result's path. */
 	rememberSearchOrigin(): void {
-		this.searchOrigin ??= {
+		this.searchOrigin ??= this.captureCamera();
+	}
+
+	private captureCamera(): CameraState & { maximumScale: number } {
+		return {
 			scale: this.scale,
 			maximumScale: this.maximumScale,
 			offset: { ...this.offset },
@@ -443,10 +466,10 @@ export class GraphViewport {
 	}
 
 	/** End search navigation and restore the starting view when canceled. */
-	finishSearchNavigation(restoreCamera: boolean): void {
+	finishSearchNavigation(): void {
 		const origin = this.searchOrigin;
 		this.searchOrigin = undefined;
-		if (restoreCamera && origin) {
+		if (origin) {
 			this.actions.cancelPendingCameraFit();
 			this.applyCamera(origin, origin.maximumScale);
 		}
@@ -477,6 +500,7 @@ export class GraphViewport {
 	}
 
 	zoom(factor: number, point?: { x: number; y: number }): void {
+		this.fitPending = false;
 		this.actions.cancelPendingCameraFit();
 		const box = this.scene.svg.getBoundingClientRect();
 		const center = point ?? { x: box.width / 2, y: box.height / 2 };
@@ -560,6 +584,7 @@ export class GraphViewport {
 
 	/** Move in screen pixels and relinquish pending camera fits, also during file drops. */
 	pan(dx: number, dy: number): void {
+		this.fitPending = false;
 		this.actions.cancelPendingCameraFit();
 		this.offset.x += dx;
 		this.offset.y += dy;
@@ -645,9 +670,10 @@ export class GraphViewport {
 				if (direction) {
 					const [axis, sign] = direction;
 					event.preventDefault();
-					this.actions.cancelPendingCameraFit();
-					this.offset[axis] -= 60 * sign;
-					this.transform();
+					this.pan(
+						axis === "x" ? -60 * sign : 0,
+						axis === "y" ? -60 * sign : 0,
+					);
 					return;
 				}
 				if (event.key === "+" || event.key === "=") {

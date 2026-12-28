@@ -31,6 +31,10 @@ export async function runKeyboardNavigation({ checkGraph }) {
 				press(second, "Home") && document.activeElement === first,
 				"Home did not return to the first card",
 			);
+			assert(
+				press(first, "Escape") && document.activeElement === canvas,
+				"Escape must return to the canvas even without a context menu",
+			);
 		},
 		{ folders: [], notes: [note("A.md"), note("B.md")], links: [] },
 	);
@@ -99,6 +103,17 @@ export async function runKeyboardNavigation({ checkGraph }) {
 			const canvas = host.querySelector(".gg-canvas");
 			settings.click();
 			card.focus({ preventScroll: true, focusVisible: true });
+			assert(
+				press(card, "Escape") && document.activeElement === canvas,
+				"Escape from the card did not reach the canvas",
+			);
+			press(canvas, "Escape", { repeat: true });
+			assert(
+				settings.getAttribute("aria-expanded") === "true" &&
+					document.activeElement === canvas,
+				"holding Escape on the canvas also dismissed settings",
+			);
+			card.focus({ preventScroll: true, focusVisible: true });
 			host.style.cssText = "width:300px;height:220px";
 			assert(
 				settings.getAttribute("aria-expanded") === "true" &&
@@ -147,18 +162,33 @@ export async function runKeyboardNavigation({ checkGraph }) {
 			);
 			assert(
 				press(search, "Enter") &&
-					document.activeElement === link("A/one.md"),
+					document.activeElement === link("A/B/two.md") &&
+					opened.path === "A/B/two.md" &&
+					opened.count === 1,
 				"Enter did not focus the first match",
 			);
 			assert(
 				press(document.activeElement, "Enter", { repeat: true }) &&
-					opened.path === "",
+					opened.count === 1,
 				"holding Enter after focusing the search result opened the file",
 			);
 			assert(
 				press(document.activeElement, "ArrowDown") &&
-					document.activeElement === link("A/B/two.md"),
+					document.activeElement === link("A/one.md") &&
+					opened.count === 1,
 				"Down did not move to the next result",
+			);
+			assert(
+				press(document.activeElement, " ") && opened.count === 1,
+				"Space changed the file during search traversal",
+			);
+			assert(
+				press(document.activeElement, "Enter") &&
+					document.activeElement === link("A/one.md") &&
+					opened.path === "A/one.md" &&
+					opened.count === 2 &&
+					opened.search?.isCurrent(),
+				"explicit Enter must open the focused result once",
 			);
 			assert(
 				press(document.activeElement, "Escape") &&
@@ -172,7 +202,10 @@ export async function runKeyboardNavigation({ checkGraph }) {
 				"holding Escape cleared the query without a second press",
 			);
 			assert(
-				press(search, "Escape") && search.value === "",
+				press(search, "Escape") &&
+					search.value === ".md" &&
+					press(search, "Escape") &&
+					search.value === "",
 				"pressing Escape again did not clear the query",
 			);
 			type("one");
@@ -203,6 +236,88 @@ export async function runKeyboardNavigation({ checkGraph }) {
 		},
 	);
 
+	let restore;
+	await checkGraph(
+		"menu dismissal restores a surviving pin, a hidden file's parent or the canvas on deletion",
+		async ({ host, graph }) => {
+			const popup = host.appendChild(document.createElement("button"));
+			const pin = host.querySelector(
+				'[data-note="A/B/two.md"] .gg-note-pin',
+			);
+			const parent = host.querySelector('[data-folder="A/B"]');
+			const layout = { layoutBalance: 0, blockSpacing: 112 };
+			const showMenu = (target) => {
+				target.focus();
+				assert(
+					press(target, "ContextMenu"),
+					"control did not open its menu",
+				);
+				popup.focus();
+			};
+			showMenu(pin);
+			await graph.applyLayoutState(layout, layout, "idle", {
+				fileSortOrder: "name-desc",
+			});
+			restore();
+			assert(
+				document.activeElement === pin,
+				"menu did not return to its pin",
+			);
+			showMenu(pin);
+			await graph.applyLayoutState(layout, layout, "idle", {
+				foldedFolders: ["A/B"],
+			});
+			assert(
+				document.activeElement === popup,
+				"folding stole focus from the menu",
+			);
+			restore();
+			assert(
+				parent.contains(document.activeElement) &&
+					document.activeElement.matches(
+						'[data-display-mode="folded"]',
+					),
+				"menu did not return to the nearest visible folder",
+			);
+			const mode = parent.querySelector('[data-display-mode="compact"]');
+			showMenu(mode);
+			await graph.applyLayoutState(layout, layout, "idle", {
+				foldedFolders: [],
+			});
+			restore();
+			assert(
+				document.activeElement === mode,
+				"folder menu lost the invoking control after a display change",
+			);
+			const file = host.querySelector(
+				'[data-note="A/B/two.md"] .gg-note-link',
+			);
+			showMenu(file);
+			await graph.setData({
+				folders: ["A/B"],
+				notes: [note("A/one.md")],
+				links: [],
+			});
+			restore();
+			assert(
+				document.activeElement === host.querySelector(".gg-canvas"),
+				"menu treated a deleted file as a folded descendant",
+			);
+			showMenu(parent.querySelector(".gg-folder-label"));
+			graph.dispose();
+			restore();
+			assert(
+				document.activeElement === popup,
+				"a disposed graph reclaimed focus",
+			);
+		},
+		undefined,
+		{
+			contextMenu: (_target, anchor) => {
+				restore = anchor.keyboard.restore;
+			},
+		},
+	);
 	const menus = [];
 	await checkGraph(
 		"keyboard context menu targets a file, an empty folder and the canvas",

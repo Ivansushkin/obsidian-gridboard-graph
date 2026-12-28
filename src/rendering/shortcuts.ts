@@ -68,7 +68,7 @@ interface ShortcutReference {
 export const GRAPH_SHORTCUT_REFERENCE: readonly ShortcutReference[] = [
 	{ label: "shortcutMove", keys: ["Shift + D&D"], featured: true },
 	graphShortcut("fit"),
-	graphShortcut("fitPins"),
+	{ ...graphShortcut("fitPins"), label: "shortcutFitSelection" },
 	graphShortcut("clearPins"),
 	{
 		label: "shortcutFocusSearch",

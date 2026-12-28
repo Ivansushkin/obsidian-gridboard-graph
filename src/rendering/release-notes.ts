@@ -4,16 +4,21 @@ import type { GraphDom } from "./dom";
 const CHANGELOG_URL =
 	"https://github.com/Ivansushkin/obsidian-gridboard-graph/blob/main/CHANGELOG.md";
 
+interface ReleaseSection {
+	title: string;
+	points: readonly string[];
+}
+
 export interface ReleaseNotes {
 	version: string;
-	en: readonly string[];
-	ru: readonly string[];
+	en: readonly ReleaseSection[];
+	ru: readonly ReleaseSection[];
 }
 
 export interface LocalizedReleaseNotes {
 	version: string;
 	language: "en" | "ru";
-	points: readonly string[];
+	sections: readonly ReleaseSection[];
 }
 
 /** A release with no user-facing changes has no panel in the plugin or preview. */
@@ -25,14 +30,14 @@ export function localizeReleaseNotes(
 		return;
 	}
 	const language = locale === "ru" ? "ru" : "en";
-	return { version: notes.version, language, points: notes[language] };
+	return { version: notes.version, language, sections: notes[language] };
 }
 
-/** Render the release list and its fixed footer independently of automatic display. */
+/** Render the release sections and keep the changelog link outside the scroll area. */
 export class ReleaseNotesPanel {
 	private readonly changelog: HTMLAnchorElement;
 	private readonly changelogLabel: HTMLSpanElement;
-	private readonly list: HTMLElement;
+	private readonly body: HTMLElement;
 	private notes?: LocalizedReleaseNotes;
 
 	get version(): string | undefined {
@@ -41,11 +46,16 @@ export class ReleaseNotesPanel {
 
 	constructor(
 		private readonly dom: GraphDom,
-		panel: { element: HTMLElement; body: HTMLElement },
+		panel: {
+			element: HTMLElement;
+			body: HTMLElement;
+			heading: HTMLElement;
+		},
 		private readonly t: Translate,
 	) {
-		this.list = panel.body;
-		this.list.tabIndex = 0;
+		this.body = panel.body;
+		this.body.tabIndex = 0;
+		this.body.setAttribute("aria-labelledby", panel.heading.id);
 		const footer = dom.html(
 			"footer",
 			"gg-release-notes-footer",
@@ -70,19 +80,31 @@ export class ReleaseNotesPanel {
 		const previous = this.notes;
 		this.notes = notes;
 		if (
-			notes.points !== previous?.points ||
+			notes.sections !== previous?.sections ||
 			notes.language !== previous.language
 		) {
-			this.list.lang = notes.language;
-			this.list.replaceChildren();
-			for (const point of notes.points) {
+			this.body.lang = notes.language;
+			this.body.replaceChildren();
+			for (const { title, points } of notes.sections) {
 				this.dom.html(
-					"li",
-					"gg-release-notes-point",
-					this.list,
-				).textContent = point;
+					"h3",
+					"gg-release-notes-title",
+					this.body,
+				).textContent = title;
+				const list = this.dom.html(
+					"ul",
+					"gg-release-notes-list",
+					this.body,
+				);
+				for (const point of points) {
+					this.dom.html(
+						"li",
+						"gg-release-notes-point",
+						list,
+					).textContent = point;
+				}
 			}
-			this.list.scrollTop = 0;
+			this.body.scrollTop = 0;
 		}
 	}
 

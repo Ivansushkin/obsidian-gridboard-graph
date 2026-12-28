@@ -1,4 +1,4 @@
-import type { FileSortOrder } from "./file-sort";
+import type { GridPreferences, LayoutOptions } from "../settings/model";
 
 export interface GraphNote {
 	id: string;
@@ -9,6 +9,7 @@ export interface GraphNote {
 	ctime?: number;
 	siblingIndex?: number;
 	hasNoteProperties?: boolean;
+	cardSize?: { listHeight: number; squareSize: number };
 }
 
 export interface GraphLink {
@@ -72,8 +73,11 @@ export function isGridCard(mode: CardMode): boolean {
 export const SQUARE_GRID = {
 	gap: 12,
 	expanded: 88,
+	titleOnly: 120,
+	withProperties: 152,
 	collapsed: 63,
 };
+export const NOTE_PROPERTIES_WIDTH = 260;
 
 export interface GridNote extends GraphNote {
 	width: number;
@@ -155,9 +159,15 @@ export function comparePaths(a: string, b: string): number {
 
 /** Own a canonical snapshot with the last description per note and valid directed links. */
 export function normalizeGraphData(data: GraphData): GraphData {
-	const notes = [
-		...new Map(data.notes.map((note) => [note.id, { ...note }])).values(),
-	].sort((a, b) => comparePaths(a.id, b.id));
+	const byId = new Map<string, GraphNote>();
+	for (const note of data.notes) {
+		const copy = { ...note };
+		if (note.cardSize) {
+			copy.cardSize = { ...note.cardSize };
+		}
+		byId.set(note.id, copy);
+	}
+	const notes = [...byId.values()].sort((a, b) => comparePaths(a.id, b.id));
 	const outgoing = new Map(notes.map(({ id }) => [id, new Set<string>()]));
 	const links: GraphLink[] = [];
 	for (const { source, target } of data.links) {
@@ -197,15 +207,46 @@ export interface BlockSpacing {
 	edgePadding: number;
 }
 
+/** Resolve folder overrides once per pass through a snapshot. */
+export function gridModeFor(grid: GridPreferences): (path: string) => boolean {
+	const exceptions = new Set(grid.exceptions);
+	return (path) => grid.enabled !== exceptions.has(path);
+}
+
 /** Compare snapshots, optionally considering only metadata used by the current layout. */
 export function sameGraphData(
 	a: GraphData,
 	b: GraphData,
-	order?: FileSortOrder,
-	compareNoteProperties = true,
+	options?: Pick<
+		LayoutOptions,
+		"fileSortOrder" | "showNoteProperties" | "grid"
+	>,
 ): boolean {
 	if (a === b) {
 		return true;
+	}
+	const order = options?.fileSortOrder;
+	const useGrid = options?.showNoteProperties && gridModeFor(options.grid);
+	function sameCard(note: GraphNote, other: GraphNote): boolean {
+		if (useGrid === false) {
+			return true;
+		}
+		if (
+			Boolean(note.hasNoteProperties) !== Boolean(other.hasNoteProperties)
+		) {
+			return false;
+		}
+		if (note.cardSize === other.cardSize) {
+			return true;
+		}
+		if (useGrid) {
+			const key = useGrid(note.folder) ? "squareSize" : "listHeight";
+			return note.cardSize?.[key] === other.cardSize?.[key];
+		}
+		return (
+			note.cardSize?.listHeight === other.cardSize?.listHeight &&
+			note.cardSize?.squareSize === other.cardSize?.squareSize
+		);
 	}
 	const compareName =
 		order === undefined ||
@@ -227,9 +268,7 @@ export function sameGraphData(
 				(!compareName || note.basename === other.basename) &&
 				(!compareModified || note.mtime === other.mtime) &&
 				(!compareCreated || note.ctime === other.ctime) &&
-				(!compareNoteProperties ||
-					Boolean(note.hasNoteProperties) ===
-						Boolean(other.hasNoteProperties)) &&
+				sameCard(note, other) &&
 				note.siblingIndex === other.siblingIndex
 			);
 		}) &&

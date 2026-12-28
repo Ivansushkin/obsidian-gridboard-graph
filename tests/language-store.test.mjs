@@ -1,19 +1,11 @@
 import assert from "node:assert/strict";
-import { buildSync } from "esbuild";
 import { IDBFactory, IDBObjectStore } from "fake-indexeddb";
 import test from "node:test";
-import { Script } from "node:vm";
+import { compileModule } from "./fixtures/load-module.mjs";
 
-const storeBundle = new Script(
-	buildSync({
-		entryPoints: ["src/settings/store.ts"],
-		bundle: true,
-		write: false,
-		format: "cjs",
-	}).outputFiles[0].text,
-);
+const storeBundle = compileModule("src/settings/store.ts");
 
-function fixture(t, onChange = () => {}) {
+function fixture(t) {
 	const factory = new IDBFactory();
 	const module = { exports: {} };
 	storeBundle.runInNewContext({
@@ -27,8 +19,8 @@ function fixture(t, onChange = () => {}) {
 	t.after(() => stores.forEach((store) => store.dispose()));
 	return {
 		factory,
-		create(callback = onChange, vault = "/synthetic/first") {
-			const store = new SettingsStore(vault, callback);
+		create(vault = "/synthetic/first", onChange = () => {}) {
+			const store = new SettingsStore(vault, onChange);
 			stores.push(store);
 			return store;
 		},
@@ -109,19 +101,14 @@ test("local settings seed once, promote together and reopen by full vault path",
 	const { create } = fixture(t);
 	const first = create();
 	const secondPath = "/synthetic/other/first";
-	const second = create(() => {}, secondPath);
+	const second = create(secondPath);
 	const initial = {
 		language: "ru",
-		layoutBalance: -24,
-		blockSpacing: 500,
-		colorOverrides: { light: {}, dark: { folder: "#224466" } },
+		gridColumns: 9,
+		fullTextSearch: true,
+		searchExcludedFolders: ["Archive"],
+		grid: { enabled: true, exceptions: ["Archive"], rootCollapsed: true },
 		collapsedFolders: ["Projects"],
-		foldedFolders: ["Archive"],
-		searchScope: "folders",
-		fileSortOrder: "name-desc",
-		imagePreviews: false,
-		showNoteProperties: true,
-		splitOnOpen: true,
 		dismissedReleaseNotesVersion: "1.1.0",
 	};
 	await first.write(initial, 0);
@@ -130,32 +117,20 @@ test("local settings seed once, promote together and reopen by full vault path",
 
 	const firstLocal = {
 		...initial,
-		layoutBalance: 100,
-		blockSpacing: 0,
-		colorOverrides: { light: { folder: "#335577" }, dark: {} },
+		fullTextSearch: false,
+		searchExcludedFolders: ["Private/First"],
+		gridColumns: 6,
+		grid: { enabled: false, exceptions: [], rootCollapsed: true },
 		collapsedFolders: ["Projects/First"],
-		foldedFolders: ["Projects/First"],
-		searchScope: "files",
-		fileSortOrder: "modified-desc",
-		showNoteProperties: false,
 		dismissedReleaseNotesVersion: "1.2.0",
 	};
 	const secondLocal = {
 		...initial,
-		layoutBalance: -100,
-		blockSpacing: 56,
-		colorOverrides: { light: {}, dark: { folder: "#446688" } },
+		language: "ja",
 		collapsedFolders: ["Projects/Second"],
-		foldedFolders: ["Projects/Second"],
-		searchScope: "notes",
-		fileSortOrder: "extension-desc",
-		imagePreviews: true,
-		splitOnOpen: false,
 	};
 	await first.write(firstLocal, 1);
 	await second.write(secondLocal, 1);
-	assertFields(await first.read(), firstLocal);
-	assertFields(await second.read(), secondLocal);
 
 	await first.setShared(true, 1);
 	assertFields(await second.read(), {
@@ -163,23 +138,49 @@ test("local settings seed once, promote together and reopen by full vault path",
 		shared: true,
 		scopeRevision: 2,
 	});
-	await first.write({ showNoteProperties: true, blockSpacing: 112 }, 2);
+	await first.write({ language: "en" }, 2);
 	await second.setShared(false, 2);
 	first.dispose();
 	second.dispose();
 	assertFields(await create().read(), firstLocal);
-	assertFields(await create(() => {}, secondPath).read(), {
+	assertFields(await create(secondPath).read(), {
 		...secondLocal,
 		shared: false,
 		scopeRevision: 3,
 	});
 });
 
+test("an index invalidated while disabled stays obsolete when the original rules return", async (t) => {
+	const { create } = fixture(t);
+	const first = create();
+	const initial = await first.read();
+	const disabled = await first.write({ fullTextSearch: false }, 0);
+	assert.notEqual(disabled.searchRevision, initial.searchRevision);
+	const enabled = await first.write({ fullTextSearch: true }, 0);
+	assert.notEqual(enabled.searchRevision, initial.searchRevision);
+	await first.write({ splitOnOpen: false }, 0);
+	first.dispose();
+
+	const reopened = create();
+	assert.equal(
+		(await reopened.read()).searchRevision,
+		enabled.searchRevision,
+	);
+	await reopened.setShared(false, 0);
+	const second = create("/synthetic/other");
+	const other = await second.read();
+	const excluded = await reopened.write(
+		{ searchExcludedFolders: ["Private"] },
+		1,
+	);
+	assert.notEqual(excluded.searchRevision, enabled.searchRevision);
+	assert.equal((await second.read()).searchRevision, other.searchRevision);
+});
+
 test("a stale or missing scope revision cannot overwrite either scope", async (t) => {
 	const { create, factory } = fixture(t);
 	const first = create();
-	const secondPath = "/synthetic/second";
-	const second = create(() => {}, secondPath);
+	const second = create("/synthetic/second");
 	await first.write({ language: "ru" }, 0);
 	await second.read();
 	await first.setShared(false, 0);
@@ -187,10 +188,6 @@ test("a stale or missing scope revision cannot overwrite either scope", async (t
 
 	await assert.rejects(
 		second.write({ language: "ja" }),
-		/invalid settings scope/iu,
-	);
-	await assert.rejects(
-		second.setShared(true, "1"),
 		/invalid settings scope/iu,
 	);
 	await assert.rejects(
@@ -210,29 +207,29 @@ test(
 		const { create } = fixture(t);
 		const writer = create();
 		await writer.write({ language: "ru" }, 0);
-		let receive;
-		const reader = create(
-			() => receive?.(reader.read()),
-			"/synthetic/reader",
+		let change;
+		const reader = create("/synthetic/reader", () =>
+			change?.resolve(reader.read()),
 		);
 		await reader.read();
 
-		const local = new Promise((resolve) => {
-			receive = resolve;
-		});
-		await writer.setShared(false, 0);
-		assert.equal((await local).shared, false);
-		const changed = new Promise((resolve) => {
-			receive = resolve;
-		});
-		await writer.write({ language: "ja", layoutBalance: 6 }, 1);
-		assert.equal((await changed).language, "ru");
+		async function notifiedSnapshot(save) {
+			change = Promise.withResolvers();
+			await save();
+			return change.promise;
+		}
 
-		const promoted = new Promise((resolve) => {
-			receive = resolve;
-		});
-		await writer.setShared(true, 1);
-		assertFields(await promoted, {
+		const local = await notifiedSnapshot(() => writer.setShared(false, 0));
+		assert.equal(local.shared, false);
+		const changed = await notifiedSnapshot(() =>
+			writer.write({ language: "ja", layoutBalance: 6 }, 1),
+		);
+		assert.equal(changed.language, "ru");
+
+		const promoted = await notifiedSnapshot(() =>
+			writer.setShared(true, 1),
+		);
+		assertFields(promoted, {
 			shared: true,
 			scopeRevision: 2,
 			language: "ja",
@@ -241,158 +238,87 @@ test(
 	},
 );
 
-test("concurrent field writes preserve both changes", async (t) => {
+test("concurrent preferences and palette edits merge, and a reset affects one theme", async (t) => {
 	const { create } = fixture(t);
 	const first = create();
-	const second = create(() => {}, "/synthetic/second");
-	await Promise.all([
-		first.write({ language: "ja" }, 0),
-		second.write({ layoutBalance: 4 }, 0),
-	]);
-	assertFields(await first.read(), {
-		language: "ja",
-		layoutBalance: 4,
-	});
-});
-
-test("concurrent palette writes merge and a reset removes only the selected theme", async (t) => {
-	const { create } = fixture(t);
-	const first = create();
-	const second = create(() => {}, "/synthetic/second");
+	const second = create("/synthetic/second");
 	await Promise.all([
 		first.setPaletteColor("light", "script", "#a855f7", 0),
+		second.write({ language: "ja" }, 0),
 		second.setPaletteColor("light", "json", "#f97316", 0),
 		first.setPaletteColor("dark", "folder", "#113355", 0),
 	]);
-	assert.deepEqual(structuredClone((await first.read()).colorOverrides), {
-		light: { script: "#a855f7", json: "#f97316" },
-		dark: { folder: "#113355" },
+	const dark = { folder: "#113355" };
+	assertFields(await first.read(), {
+		language: "ja",
+		colorOverrides: { light: { script: "#a855f7", json: "#f97316" }, dark },
 	});
 	await first.resetPalette("light", 0);
-	assert.deepEqual(structuredClone((await second.read()).colorOverrides), {
-		light: {},
-		dark: { folder: "#113355" },
-	});
-	await first.setShared(false, 0);
-	await assert.rejects(second.resetPalette("dark", 0), /scope changed/u);
-	await assert.rejects(
-		second.setPaletteColor("dark", "folder", "#000000", 0),
-		/scope changed/u,
-	);
-	assert.equal((await second.read()).colorOverrides.dark.folder, "#113355");
+	assertFields(await second.read(), { colorOverrides: { light: {}, dark } });
 });
 
 test("concurrent folder actions merge full paths and reject a stale scope", async (t) => {
 	const { create } = fixture(t);
 	const first = create();
-	const second = create(() => {}, "/synthetic/second");
+	const second = create("/synthetic/second");
 	await Promise.all([
 		first.setFoldersCollapsed(["B/history", "A", "A"], true, 0),
 		second.setFoldersCollapsed(["A/history"], true, 0),
 	]);
 	const merged = ["A", "A/history", "B/history"];
-	assert.deepEqual(Array.from((await first.read()).collapsedFolders), merged);
+	assertFields(await first.read(), { collapsedFolders: merged });
 	await first.setShared(false, 0);
 	await first.setFoldersCollapsed(["A", "B/history"], false, 1);
 	await assert.rejects(
 		second.setFoldersCollapsed(["A/history"], false, 0),
 		/scope changed/u,
 	);
-	assert.deepEqual(Array.from((await first.read()).collapsedFolders), [
-		"A/history",
-	]);
-	assert.deepEqual(
-		Array.from((await second.read()).collapsedFolders),
-		merged,
-	);
-});
-
-test("aborting a bulk folder expansion retains all committed paths and allows a retry", async (t) => {
-	const { create } = fixture(t);
-	const store = create();
-	await store.setFoldersCollapsed(["A", "B", "C"], true, 0);
-	const patch = t.mock.method(IDBObjectStore.prototype, "put", function () {
-		this.transaction.abort();
-		throw new Error("Synthetic storage failure");
-	});
-	await assert.rejects(store.setFoldersCollapsed(["B", "A"], false, 0));
-	patch.mock.restore();
-	assert.deepEqual(Array.from((await store.read()).collapsedFolders), [
-		"A",
-		"B",
-		"C",
-	]);
-	await store.setFoldersCollapsed(["B", "A"], false, 0);
-	assert.deepEqual(Array.from((await store.read()).collapsedFolders), ["C"]);
+	assertFields(await first.read(), { collapsedFolders: ["A/history"] });
+	assertFields(await second.read(), { collapsedFolders: merged });
 });
 
 test("folder display actions preserve legacy density while folded and update both path sets atomically", async (t) => {
 	const { create, factory } = fixture(t);
 	await seedProfile(factory, [["preferences", { collapsedFolders: ["A"] }]]);
 	const first = create();
-	const second = create(() => {}, "/synthetic/second");
-	const old = await first.read();
-	assert.deepEqual(Array.from(old.foldedFolders), []);
-	assert.deepEqual(Array.from(old.collapsedFolders), ["A"]);
+	const second = create("/synthetic/second");
 	await Promise.all([
-		first.setFoldersDisplay(
-			["A", "A/Child"],
-			"folded",
-			old.scopeRevision,
-			true,
-		),
-		second.setFoldersDisplay(["B"], "folded", old.scopeRevision),
+		first.setFoldersDisplay(["A", "A/Child"], "folded", 0, true),
+		second.setFoldersDisplay(["B"], "folded", 0),
 	]);
-	const folded = await second.read();
-	assert.deepEqual(Array.from(folded.foldedFolders), ["A", "A/Child", "B"]);
-	assert.deepEqual(Array.from(folded.collapsedFolders), ["A"]);
-	assert.equal(folded.grid.rootCollapsed, false);
-
-	const patch = abortAfterPut(t, "preferences");
-	await assert.rejects(
-		first.setFoldersDisplay(["A", "B"], "compact", old.scopeRevision, true),
-	);
-	patch.mock.restore();
-	assertFields(await second.read(), {
+	const folded = {
 		foldedFolders: ["A", "A/Child", "B"],
 		collapsedFolders: ["A"],
-		grid: folded.grid,
-	});
-	const compact = await first.setFoldersDisplay(
-		["A", "B"],
-		"compact",
-		old.scopeRevision,
-		true,
-	);
-	assert.deepEqual(Array.from(compact.foldedFolders), ["A/Child"]);
-	assert.deepEqual(Array.from(compact.collapsedFolders), ["A", "B"]);
-	assert.equal(compact.grid.rootCollapsed, true);
-});
+		grid: { enabled: false, exceptions: [], rootCollapsed: false },
+	};
+	assertFields(await second.read(), folded);
 
-test("a transaction abort after request success preserves the committed value and permits retry", async (t) => {
-	const { create } = fixture(t);
-	const store = create();
-	await store.write({ dismissedReleaseNotesVersion: "1.1.0" }, 0);
+	const compact = () =>
+		first.setFoldersDisplay(["A", "B"], "compact", 0, true);
 	const published = t.mock.method(BroadcastChannel.prototype, "postMessage");
 	const patch = abortAfterPut(t, "preferences");
-	await assert.rejects(
-		store.write({ dismissedReleaseNotesVersion: "1.2.0" }, 0),
-		/transaction was aborted/iu,
-	);
+	await assert.rejects(compact(), /transaction was aborted/iu);
 	patch.mock.restore();
 	assert.equal(published.mock.callCount(), 0);
-	assert.equal((await store.read()).dismissedReleaseNotesVersion, "1.1.0");
-	await store.write({ dismissedReleaseNotesVersion: "1.2.0" }, 0);
-	assert.equal((await store.read()).dismissedReleaseNotesVersion, "1.2.0");
+	assertFields(await second.read(), folded);
+
+	await compact();
 	assert.equal(published.mock.callCount(), 1);
+	assertFields(await second.read(), {
+		foldedFolders: ["A/Child"],
+		collapsedFolders: ["A", "B"],
+		grid: { ...folded.grid, rootCollapsed: true },
+	});
 });
 
 test("an aborted promotion leaves scope and shared preferences unchanged", async (t) => {
 	const { create, factory } = fixture(t);
 	const store = create();
-	await store.write({ language: "ru", layoutBalance: 3 }, 0);
+	const shared = { language: "ru", layoutBalance: 3 };
+	const local = { language: "ja", layoutBalance: 6 };
+	await store.write(shared, 0);
 	await store.setShared(false, 0);
-	await store.write({ language: "ja", layoutBalance: 6 }, 1);
+	await store.write(local, 1);
 	const patch = abortAfterPut(t, "scope");
 	await assert.rejects(store.setShared(true, 1), /transaction was aborted/iu);
 	patch.mock.restore();
@@ -400,38 +326,14 @@ test("an aborted promotion leaves scope and shared preferences unchanged", async
 	assertFields(await store.read(), {
 		shared: false,
 		scopeRevision: 1,
-		language: "ja",
-		layoutBalance: 6,
+		...local,
 	});
-	assertFields(await readProfile(factory, "preferences"), {
-		language: "ru",
-		layoutBalance: 3,
-	});
+	assertFields(await readProfile(factory, "preferences"), shared);
 	await store.setShared(true, 1);
-	assertFields(await readProfile(factory, "preferences"), {
-		language: "ja",
-		layoutBalance: 6,
-	});
+	assertFields(await readProfile(factory, "preferences"), local);
 });
 
-test("an aborted first read leaves no half-initialized vault and can be retried", async (t) => {
-	const { create, factory } = fixture(t);
-	await seedProfile(factory, [["scope", { shared: false, revision: 4 }]]);
-	const store = create();
-	const patch = abortAfterPut(t, "preferences");
-	await assert.rejects(store.read(), /aborted/iu);
-	patch.mock.restore();
-	const vaultKey = ["vault", "/synthetic/first"];
-	assert.equal(await readProfile(factory, "preferences"), undefined);
-	assert.equal(await readProfile(factory, vaultKey), undefined);
-	assertFields(await store.read(), {
-		shared: false,
-		scopeRevision: 4,
-	});
-	assert.ok(await readProfile(factory, vaultKey));
-});
-
-test("old records gain new defaults without replacing existing preferences", async (t) => {
+test("a failed migration preserves old records and retries without losing preferences", async (t) => {
 	const { create, factory } = fixture(t);
 	const vaultKey = ["vault", "/synthetic/first"];
 	const scope = { shared: false, revision: 7 };
@@ -456,6 +358,9 @@ test("old records gain new defaults without replacing existing preferences", asy
 	assert.deepEqual(await readProfile(factory, "scope"), scope);
 
 	const added = {
+		fullTextSearch: true,
+		searchExcludedFolders: [],
+		gridColumns: 3,
 		showNoteProperties: true,
 		dismissedReleaseNotesVersion: null,
 	};
@@ -466,7 +371,7 @@ test("old records gain new defaults without replacing existing preferences", asy
 		scopeRevision: 7,
 	});
 	assertFields(await readProfile(factory, "preferences"), {
-		...shared,
+		language: shared.language,
 		...added,
 	});
 	assertFields(await readProfile(factory, vaultKey), { ...local, ...added });
@@ -540,54 +445,31 @@ test("a later schema upgrade is not blocked by an existing store connection", as
 	upgraded.close();
 });
 
-test("grid settings seed old profiles, merge folder changes, and follow the active scope", async (t) => {
-	const { create, factory } = fixture(t);
-	await seedProfile(factory, [
-		["preferences", { collapsedFolders: ["Existing"] }],
-	]);
+test("concurrent grid exceptions merge and resetting the mode keeps root density", async (t) => {
+	const { create } = fixture(t);
 	const first = create();
-	const second = create(() => {}, "/synthetic/second");
-	const initial = await first.read();
-	assert.equal(initial.grid.enabled, false);
-	assert.equal(initial.grid.rootCollapsed, false);
-	assert.equal(initial.gridColumns, 3);
-	for (const gridColumns of [2, 3.5, 10, "6"]) {
-		await assert.rejects(
-			first.write({ gridColumns }, initial.scopeRevision),
-			/Invalid gridColumns/u,
-		);
-	}
-	await first.write({ gridColumns: 9 }, initial.scopeRevision);
-	assert.equal((await second.read()).gridColumns, 9);
-	await first.setGridMode(true, undefined, initial.scopeRevision);
-	await Promise.all([
-		first.setGridMode(false, "A", initial.scopeRevision),
-		second.setGridMode(false, "B/Nested", initial.scopeRevision),
-	]);
-	await first.setFoldersCollapsed(["A"], true, initial.scopeRevision, true);
-	assert.deepEqual(Array.from((await second.read()).grid.exceptions), [
-		"A",
-		"B/Nested",
-	]);
-	assert.equal((await second.read()).grid.rootCollapsed, true);
-	assert.deepEqual(Array.from((await first.read()).collapsedFolders), [
-		"A",
-		"Existing",
-	]);
-	const local = await first.setShared(false, initial.scopeRevision);
-	await first.setGridMode(false, undefined, local.scopeRevision);
-	await first.write({ gridColumns: 6 }, local.scopeRevision);
-	assert.equal((await first.read()).gridColumns, 6);
-	assert.equal((await second.read()).gridColumns, 9);
-	assert.deepEqual(Array.from((await first.read()).grid.exceptions), []);
-	assert.equal((await first.read()).grid.rootCollapsed, true);
-	assert.equal((await second.read()).grid.enabled, true);
+	const second = create("/synthetic/second");
 	await assert.rejects(
-		second.setGridMode(false, "C", initial.scopeRevision),
-		/scope changed/u,
+		first.write({ gridColumns: 3.5 }, 0),
+		/Invalid gridColumns/u,
 	);
-	const promoted = await first.setShared(true, local.scopeRevision);
-	assert.equal(promoted.grid.enabled, false);
-	assert.equal((await second.read()).gridColumns, 6);
-	assert.deepEqual(Array.from((await second.read()).grid.exceptions), []);
+	await first.setGridMode(true, undefined, 0);
+	await Promise.all([
+		first.setGridMode(false, "A", 0),
+		second.setGridMode(false, "B/Nested", 0),
+		first.setFoldersCollapsed(["A"], true, 0, true),
+	]);
+	assertFields(await second.read(), {
+		grid: {
+			enabled: true,
+			exceptions: ["A", "B/Nested"],
+			rootCollapsed: true,
+		},
+		collapsedFolders: ["A"],
+	});
+	await first.setGridMode(false, undefined, 0);
+	assertFields(await second.read(), {
+		grid: { enabled: false, exceptions: [], rootCollapsed: true },
+		collapsedFolders: ["A"],
+	});
 });

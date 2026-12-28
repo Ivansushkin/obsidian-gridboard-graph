@@ -30,6 +30,7 @@ let nextToggleDescriptionId = 0;
 export class GridBoardSettingsTab extends PluginSettingTab {
 	private refreshOnOpen = true;
 	private renderRevision = 0;
+	private editingExclusions?: number;
 	private palette?: PaletteControls;
 	private paletteHeading?: Setting;
 	private readonly controls = new Set<() => void>();
@@ -37,6 +38,7 @@ export class GridBoardSettingsTab extends PluginSettingTab {
 		plugin: Plugin,
 		private readonly state: SettingsController,
 		private readonly t: Translate,
+		private readonly rebuildSearch: () => void,
 	) {
 		super(plugin.app, plugin);
 	}
@@ -44,21 +46,26 @@ export class GridBoardSettingsTab extends PluginSettingTab {
 	hide(): void {
 		this.state.cancelLayoutPreview(this);
 		this.refreshOnOpen = true;
+		this.editingExclusions = undefined;
 		this.renderRevision++;
 		this.controls.clear();
 		this.disposePalette();
 		super.hide();
 	}
 
-	/** Preserve native slider capture while a layout edit is active. */
+	/** Keep active drafts and native slider capture across external updates. */
 	update(): void {
-		if (this.state.hasLayoutPreview) {
+		if (
+			this.state.hasLayoutPreview ||
+			this.editingExclusions === this.state.settingsScopeRevision
+		) {
 			this.syncPalette();
 			for (const control of this.controls) {
 				control();
 			}
 			return;
 		}
+		this.editingExclusions = undefined;
 		this.renderRevision++;
 		this.controls.clear();
 		this.disposePalette();
@@ -188,6 +195,42 @@ export class GridBoardSettingsTab extends PluginSettingTab {
 			},
 			{
 				type: "group",
+				heading: this.t("settingsSearch"),
+				items: [
+					this.toggleSetting(
+						"fullTextSearch",
+						(value) => this.state.setFullTextSearch(value),
+						"fullTextSearchDescription",
+					),
+					this.exclusionsSetting(),
+					{
+						name: this.t("searchRebuild"),
+						render: (setting) => {
+							setting.addButton((button) => {
+								this.trackControl(
+									setting,
+									"searchRebuild",
+									undefined,
+									() => {
+										button
+											.setButtonText(
+												this.t("searchRebuild"),
+											)
+											.setDisabled(
+												!this.state.fullTextSearch ||
+													!this.state.settingsReady ||
+													this.state.settingsBusy,
+											);
+									},
+								);
+								button.onClick(this.rebuildSearch);
+							});
+						},
+					},
+				],
+			},
+			{
+				type: "group",
 				heading: this.t("settingsColors"),
 				items: [
 					{
@@ -230,9 +273,80 @@ export class GridBoardSettingsTab extends PluginSettingTab {
 		];
 	}
 
+	/** Refresh committed exclusions without replacing a draft from this scope. */
+	private exclusionsSetting(): SettingDefinitionRender {
+		const key = "searchExcludedFolders";
+		const description = "searchExcludedFoldersDescription";
+		return {
+			name: this.t(key),
+			desc: this.t(description),
+			render: (setting) => {
+				const revision = this.renderRevision;
+				const scope = this.state.settingsScopeRevision;
+				setting.addTextArea((input) => {
+					const element = input.inputEl;
+					element.rows = 4;
+					this.trackControl(setting, key, description, () => {
+						element.setAttribute("aria-label", this.t(key));
+						if (this.editingExclusions !== scope) {
+							input.setValue(
+								this.state.searchExcludedFolders.join("\n"),
+							);
+						}
+						input.setDisabled(
+							!this.state.settingsReady ||
+								this.state.settingsBusy,
+						);
+					});
+					element.addEventListener("input", () => {
+						if (revision === this.renderRevision) {
+							this.editingExclusions = scope;
+						}
+					});
+					element.addEventListener("blur", () => {
+						if (
+							revision === this.renderRevision &&
+							this.editingExclusions === scope
+						) {
+							this.editingExclusions = undefined;
+							this.update();
+						}
+					});
+					element.addEventListener("change", () => {
+						if (
+							scope !== this.state.settingsScopeRevision ||
+							revision !== this.renderRevision ||
+							!element.isConnected
+						) {
+							return;
+						}
+						this.editingExclusions = undefined;
+						const paths = input
+							.getValue()
+							.split(/\r?\n/)
+							.map((line) =>
+								line
+									.trim()
+									.replace(/\\/g, "/")
+									.split("/")
+									.filter(Boolean)
+									.join("/"),
+							)
+							.filter(Boolean);
+						void this.state.setSearchExcludedFolders(paths);
+					});
+				});
+			},
+		};
+	}
+
 	/** Bind a switch to committed state and discard events from old renders. */
 	private toggleSetting(
-		key: "imagePreviews" | "showNoteProperties" | "splitOnOpen",
+		key:
+			| "imagePreviews"
+			| "showNoteProperties"
+			| "splitOnOpen"
+			| "fullTextSearch",
 		save: (value: boolean) => Promise<void>,
 		description?: keyof Messages,
 	): SettingDefinitionRender {

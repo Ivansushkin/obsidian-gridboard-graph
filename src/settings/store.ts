@@ -1,5 +1,7 @@
+import { DatabaseConnection } from "../database";
 import {
 	normalizePreferences,
+	sameFolderPaths,
 	updateCollapsedFolders,
 	updateFolderDisplay,
 	updateGridMode,
@@ -23,13 +25,56 @@ const PREFERENCES = "preferences";
 const CHANNEL = "gridboard:settings";
 const CHANGE_MESSAGE = "settings-changed";
 
+function readRevision(value: unknown): number {
+	return typeof value === "number" &&
+		Number.isSafeInteger(value) &&
+		value >= 0
+		? value
+		: 0;
+}
+
+function advanceRevision(current: number, changed: boolean): number {
+	const next = changed ? current + 1 : current;
+	if (!Number.isSafeInteger(next)) {
+		throw new Error("Settings revision is exhausted");
+	}
+	return next;
+}
+
+/** The cache generation belongs to the stored scope and is never user-editable. */
+function storedPreferences(value: unknown) {
+	const revision = (value as { searchRevision?: unknown } | null)
+		?.searchRevision;
+	return {
+		...normalizePreferences(value),
+		searchRevision: readRevision(revision),
+	};
+}
+
+/** A disabled and re-enabled index must stay obsolete even if clearing it failed. */
+function mergePreferences(
+	current: ReturnType<typeof storedPreferences>,
+	update: Partial<GraphPreferences>,
+) {
+	const next = { ...current, ...update };
+	next.searchRevision = advanceRevision(
+		current.searchRevision,
+		next.fullTextSearch !== current.fullTextSearch ||
+			!sameFolderPaths(
+				next.searchExcludedFolders,
+				current.searchExcludedFolders,
+			),
+	);
+	return next;
+}
+
 /** Persist all preferences in one atomic profile-wide or vault-specific scope. */
 export class SettingsStore {
 	private readonly channel = new BroadcastChannel(CHANNEL);
 	private readonly transactions = new Set<IDBTransaction>();
-	private database?: Promise<IDBDatabase>;
-	private connection?: IDBDatabase;
-	private cancelOpening?: () => void;
+	private readonly database = new DatabaseConnection(DATABASE, (db) => {
+		db.createObjectStore(SETTINGS);
+	});
 	private disposed = false;
 
 	constructor(
@@ -172,8 +217,6 @@ export class SettingsStore {
 		}
 		this.disposed = true;
 		this.channel.close();
-		this.cancelOpening?.();
-		this.cancelOpening = undefined;
 		for (const transaction of this.transactions) {
 			try {
 				transaction.abort();
@@ -182,77 +225,7 @@ export class SettingsStore {
 			}
 		}
 		this.transactions.clear();
-		this.connection?.close();
-		this.connection = undefined;
-		this.database = undefined;
-	}
-
-	/** Retry failed opens and close connections that arrive after disposal or a blocked upgrade. */
-	private open(): Promise<IDBDatabase> {
-		if (this.disposed) {
-			return Promise.reject(new Error("Graph settings store is closed"));
-		}
-		if (this.database) {
-			return this.database;
-		}
-		const opening = new Promise<IDBDatabase>((resolve, reject) => {
-			const request = indexedDB.open(DATABASE, 1);
-			let cancelled = false;
-			const cancel = () => {
-				cancelled = true;
-				reject(new Error("Graph settings store is closed"));
-			};
-			this.cancelOpening = cancel;
-			const finish = () => {
-				if (this.cancelOpening === cancel) {
-					this.cancelOpening = undefined;
-				}
-			};
-			request.onupgradeneeded = () => {
-				if (cancelled || this.disposed) {
-					request.transaction?.abort();
-					return;
-				}
-				request.result.createObjectStore(SETTINGS);
-			};
-			request.onsuccess = () => {
-				finish();
-				const db = request.result;
-				if (cancelled || this.disposed) {
-					db.close();
-					reject(new Error("Graph settings store is closed"));
-					return;
-				}
-				this.connection = db;
-				db.onversionchange = () => {
-					db.close();
-					if (this.connection === db) {
-						this.connection = undefined;
-						this.database = undefined;
-					}
-				};
-				resolve(db);
-			};
-			request.onerror = () => {
-				finish();
-				reject(
-					request.error ?? new Error("Could not open graph settings"),
-				);
-			};
-			request.onblocked = () => {
-				finish();
-				cancelled = true;
-				reject(new Error("Graph settings upgrade is blocked"));
-			};
-		});
-		const cached = opening.catch((error: unknown) => {
-			if (this.database === cached) {
-				this.database = undefined;
-			}
-			throw error;
-		});
-		this.database = cached;
-		return cached;
+		this.database.dispose();
 	}
 
 	/** Read scope, validate its revision and update preferences in a single transaction. */
@@ -270,7 +243,7 @@ export class SettingsStore {
 		) {
 			throw new Error("Invalid settings scope revision");
 		}
-		const db = await this.open();
+		const db = await this.database.open();
 		if (this.disposed) {
 			throw new Error("Graph settings store is closed");
 		}
@@ -319,12 +292,7 @@ export class SettingsStore {
 							| { shared?: unknown; revision?: unknown }
 							| undefined;
 						const activeShared = scope?.shared !== false;
-						const revision =
-							typeof scope?.revision === "number" &&
-							Number.isSafeInteger(scope.revision) &&
-							scope.revision >= 0
-								? scope.revision
-								: 0;
+						const revision = readRevision(scope?.revision);
 						if (
 							expectedRevision !== undefined &&
 							expectedRevision !== revision
@@ -333,11 +301,11 @@ export class SettingsStore {
 								"Settings scope changed; reread settings before saving",
 							);
 						}
-						const common = normalizePreferences(commonValue);
+						const common = storedPreferences(commonValue);
 						const localValue: unknown = localRequest.result;
 						const local =
 							localValue && typeof localValue === "object"
-								? normalizePreferences(localValue)
+								? storedPreferences(localValue)
 								: common;
 						if (
 							(!activeShared || shared === false) &&
@@ -348,16 +316,13 @@ export class SettingsStore {
 						const current =
 							shared === false || !activeShared ? local : common;
 						const preferences = update
-							? { ...current, ...update(current) }
+							? mergePreferences(current, update(current))
 							: current;
 						const nextShared = shared ?? activeShared;
-						const nextRevision =
-							revision + (nextShared !== activeShared ? 1 : 0);
-						if (!Number.isSafeInteger(nextRevision)) {
-							throw new Error(
-								"Settings scope revision is exhausted",
-							);
-						}
+						const nextRevision = advanceRevision(
+							revision,
+							nextShared !== activeShared,
+						);
 						const savingShared = saving && nextShared;
 						if (
 							!this.hasCurrentPreferences(commonValue, common) ||

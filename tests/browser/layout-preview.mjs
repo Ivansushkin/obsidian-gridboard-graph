@@ -1,6 +1,13 @@
 import { GraphRenderer } from "../../src/renderer.ts";
 import { getTranslator } from "../../src/i18n.ts";
-import { assert, fixture, note, pressKey, settle } from "./fixture.mjs";
+import {
+	assert,
+	fixture,
+	note,
+	pressKey,
+	setSearchInput,
+	settle,
+} from "./fixture.mjs";
 
 /** Hold worker messages until the test releases the actual layout or injects a failure. */
 async function withHeldLayouts(run) {
@@ -46,6 +53,240 @@ function pinCamera(host) {
 }
 
 export async function runLayoutPreview({ check, checkGraph }) {
+	const needleScene = {
+		folders: [],
+		notes: [
+			note("A/needle.md"),
+			note("B/needle.md"),
+			...Array.from({ length: 10 }, (_, i) => note(`B/f${i}.md`)),
+		],
+		links: [],
+	};
+	await checkGraph(
+		"failed search reveals open only the requested file, preserve selection and retry folder layout",
+		async ({ host, opened }) => {
+			const input = host.querySelector(".gg-search");
+			const stage = host.querySelector(".gg-stage");
+			const search = (value) =>
+				setSearchInput(input, value, { focus: true });
+			host.querySelector(
+				'.gg-density-panel [data-display-mode="folded"]',
+			).click();
+			await settle(host);
+			const original = stage.getAttribute("transform");
+			search("needle");
+			pressKey(input, "ArrowDown");
+			pressKey(input, "ArrowDown");
+			await withHeldLayouts(async (job) => {
+				pressKey(input, "Enter");
+				(await job(0)).fail();
+				await settle(host);
+				assert(
+					opened.path === "B/needle.md" &&
+						opened.count === 1 &&
+						opened.search?.cardUnavailable &&
+						opened.search.isCurrent() &&
+						document.activeElement === input &&
+						input.value === "needle" &&
+						host.querySelector(
+							'.gg-search-result[aria-selected="true"]',
+						)?.dataset.path === opened.path &&
+						stage.getAttribute("transform") === original,
+					"failure lost the selected file, moved the camera or opened more than once",
+				);
+				pressKey(input, "Enter");
+				(await job(0)).complete();
+				await settle(host);
+				assert(
+					opened.count === 2 &&
+						opened.path === "B/needle.md" &&
+						!opened.search.cardUnavailable &&
+						document.activeElement.closest("[data-note]")?.dataset
+							.note === opened.path,
+					"the next explicit open must recalculate the same branch and focus the file",
+				);
+				pressKey(document.activeElement, "Escape");
+				(await job(0)).complete();
+				await settle(host);
+				search("Hidden");
+				pressKey(input, "Enter");
+				(await job(0)).fail();
+				await settle(host);
+				assert(
+					document.activeElement === input &&
+						opened.count === 2 &&
+						host.querySelector(".gg-layout-status").textContent ===
+							getTranslator(
+								"ru",
+								"ru",
+							)("searchFolderUnavailable"),
+					"failed folder revealed a file or left the user without a retry",
+				);
+				pressKey(input, "Enter");
+				(await job(0)).complete();
+				await settle(host);
+				assert(
+					document.activeElement.matches(".gg-folder-label") &&
+						host.querySelector('[data-note="Hidden/item.md"]') &&
+						!host.querySelector(".gg-layout-status").textContent &&
+						opened.count === 2,
+					"folder retry reused the failed layout or stale status",
+				);
+			});
+		},
+		{
+			folders: [],
+			notes: ["A/needle.md", "B/needle.md", "Hidden/item.md"].map(note),
+			links: [],
+		},
+	);
+	await checkGraph(
+		"new keyboard selection in the same field supersedes a pending file open",
+		async ({ host, opened }) => {
+			host.querySelector(
+				'.gg-density-panel [data-display-mode="folded"]',
+			).click();
+			await settle(host);
+			const input = host.querySelector(".gg-search");
+			setSearchInput(input, "needle", { focus: true });
+			await withHeldLayouts(async (job) => {
+				pressKey(input, "Enter");
+				const first = await job(0);
+				pressKey(input, "ArrowUp");
+				first.complete();
+				await settle(host);
+				assert(
+					document.activeElement === input &&
+						opened.count === 0 &&
+						host.querySelector(
+							'.gg-search-result[aria-selected="true"]',
+						)?.dataset.path === "B/needle.md",
+					"an obsolete open stole keyboard selection",
+				);
+			});
+		},
+		{
+			folders: [],
+			notes: ["A/needle.md", "B/needle.md"].map(note),
+			links: [],
+		},
+	);
+	await checkGraph(
+		"a failed arrow reveal keeps the last card, camera and file across a background refresh",
+		async ({ graph, host, opened }) => {
+			host.querySelector(
+				'.gg-density-panel [data-display-mode="folded"]',
+			).click();
+			await settle(host);
+			const input = host.querySelector(".gg-search");
+			setSearchInput(input, "needle", { focus: true });
+			pressKey(input, "Enter");
+			await settle(host);
+			const focused = () =>
+				document.activeElement.closest("[data-note]")?.dataset.note;
+			const camera = () =>
+				host.querySelector(".gg-stage").getAttribute("transform");
+			const original = camera();
+			await withHeldLayouts(async (job) => {
+				pressKey(document.activeElement, "ArrowDown");
+				(await job(0)).fail();
+				await settle(host);
+				assert(
+					focused() === "A/needle.md" &&
+						opened.count === 1 &&
+						camera() === original,
+					"failed traversal moved the graph or opened another file",
+				);
+			});
+			await graph.setData({
+				...needleScene,
+				notes: [...needleScene.notes, note("Other.md")],
+			});
+			assert(
+				focused() === "A/needle.md" && opened.count === 1,
+				"an unrelated update silently retried the failed branch",
+			);
+			pressKey(document.activeElement, "ArrowDown");
+			await settle(host);
+			assert(
+				focused() === "B/needle.md" && opened.count === 1,
+				"explicit retry did not traverse",
+			);
+		},
+		needleScene,
+	);
+	await checkGraph(
+		"manual keyboard zoom supersedes a pending search camera change",
+		async ({ host, opened }) => {
+			host.querySelector(
+				'.gg-density-panel [data-display-mode="folded"]',
+			).click();
+			await settle(host);
+			const input = host.querySelector(".gg-search");
+			setSearchInput(input, "needle", { focus: true });
+			pressKey(input, "Enter");
+			await settle(host);
+			await withHeldLayouts(async (job) => {
+				pressKey(document.activeElement, "ArrowDown");
+				const pending = await job(0);
+				const camera = () =>
+					host.querySelector(".gg-stage").getAttribute("transform");
+				const before = camera();
+				pressKey(document.activeElement, "+");
+				const manual = camera();
+				assert(
+					manual !== before,
+					"the keyboard did not zoom the graph",
+				);
+				pending.complete();
+				await settle(host);
+				assert(
+					camera() === manual && opened.count === 1,
+					"the delayed reveal overrode the manual zoom",
+				);
+			});
+		},
+		needleScene,
+	);
+	await checkGraph(
+		"a busy layout does not refit a visible file during search traversal",
+		async ({ graph, host, opened }) => {
+			const input = host.querySelector(".gg-search");
+			setSearchInput(input, "needle", { focus: true });
+			pressKey(input, "Enter");
+			const first = opened.search;
+			const zoom = () => host.querySelector(".gg-stage").getScreenCTM().a;
+			const before = zoom();
+			await withHeldLayouts(async (job) => {
+				const update = graph.setData({
+					...needleScene,
+					notes: [...needleScene.notes, note("C/new.md")],
+				});
+				const pending = await job(0);
+				pressKey(document.activeElement, "ArrowDown");
+				pending.complete();
+				await update;
+				await settle(host);
+				assert(
+					document.activeElement.closest("[data-note]")?.dataset
+						.note === "B/needle.md" &&
+						zoom() === before &&
+						opened.count === 1 &&
+						!first.isCurrent(),
+					"the background layout refit a visible result or opened a file",
+				);
+				pressKey(document.activeElement, "Enter");
+				assert(
+					opened.count === 2 &&
+						opened.path === "B/needle.md" &&
+						opened.search?.isCurrent(),
+					"explicit opening during traversal lost the search context",
+				);
+			});
+		},
+		needleScene,
+	);
+
 	await checkGraph(
 		"Fit pins waits for the newest preview and survives confirming it",
 		async ({ graph, host }) => {
@@ -581,8 +822,7 @@ export async function runLayoutPreview({ check, checkGraph }) {
 				.querySelector(".gg-stage")
 				.getAttribute("transform");
 			const search = host.querySelector('input[type="search"]');
-			search.value = "two";
-			search.dispatchEvent(new Event("input"));
+			setSearchInput(search, "two");
 			await graph.setLayoutBalance(-100);
 			assert(
 				card.getAttribute("transform") !== before,

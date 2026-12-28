@@ -49,7 +49,7 @@ export class GraphPanels {
 		const container = dom.html("div", "gg-right-panels", buttons);
 		const create = (
 			name: string,
-			bodyTag: "div" | "ul" | "dl",
+			bodyTag: "div" | "dl",
 			iconPath: string,
 			title: () => string,
 			openLabel: () => string,
@@ -135,7 +135,7 @@ export class GraphPanels {
 
 		this.release = create(
 			"release-notes",
-			"ul",
+			"div",
 			"M3 4v5h5 M3.5 9a9 9 0 1 1 0 6 M12 7v5l3 2",
 			() => t("releaseNotesTitle", { version: this.notes.version ?? "" }),
 			() => t("openReleaseNotes"),

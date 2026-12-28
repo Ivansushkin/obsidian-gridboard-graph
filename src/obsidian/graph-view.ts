@@ -1,5 +1,7 @@
+import type { SearchMatch, SearchSource } from "../search/types";
 import {
 	ItemView,
+	MarkdownView,
 	Menu,
 	Notice,
 	Scope,
@@ -12,7 +14,7 @@ import {
 	type WorkspaceLeaf,
 	type WorkspaceParent,
 } from "obsidian";
-import { GraphRenderer } from "../renderer";
+import { GraphRenderer, type SearchOpenContext } from "../renderer";
 import { getFileType } from "../file-types";
 import { resolveLanguage, type Translate } from "../i18n";
 import type { GraphEntityTarget } from "../layout/model";
@@ -25,6 +27,7 @@ import type { SettingsController } from "../settings/controller";
 import type { LayoutSliderKey } from "../settings/layout-sliders";
 import { GRIDBOARD_ICON_ID } from "./icon";
 import { FolderMenu } from "./folder-menu";
+import { isSplitTab, splitFilePath, watchSplitFile } from "./split-file";
 import type { FileTransfer } from "./file-transfer";
 import type { VaultGraphSource } from "./vault-graph-source";
 
@@ -67,6 +70,7 @@ export class GridBoardView extends ItemView {
 	private unsubscribe?: () => void;
 	private splitGroup?: WorkspaceParent;
 	private splitGroupState?: SplitGroupState;
+	private splitFile?: ReturnType<typeof watchSplitFile>;
 	private splitOpenQueue: Promise<void> = Promise.resolve();
 	private readonly sliderEdits = new Map<
 		LayoutSliderKey,
@@ -81,6 +85,7 @@ export class GridBoardView extends ItemView {
 		private readonly displayName: string,
 		private readonly releaseNotes?: ReleaseNotes,
 		private readonly transfers?: FileTransfer,
+		private readonly searchSource?: SearchSource,
 	) {
 		super(leaf);
 		this.folderMenu = new FolderMenu(this.app, this.t, (file) => {
@@ -120,7 +125,10 @@ export class GridBoardView extends ItemView {
 			this.settings.colorOverrides,
 			this.settings.settingsScopeRevision,
 		);
-		this.graph?.setSearchScope(this.settings.searchScope);
+		this.graph?.setSearchOptions(
+			this.settings.settingsReady && this.settings.fullTextSearch,
+			this.settings.searchExcludedFolders,
+		);
 		this.graph?.setSplitOnOpen(this.settings.splitOnOpen);
 		this.graph?.setSettingsState(
 			this.settings.settingsReady,
@@ -198,6 +206,7 @@ export class GridBoardView extends ItemView {
 				? { splitGroupId, splitOwnerId }
 				: undefined;
 		this.splitGroup = undefined;
+		this.watchRightGroup();
 		return super.setState(state, result);
 	}
 
@@ -230,15 +239,11 @@ export class GridBoardView extends ItemView {
 				setPaletteColor: (theme, slot, value) =>
 					this.settings.setPaletteColor(theme, slot, value),
 				resetPalette: (theme) => this.settings.resetPalette(theme),
-				setSearchScope: (value) => this.settings.setSearchScope(value),
+				searchSource: this.searchSource,
 				setFileSortOrder: (value) =>
 					this.settings.setFileSortOrder(value),
 				setShowNoteProperties: (value) =>
 					this.settings.setShowNoteProperties(value),
-				getNoteProperties: (path) =>
-					this.source.getNoteProperties(path),
-				openPropertyLink: (target, source, newLeaf) =>
-					this.openFile(target, newLeaf, source),
 				setImagePreviews: (value) =>
 					this.settings.setImagePreviews(value),
 				setSplitOnOpen: (value) => this.settings.setSplitOnOpen(value),
@@ -254,7 +259,8 @@ export class GridBoardView extends ItemView {
 							)
 					: undefined,
 				imageResource: (path) => this.source.getImageResource(path),
-				open: (path, newLeaf) => this.openFile(path, newLeaf),
+				open: (path, newLeaf, match, search) =>
+					this.openFile(path, newLeaf, match, search),
 				importFiles: transfers
 					? (data, path) => {
 							const reveal = this.captureDropReveal(path);
@@ -301,9 +307,18 @@ export class GridBoardView extends ItemView {
 			this.t,
 		);
 		this.updateSettings();
+		this.watchRightGroup();
 		this.unsubscribe = this.source.subscribe(
-			(data, summaries, pathChanges) => {
-				void this.graph?.setSnapshot(data, summaries, pathChanges);
+			(data, summaries, pathChanges, recoveredDeadlines) => {
+				void this.graph?.setSnapshot(
+					data,
+					summaries,
+					pathChanges,
+					recoveredDeadlines,
+				);
+				if (pathChanges.length) {
+					this.splitFile?.refresh();
+				}
 			},
 			(path) => this.graph?.refreshImagePreview(path),
 		);
@@ -335,39 +350,141 @@ export class GridBoardView extends ItemView {
 		);
 	}
 
-	/** Serialize split opens for full card paths and source-relative property links. */
-	private openFile(path: string, newLeaf: boolean, source?: string): void {
-		const { metadataCache, vault, workspace } = this.app;
+	private openRevision = 0;
+
+	/** Guard the editor against a late open, an edited excerpt or a switched tab. */
+	private revealMatch(
+		path: string,
+		match: SearchMatch | undefined,
+		revision: number,
+		target: WorkspaceLeaf,
+	): void {
+		if (
+			revision !== this.openRevision ||
+			match?.offset === undefined ||
+			!match.ranges.length
+		) {
+			return;
+		}
+		const { view } = target;
+		if (
+			!(view instanceof MarkdownView) ||
+			view.file?.path !== path ||
+			view.getMode() !== "source"
+		) {
+			return;
+		}
+		const editor = view.editor;
+		const text = editor.getValue();
+		let offset = match.offset;
+		if (!text.startsWith(match.text, offset)) {
+			offset = text.indexOf(match.text);
+			if (offset === -1 || text.lastIndexOf(match.text) !== offset) {
+				return;
+			}
+		}
+		const [start, end] = match.ranges[0]!;
+		const from = editor.offsetToPos(offset + start);
+		const to = editor.offsetToPos(offset + end);
+		editor.setSelection(from, to);
+		editor.scrollIntoView({ from, to }, true);
+	}
+
+	/** Bind selectable Markdown excerpts to a leaf before opening can change focus. */
+	private async openInWorkspace(
+		file: TFile,
+		newLeaf: boolean,
+		match: SearchMatch | undefined,
+		revision: number,
+		search?: SearchOpenContext,
+	): Promise<void> {
+		const { workspace } = this.app;
+		const { path } = file;
+		if (
+			match?.offset !== undefined &&
+			match.ranges.length &&
+			getFileType(path).id === "markdown"
+		) {
+			const target = workspace.getLeaf(newLeaf);
+			try {
+				await target.openFile(file, { active: true });
+			} finally {
+				if (newLeaf && target.getViewState().type === "empty") {
+					target.detach();
+				}
+			}
+			if (workspace.getActiveViewOfType(MarkdownView) !== target.view) {
+				return;
+			}
+			this.revealMatch(path, match, revision, target);
+		} else {
+			await workspace.openLinkText(path, "", newLeaf);
+		}
+		if (
+			search?.cardUnavailable &&
+			revision === this.openRevision &&
+			workspace.getActiveFile()?.path === path
+		) {
+			new Notice(this.t("searchCardUnavailable"));
+		}
+	}
+
+	/** Serialize split opens for full card paths. */
+	private openFile(
+		path: string,
+		newLeaf: boolean,
+		match?: SearchMatch,
+		search?: SearchOpenContext,
+	): void {
+		const revision = ++this.openRevision;
+		const { vault } = this.app;
 		if (newLeaf || !this.settings.splitOnOpen) {
-			void workspace.openLinkText(path, source ?? "", newLeaf);
+			const file = vault.getFileByPath(path);
+			if (!file) {
+				return;
+			}
+			void this.openInWorkspace(
+				file,
+				newLeaf,
+				match,
+				revision,
+				search,
+			).catch(() => {
+				if (revision === this.openRevision) {
+					new Notice(this.t("fileOpenFailed"));
+				}
+			});
 			return;
 		}
 		const graph = this.graph;
+		const current = () =>
+			this.graph === graph &&
+			(!search || (revision === this.openRevision && search.isCurrent()));
 		this.splitOpenQueue = this.splitOpenQueue
 			.then(async () => {
-				if (!graph || this.graph !== graph) {
+				if (!graph || !current()) {
 					return;
 				}
-				if (source === undefined) {
-					const file = vault.getFileByPath(path);
-					if (file) {
-						await this.openBeside(file);
-					}
+				const file = vault.getFileByPath(path);
+				if (!file) {
 					return;
 				}
-				const link = parseLinktext(path);
-				const file = metadataCache.getFirstLinkpathDest(
-					link.path,
-					source,
-				);
-				if (file) {
-					await this.openBeside(file, link.subpath);
-				} else {
-					await workspace.openLinkText(path, source, false);
+				const target = await this.openBeside(file, search && current);
+				if (
+					!target ||
+					!current() ||
+					!isSplitTab(target, this.leaf, this.splitGroup) ||
+					splitFilePath(target) !== path
+				) {
+					return;
 				}
+				if (search?.cardUnavailable) {
+					new Notice(this.t("searchCardUnavailable"));
+				}
+				this.revealMatch(path, match, revision, target);
 			})
 			.catch(() => {
-				if (this.graph === graph) {
+				if (current()) {
 					new Notice(this.t("splitOpenFailed"));
 				}
 			});
@@ -414,6 +531,31 @@ export class GridBoardView extends ItemView {
 		}
 	}
 
+	/** Track restored groups even before the first card is opened in this session. */
+	private watchRightGroup(): void {
+		this.splitFile?.dispose();
+		this.splitFile = undefined;
+		const graph = this.graph;
+		if (!graph) {
+			return;
+		}
+		if (!this.splitGroup && !this.splitGroupState) {
+			graph.setSplitFile();
+			return;
+		}
+		this.splitFile = watchSplitFile(
+			this.app.workspace,
+			this.leaf,
+			() => {
+				if (!this.splitGroup) {
+					this.restoreSplitGroup();
+				}
+				return this.splitGroup;
+			},
+			(path) => graph.setSplitFile(path),
+		);
+	}
+
 	/** Save the group identity and the graph tab that created it. */
 	private rememberSplitGroup(target: WorkspaceLeaf): void {
 		let splitOwnerId: string | undefined;
@@ -432,22 +574,26 @@ export class GridBoardView extends ItemView {
 		}
 	}
 
-	/** Open or reveal a resolved file and its optional fragment in the right group. */
-	private async openBeside(file: TFile, subpath?: string): Promise<void> {
+	/** Show a search result in the split but keep keyboard commands scoped to this board. */
+	private showSearchTab(tab: WorkspaceLeaf): void {
+		const { workspace } = this.app;
+		workspace.setActiveLeaf(tab, { focus: false });
+		workspace.setActiveLeaf(this.leaf, { focus: false });
+	}
+
+	/** Open or reveal a file in the right group, returning the exact editor for excerpts. */
+	private async openBeside(
+		file: TFile,
+		searchCurrent?: () => boolean,
+	): Promise<WorkspaceLeaf | undefined> {
 		const { workspace } = this.app;
 		if (!this.splitGroup) {
 			this.restoreSplitGroup();
 		}
-		const container = this.leaf.getContainer();
 		const isRightGroupTab = (leaf: WorkspaceLeaf) =>
-			leaf.parent === this.splitGroup &&
-			leaf.parent !== this.leaf.parent &&
-			leaf.getContainer() === container;
-		// Linked views can retain the same file path without showing the file.
+			isSplitTab(leaf, this.leaf, this.splitGroup);
 		const canReuse = (tab: WorkspaceLeaf) =>
-			isRightGroupTab(tab) &&
-			tab.view.navigation &&
-			tab.getViewState().state?.file === file.path;
+			isRightGroupTab(tab) && splitFilePath(tab) === file.path;
 		const leaves = new Set<WorkspaceLeaf>();
 		const tabs: WorkspaceLeaf[] = [];
 		workspace.iterateAllLeaves((leaf) => {
@@ -458,17 +604,21 @@ export class GridBoardView extends ItemView {
 		});
 		const graph = this.graph;
 		for (const tab of tabs) {
-			if (tab.getViewState().state?.file !== file.path) {
-				continue;
-			}
 			if (tab.isDeferred) {
+				if (tab.getViewState().state?.file !== file.path) {
+					continue;
+				}
 				await tab.loadIfDeferred();
 			}
-			if (this.graph !== graph) {
+			if (this.graph !== graph || (searchCurrent && !searchCurrent())) {
 				return;
 			}
 			if (!canReuse(tab)) {
 				continue;
+			}
+			if (searchCurrent) {
+				this.showSearchTab(tab);
+				return tab;
 			}
 			await workspace.revealLeaf(tab);
 			if (this.graph !== graph) {
@@ -478,20 +628,24 @@ export class GridBoardView extends ItemView {
 				continue;
 			}
 			workspace.setActiveLeaf(tab, { focus: true });
-			if (subpath) {
-				tab.setEphemeralState({ subpath });
-			}
-			return;
+			return tab;
 		}
 		const anchor = tabs.find(isRightGroupTab);
 		let target: WorkspaceLeaf;
 		if (anchor) {
 			workspace.setActiveLeaf(anchor, { focus: false });
-			target = workspace.getLeaf("tab");
+			try {
+				target = workspace.getLeaf("tab");
+			} finally {
+				if (searchCurrent) {
+					workspace.setActiveLeaf(this.leaf, { focus: false });
+				}
+			}
 		} else {
 			target = workspace.createLeafBySplit(this.leaf, "vertical", false);
 			this.splitGroup = target.parent;
 			this.splitGroupState = undefined;
+			this.watchRightGroup();
 		}
 		try {
 			if (
@@ -500,10 +654,7 @@ export class GridBoardView extends ItemView {
 			) {
 				throw new Error("Could not allocate a tab beside Grid Board");
 			}
-			await target.openFile(file, {
-				active: true,
-				...(subpath ? { eState: { subpath } } : {}),
-			});
+			await target.openFile(file, { active: !searchCurrent });
 			if (
 				!this.splitGroupState &&
 				this.graph === graph &&
@@ -512,10 +663,20 @@ export class GridBoardView extends ItemView {
 			) {
 				this.rememberSplitGroup(target);
 			}
+			if (searchCurrent && searchCurrent()) {
+				if (!canReuse(target)) {
+					throw new Error(
+						"The requested file was not loaded beside Grid Board",
+					);
+				}
+				this.showSearchTab(target);
+			}
+			return target;
 		} finally {
 			if (!leaves.has(target) && target.getViewState().type === "empty") {
 				target.detach();
 			}
+			this.splitFile?.refresh();
 		}
 	}
 
@@ -659,11 +820,14 @@ export class GridBoardView extends ItemView {
 	}
 
 	onClose(): Promise<void> {
+		this.openRevision++;
 		this.dismissContextMenu();
 		this.folderMenu.dispose();
 		this.unsubscribe?.();
 		this.unsubscribe = undefined;
 		this.sliderEdits.clear();
+		this.splitFile?.dispose();
+		this.splitFile = undefined;
 		this.splitGroup = undefined;
 		this.graph?.dispose();
 		this.graph = undefined;

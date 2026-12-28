@@ -1,5 +1,7 @@
 import {
 	debounce,
+	getFrontMatterInfo,
+	parseYaml,
 	TFile,
 	TFolder,
 	type App,
@@ -7,6 +9,7 @@ import {
 	type TAbstractFile,
 } from "obsidian";
 import { getFileType } from "../file-types";
+import { originalDates } from "../frontmatter-dates";
 import {
 	normalizeGraphData,
 	sameGraphData,
@@ -15,12 +18,7 @@ import {
 } from "../layout/model";
 import {
 	hasNoteProperties,
-	isFilledNoteProperty,
-	normalizeNotePropertyValue,
 	summarizeNoteProperties,
-	type NoteProperties,
-	type NotePropertyEntry,
-	type NotePropertyLink,
 	type NotePropertySummary,
 } from "../note-properties";
 
@@ -28,84 +26,20 @@ type GraphListener = (
 	data: GraphData,
 	summaries: ReadonlyMap<string, NotePropertySummary>,
 	pathChanges: readonly GraphPathChange[],
+	recoveredDeadlines: boolean,
 ) => void;
 type ImageListener = (path: string) => void;
+const MAX_DEADLINE_READS = 4;
 
-/** Recognize the legacy cache position without discarding a textual position field. */
-function isCachePosition(value: unknown): boolean {
-	if (
-		!value ||
-		typeof value !== "object" ||
-		!("start" in value) ||
-		!("end" in value)
-	) {
-		return false;
-	}
-	return [value.start, value.end].every(
-		(point) =>
-			point &&
-			typeof point === "object" &&
-			"line" in point &&
-			"col" in point &&
-			"offset" in point &&
-			[point.line, point.col, point.offset].every(Number.isInteger),
-	);
+interface CachedSummary {
+	frontmatter: CachedMetadata["frontmatter"];
+	summary?: NotePropertySummary;
 }
 
-/** Obsidian may supply a separate position or embed it in older caches. */
-function propertyFields(cache: CachedMetadata | null): [string, unknown][] {
-	const fields: Readonly<Record<string, unknown>> = cache?.frontmatter ?? {};
-	return Object.entries(fields).filter(
-		([key, value]) =>
-			key !== "position" ||
-			cache?.frontmatterPosition ||
-			!isCachePosition(value),
-	);
-}
-
-/** Read frontmatter fields and associate Obsidian's indexed links. */
-function propertyEntries(cache: CachedMetadata | null): NotePropertyEntry[] {
-	const values = propertyFields(cache);
-	const linksByKey = new Map<string, NotePropertyLink[]>();
-	if (cache?.frontmatterLinks?.length) {
-		const keys = values
-			.map(([key]) => key)
-			.sort((a, b) => b.length - a.length);
-		for (const {
-			key,
-			original,
-			link,
-			displayText,
-		} of cache.frontmatterLinks) {
-			if (
-				!original ||
-				!link ||
-				/^(?:[a-z][a-z\d+.-]*:|\/\/)/iu.test(link)
-			) {
-				continue;
-			}
-			const property = keys.find(
-				(field) =>
-					key === field ||
-					key.startsWith(`${field}.`) ||
-					key.startsWith(`${field}[`),
-			);
-			if (property) {
-				const links = linksByKey.get(property) ?? [];
-				links.push({
-					original,
-					target: link,
-					label: displayText || link,
-				});
-				linksByKey.set(property, links);
-			}
-		}
-	}
-	return values.map(([key, value]) => ({
-		key,
-		value: normalizeNotePropertyValue(value),
-		links: linksByKey.get(key),
-	}));
+/** A parsed Date has already lost the author's wall time and offset. */
+function originalDeadline(content: string): string | undefined {
+	const { frontmatter } = getFrontMatterInfo(content);
+	return originalDates(frontmatter, parseYaml)(["deadline"])?.value;
 }
 
 function sameSummary(
@@ -115,6 +49,7 @@ function sameSummary(
 	return (
 		first.status === second.status &&
 		first.type === second.type &&
+		first.deadline === second.deadline &&
 		first.tags.length === second.tags.length &&
 		first.tags.every((tag, index) => tag === second.tags[index])
 	);
@@ -130,13 +65,11 @@ export class VaultGraphSource {
 	private readonly pathChanges: GraphPathChange[] = [];
 	private notePropertiesEnabled = false;
 	private summaries = new Map<string, NotePropertySummary>();
-	private frontmatterSummaries = new WeakMap<
-		TFile,
-		{
-			frontmatter: CachedMetadata["frontmatter"];
-			summary?: NotePropertySummary;
-		}
-	>();
+	private frontmatterSummaries = new WeakMap<TFile, CachedSummary>();
+	private readonly deadlineQueue = new Map<TFile, CachedSummary>();
+	private activeDeadlineReads = 0;
+	private recoveredDeadlines = false;
+	private refresh?: () => void;
 	private stop?: () => void;
 
 	constructor(private readonly app: App) {}
@@ -188,10 +121,17 @@ export class VaultGraphSource {
 				});
 				refreshPath(file, oldPath);
 			};
+			this.refresh = refresh;
 			const resolved = metadataCache.on("resolved", refresh);
-			const changed = metadataCache.on("changed", (file) => {
+			const changed = metadataCache.on("changed", (file, data, cache) => {
 				if (this.notePropertiesEnabled) {
 					this.frontmatterSummaries.delete(file);
+					if (
+						cache?.frontmatter &&
+						file.extension.toLowerCase() === "md"
+					) {
+						this.collectSummary(file, cache, data);
+					}
 					refresh();
 				}
 			});
@@ -214,7 +154,7 @@ export class VaultGraphSource {
 			};
 		}
 		this.snapshot ??= this.collect();
-		listener(this.snapshot, this.summaries, []);
+		listener(this.snapshot, this.summaries, [], false);
 		return () => {
 			this.listeners.delete(listener);
 			if (!this.listeners.size) {
@@ -230,7 +170,7 @@ export class VaultGraphSource {
 		}
 		this.notePropertiesEnabled = enabled;
 		if (!enabled) {
-			this.frontmatterSummaries = new WeakMap();
+			this.clearSummaries();
 		}
 		if (this.listeners.size) {
 			this.publishSnapshot(this.updateSnapshot());
@@ -254,26 +194,11 @@ export class VaultGraphSource {
 
 	private publishSnapshot(snapshot: GraphData): void {
 		const pathChanges = this.pathChanges.splice(0);
+		const recovered = this.recoveredDeadlines;
+		this.recoveredDeadlines = false;
 		for (const subscriber of this.listeners.keys()) {
-			subscriber(snapshot, this.summaries, pathChanges);
+			subscriber(snapshot, this.summaries, pathChanges, recovered);
 		}
-	}
-
-	/** Read the latest cache only when a graph requests the full properties. */
-	getNoteProperties(path: string): NoteProperties | undefined {
-		const { vault, metadataCache } = this.app;
-		const file = vault.getFileByPath(path);
-		if (
-			!this.notePropertiesEnabled ||
-			!file ||
-			file.extension.toLowerCase() !== "md"
-		) {
-			return undefined;
-		}
-		const entries = propertyEntries(metadataCache.getFileCache(file));
-		return hasNoteProperties(entries)
-			? { title: file.basename, entries }
-			: undefined;
 	}
 
 	/** Reuse an image URL across views until the vault reports a change. */
@@ -331,37 +256,101 @@ export class VaultGraphSource {
 	dispose(): void {
 		this.stop?.();
 		this.stop = undefined;
+		this.refresh = undefined;
 		this.snapshot = undefined;
 		this.pathChanges.length = 0;
-		this.summaries = new Map();
-		this.frontmatterSummaries = new WeakMap();
+		this.clearSummaries();
 		this.imageRevisions = new WeakMap();
 		this.listeners.clear();
 	}
 
-	/** Reuse each summary across vault scans and preserve its identity across equivalent edits. */
-	private collectSummary(file: TFile): NotePropertySummary | undefined {
-		const cache = this.app.metadataCache.getFileCache(file);
+	private clearSummaries(): void {
+		this.summaries = new Map();
+		this.frontmatterSummaries = new WeakMap();
+		this.deadlineQueue.clear();
+		this.recoveredDeadlines = false;
+	}
+
+	/** Bound cold-start reads and skip files superseded while waiting. */
+	private startDeadlineReads(): void {
+		for (const [file, entry] of this.deadlineQueue) {
+			if (this.activeDeadlineReads >= MAX_DEADLINE_READS) {
+				break;
+			}
+			this.deadlineQueue.delete(file);
+			if (
+				this.frontmatterSummaries.get(file) !== entry ||
+				this.app.vault.getFileByPath(file.path) !== file
+			) {
+				continue;
+			}
+			this.activeDeadlineReads++;
+			void this.recoverDeadline(file, entry).finally(() => {
+				this.activeDeadlineReads--;
+				this.startDeadlineReads();
+			});
+		}
+	}
+
+	/** Read once on initial load only if the cache replaced a timestamp with a Date. */
+	private async recoverDeadline(
+		file: TFile,
+		entry: CachedSummary,
+	): Promise<void> {
+		let content: string;
+		try {
+			content = await this.app.vault.cachedRead(file);
+		} catch {
+			// Retry on the next ordinary scan, without scheduling a retry loop.
+			if (this.frontmatterSummaries.get(file) === entry) {
+				this.frontmatterSummaries.delete(file);
+			}
+			return;
+		}
+		if (
+			this.frontmatterSummaries.get(file) !== entry ||
+			this.app.vault.getFileByPath(file.path) !== file
+		) {
+			return;
+		}
+		const deadline = originalDeadline(content);
+		if (deadline) {
+			entry.summary = { ...(entry.summary ?? { tags: [] }), deadline };
+			this.recoveredDeadlines = true;
+			this.refresh?.();
+		}
+	}
+
+	/** Reuse each summary across vault scans and equivalent metadata edits. */
+	private collectSummary(
+		file: TFile,
+		cache: CachedMetadata | null,
+		data?: string,
+	): NotePropertySummary | undefined {
+		const frontmatter = cache?.frontmatter;
 		const cached = this.frontmatterSummaries.get(file);
-		if (cached && cached.frontmatter === cache?.frontmatter) {
+		if (cached && cached.frontmatter === frontmatter) {
 			return cached.summary;
 		}
-		const fields = propertyFields(cache);
-		let summary: NotePropertySummary | undefined;
-		if (fields.some(([, value]) => isFilledNoteProperty(value))) {
-			summary = summarizeNoteProperties(
-				fields.map(([key, value]) => ({ key, value })),
-			);
-			const previous = this.summaries.get(file.path);
-			if (previous && sameSummary(previous, summary)) {
-				summary = previous;
-			}
+		const entry: CachedSummary = { frontmatter };
+		this.frontmatterSummaries.set(file, entry);
+		if (!frontmatter) {
+			return undefined;
 		}
-		this.frontmatterSummaries.set(file, {
-			frontmatter: cache?.frontmatter,
-			summary,
+		const summary = summarizeNoteProperties(frontmatter, () => {
+			if (data !== undefined) {
+				return originalDeadline(data);
+			}
+			this.deadlineQueue.set(file, entry);
+			this.startDeadlineReads();
+			return undefined;
 		});
-		return summary;
+		if (hasNoteProperties(summary)) {
+			const previous = this.summaries.get(file.path);
+			entry.summary =
+				previous && sameSummary(previous, summary) ? previous : summary;
+		}
+		return entry.summary;
 	}
 
 	private collect(): GraphData {
@@ -381,7 +370,10 @@ export class VaultGraphSource {
 				const markdown = file.extension.toLowerCase() === "md";
 				const summary =
 					markdown && this.notePropertiesEnabled
-						? this.collectSummary(file)
+						? this.collectSummary(
+								file,
+								metadataCache.getFileCache(file),
+							)
 						: undefined;
 				if (summary) {
 					summaries.set(file.path, summary);

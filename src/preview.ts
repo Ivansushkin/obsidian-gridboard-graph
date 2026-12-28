@@ -1,12 +1,12 @@
+import { displayTitle } from "./file-types";
+import { PreviewSearchSource } from "./search/preview-source";
+import { extractFields } from "./search/extract";
 import releaseNotes from "./release-notes.json";
 import { GraphRenderer } from "./renderer";
 import { GraphDom } from "./rendering/dom";
 import { localizeReleaseNotes } from "./rendering/release-notes";
 import type { GraphData } from "./layout";
-import {
-	summarizeNoteProperties,
-	type NoteProperties,
-} from "./note-properties";
+import { summarizeNoteProperties } from "./note-properties";
 import {
 	getTranslator,
 	resolveLanguage,
@@ -89,62 +89,44 @@ function demoImageResource(
 const propertiesDemoPath =
 	"Проекты/Проверка размеров кухонной ниши перед заказом столешницы и техники.md";
 const longTagDemoPath = "Проекты/План ремонта на декабрь.md";
-const demoProperties = new Map<string, NoteProperties>([
+const demoProperties = new Map<string, Record<string, unknown>>([
 	[
 		propertiesDemoPath,
 		{
-			title: "Проверка размеров кухонной ниши перед заказом столешницы и техники",
-			entries: [
-				{ key: "status", value: "Ожидает повторного согласования" },
-				{ key: "type", value: "Техническая документация" },
-				{
-					key: "tags",
-					value: [
-						"ремонт",
-						"кухня",
-						"замеры",
-						"столешница",
-						"техника",
-						"материалы",
-						"согласование",
-						"заказ",
-						"проверить-перед-заказом",
-					],
-				},
-				{ key: "deadline", value: "2026-12-05" },
-				{ key: "Проверено", value: false },
-				{
-					key: "Описание",
-					value: "Перед заказом сверить глубину ниши у стены и в проходе, положение розеток и зазоры для встраиваемой техники.",
-				},
+			status: "Ожидает согласования с руководителем группы",
+			type: "Техническая документация",
+			deadline: "2026-12-05T14:30:52.125+03:00",
+			tags: [
+				"ремонт",
+				"кухня",
+				"замеры",
+				"столешница",
+				"техника",
+				"материалы",
+				"согласование",
+				"заказ",
 			],
 		},
 	],
 	[
 		longTagDemoPath,
 		{
-			title: "План ремонта на декабрь",
-			entries: [
-				{ key: "status", value: "В работе" },
-				{ key: "type", value: "Список задач" },
-				{
-					key: "tags",
-					value: [
-						"ремонт/кухня/согласование-столешницы-после-повторных-замеров",
-						"ремонт",
-						"кухня",
-						"план",
-						"декабрь",
-					],
-				},
+			status: "В работе",
+			type: "Список задач",
+			tags: [
+				"ремонт/кухня/согласование-столешницы-после-повторных-замеров",
+				"план",
+				"декабрь",
 			],
 		},
 	],
+	["Проекты/Плагин/Приёмка.md", { status: "Готово", tags: ["проверка"] }],
 ]);
+
 const demoSummaries = new Map(
-	[...demoProperties].map(([path, note]) => [
+	Array.from(demoProperties, ([path, fields]) => [
 		path,
-		summarizeNoteProperties(note.entries),
+		summarizeNoteProperties(fields),
 	]),
 );
 
@@ -179,10 +161,8 @@ const notes: GraphData["notes"] = paths.map((id, index) => {
 	const separator = id.lastIndexOf("/");
 	return {
 		id,
-		hasNoteProperties: demoProperties.has(id),
-		label: /\.md$/i.test(id)
-			? id.slice(separator + 1, -3)
-			: id.slice(separator + 1),
+		hasNoteProperties: demoSummaries.has(id),
+		label: displayTitle({ kind: "file", path: id }),
 		folder: separator < 0 ? "" : id.slice(0, separator),
 		ctime: demoDate + index * 60_000,
 		mtime:
@@ -220,11 +200,44 @@ const container = document.getElementById("graph");
 if (!container) {
 	throw new Error("Missing preview container");
 }
+const demoText = new Map([
+	[
+		"Проекты/План.md",
+		"# Подготовка\nСверить замеры кухни.\nСогласовать план работ и смету.",
+	],
+	["Работа/Задачи.md", "Согласовать план поставки материалов."],
+	[
+		"Личное/Обучение/Доска.canvas",
+		JSON.stringify({
+			nodes: [
+				{
+					id: "plan",
+					type: "text",
+					text: "План изучения английского языка",
+				},
+			],
+			edges: [],
+		}),
+	],
+	["Проекты/Вложения/Настройки.json", '{"layout":"grid"}'],
+]);
+const searchSource = new PreviewSearchSource([
+	...folders.map((path) => ({ kind: "folder" as const, path, fields: [] })),
+	...notes.map(({ id: path, label }) => ({
+		kind: "file" as const,
+		path,
+		label,
+		fields: extractFields(path, demoText.get(path) ?? "", {
+			contentStart: 0,
+			frontmatter: demoProperties.get(path),
+		}),
+	})),
+]);
 const graph = new GraphRenderer(
 	container,
 	{
+		searchSource,
 		imageResource: (path) => demoImageResource(path, container),
-		getNoteProperties: (path) => demoProperties.get(path),
 		open: (id) => {
 			openedPath = id;
 			updateStatus();
@@ -267,6 +280,7 @@ window.addEventListener(
 	() => {
 		observer.disconnect();
 		graph.dispose();
+		searchSource.dispose();
 	},
 	{ once: true },
 );

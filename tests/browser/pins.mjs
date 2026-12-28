@@ -131,6 +131,14 @@ export async function runPins({ checkGraph }) {
 					.join("|");
 			const before = geometry();
 			const branch = "Projects|Projects/Archive|Projects/Archive/Empty";
+			const [root, archive, leaf] = branch
+				.split("|")
+				.map((path) =>
+					getComputedStyle(
+						host.querySelector(`[data-folder-frame="${path}"]`),
+					),
+				);
+			const idleFill = archive.fill;
 			assert(
 				parent && child && empty,
 				"folders need their own checkboxes",
@@ -147,7 +155,20 @@ export async function runPins({ checkGraph }) {
 					),
 				"pinning the parent changed a file or missed part of its branch",
 			);
+			assert(
+				root.stroke !== "none" &&
+					archive.fill !== idleFill &&
+					archive.fill === root.fill &&
+					leaf.fill === root.fill &&
+					archive.stroke === "none" &&
+					leaf.stroke === "none",
+				"nested folders should inherit only the pin tint",
+			);
 			child.click();
+			assert(
+				child.checked && archive.stroke === "none",
+				"overlapping pins drew a second border inside the branch",
+			);
 			child.click();
 			assert(
 				highlighted() === branch,
@@ -156,7 +177,10 @@ export async function runPins({ checkGraph }) {
 			child.click();
 			parent.click();
 			assert(
-				highlighted() === "Projects/Archive|Projects/Archive/Empty",
+				highlighted() === "Projects/Archive|Projects/Archive/Empty" &&
+					root.stroke === "none" &&
+					archive.stroke !== "none" &&
+					leaf.stroke === "none",
 				"unpinning the parent lost the child's explicit pin",
 			);
 			child.click();
@@ -172,7 +196,7 @@ export async function runPins({ checkGraph }) {
 
 	await checkGraph(
 		"folder pin colors stay visible across search changes in both themes",
-		({ host, graph }) => {
+		({ host }) => {
 			const parent = folderPin(host, "Projects");
 			assert(parent, "folder pin is missing");
 			const file = host.querySelector(".gg-note-pin");
@@ -182,27 +206,45 @@ export async function runPins({ checkGraph }) {
 				'.gg-search-panel [role="status"]',
 			);
 			const frame = host.querySelector('[data-folder-frame="Projects"]');
-			const outline = frame.previousElementSibling;
+			const focusResult = (path) => {
+				host.querySelector(
+					`.gg-search-result[data-path="${path}"]`,
+				).dispatchEvent(
+					new PointerEvent("pointermove", {
+						bubbles: true,
+						pointerType: "mouse",
+					}),
+				);
+			};
+			const child = host.querySelector(
+				'[data-folder-frame="Projects/Archive"]',
+			);
 			const query = (value) => {
 				search.value = value;
 				search.dispatchEvent(new Event("input"));
 			};
 			for (const light of [false, true]) {
 				host.classList.toggle("theme-light", light);
-				graph.setSearchScope("folders");
+
 				query("backup");
 				const other = host.querySelector(
 					'[data-folder-frame="Projects backup"]',
 				);
-				const green = getComputedStyle(other).stroke;
-				assert(green !== "none", "the fixture has no search highlight");
+				const normal = getComputedStyle(other).fill;
+				focusResult("Projects backup");
+				const green = getComputedStyle(other).fill;
+				assert(
+					green !== normal &&
+						getComputedStyle(other).stroke === "none",
+					"the focused folder needs only a background",
+				);
 				const matches = status.textContent;
 				parent.click();
 				const amber = getComputedStyle(frame).stroke;
 				const amberFill = getComputedStyle(frame).fill;
 				assert(
 					amber !== "none" &&
-						amber !== green &&
+						amberFill !== green &&
 						getComputedStyle(frame).strokeWidth === "3px" &&
 						getComputedStyle(frame).opacity === "1" &&
 						status.textContent === matches,
@@ -210,24 +252,38 @@ export async function runPins({ checkGraph }) {
 				);
 				query("projects");
 				assert(
-					getComputedStyle(frame).stroke === green &&
-						getComputedStyle(frame).fill === amberFill &&
-						getComputedStyle(outline).stroke === amber &&
-						getComputedStyle(outline).display !== "none" &&
-						parseFloat(getComputedStyle(outline).strokeWidth) > 3,
-					"search replaced the amber tint or one of the two outlines",
+					getComputedStyle(frame).fill === amberFill &&
+						getComputedStyle(frame).stroke === amber,
+					"matching a pin changed its color before focus",
 				);
-				graph.setSearchScope("notes");
+				focusResult("Projects");
+				assert(
+					getComputedStyle(frame).stroke === amber &&
+						getComputedStyle(frame).fill === green &&
+						getComputedStyle(child).fill === amberFill &&
+						getComputedStyle(child).stroke === "none",
+					"search replaced the pin outline or tinted a nested match",
+				);
+				query("archive");
+				focusResult("Projects/Archive");
+				assert(
+					getComputedStyle(child).stroke === "none" &&
+						getComputedStyle(child).fill === green &&
+						getComputedStyle(frame).fill === amberFill &&
+						getComputedStyle(frame).stroke === amber,
+					"a nested result should only replace its own fill",
+				);
+				query("index.md");
 				assert(
 					parent.checked && getComputedStyle(frame).stroke === amber,
-					"changing search scope lost the pin",
+					"changing the query lost the pin",
 				);
 				query("");
 				assert(
 					parent.checked && getComputedStyle(frame).stroke === amber,
 					"clearing the query lost the pin",
 				);
-				graph.setSearchScope("folders");
+
 				query("projects");
 				file.click();
 				clear.click();
@@ -236,8 +292,8 @@ export async function runPins({ checkGraph }) {
 						!file.checked &&
 						clear.getAttribute("aria-disabled") === "true" &&
 						search.value === "projects" &&
-						getComputedStyle(frame).stroke === green &&
-						getComputedStyle(outline).display === "none",
+						getComputedStyle(frame).stroke === "none" &&
+						getComputedStyle(frame).fill === normal,
 					"clearing mixed pins cleared the query or left a pin outline",
 				);
 			}

@@ -1,5 +1,61 @@
 # Changelog
 
+## 1.7.0
+
+### Added
+
+- **Smart search.** Search file contents and properties by default, including
+  Markdown aliases and tags. Use quotes for an exact phrase such as
+  `"route plan"`. Search recognizes some typos, English and Russian word
+  forms, and text typed with the wrong English or Russian keyboard layout.
+- **Search results.** Each file appears once with its path and a highlighted
+  match. Expand a result to see other passages. Select a passage to jump
+  to it in the Markdown editor when its location can be identified.
+- **Search settings.** Exclude folders from both content and name searches.
+  Turning off full-text search clears this vault’s local index and keeps
+  name and path search available.
+- **Note properties in grid view.** In **Full** mode, both grid and list
+  cards show `status`, `type`, `deadline`, and tags.
+- **Properties button.** Use **Show note properties** next to the grid
+  toggle in the top-left toolbar to show or hide these fields.
+- **Deadlines and status colors.** Cards show the date and time as written
+  in the note. Hover over a deadline to see the full date and any UTC offset.
+  Statuses such as Done, In progress, and Blocked have distinct colors.
+- **Open file outline.** An amber outline marks the card for the file open
+  in the board’s right tab group. It stays visible when you return to the
+  graph. In a tab stack, the most recently active visible tab takes priority.
+
+### Changed
+
+- **One list for files and folders.** Results are ranked by relevance.
+  The **All**, **Notes**, **Folders**, and **Files** filters have been removed.
+- **Keyboard navigation in search.** Use **↑** and **↓** to select a result.
+  **Enter** now opens the selected file.
+  Hold **Cmd** or **Ctrl** while pressing **Enter** to open it in a new tab.
+  Press **Escape** in the search field to collapse passages, close the list,
+  then clear the query and restore the previous view.
+- **Fit the open file’s folder.** When nothing is pinned, click the fit
+  button with the dot or press **Shift+2** to fit the outlined file’s folder
+  in the window. For a file at the vault root, the graph fits the card itself.
+- **Folder pins.** A pinned folder and its subfolders share one outer
+  outline. Subfolders keep their tinted backgrounds, even when pinned
+  separately.
+- **Note titles.** In **Full** mode, list titles wrap to two lines with
+  properties off and three with them on. In the grid, titles replace the
+  Markdown icon and start at the top left. They wrap to three lines, or
+  up to five on cards with no visible fields when properties are on.
+- **Card sizes.** With properties on in **Full** mode, each list card grows
+  to fit its contents. In the grid, a folder’s notes share one square size.
+  If no note shows any fields, each square measures 120 px per side.
+  Otherwise, all squares in the folder start at 152 px and grow to fit the
+  largest card. Subfolders and files at the vault root are sized separately.
+  **Compact** mode is unchanged.
+- **Tags.** All tags from the `tags` property wrap onto the card, including
+  long nested tags. Tags in the note body stay in the note.
+- **Property details.** Hover over a field to see its name. The info button
+  and properties dialog have been removed. Open the note to see all its
+  properties.
+
 ## 1.6.0
 
 ### Added

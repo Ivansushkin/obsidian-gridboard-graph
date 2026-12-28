@@ -1,3 +1,4 @@
+import { SearchClient } from "../src/search/client.ts";
 import { GraphRenderer } from "../src/renderer.ts";
 import { getTranslator } from "../src/i18n.ts";
 import { performanceFixture } from "./performance-fixture.mjs";
@@ -9,7 +10,9 @@ const rows = document.getElementById("measurements");
 const output = document.getElementById("report");
 const translate = getTranslator("en", "en");
 const warmups = 2;
-const samples = 7;
+const params = new URLSearchParams(location.search);
+const searchMode = params.has("search");
+const samples = searchMode ? 20 : 7;
 
 /** Avoid silently including background-tab throttling in frame measurements. */
 function nextFrame() {
@@ -39,7 +42,11 @@ function nextFrame() {
 
 /** Report the middle sample rather than a cold start or a single fastest run. */
 function median(values) {
-	return [...values].sort((a, b) => a - b)[Math.floor(values.length / 2)];
+	values.sort((a, b) => a - b);
+	const mid = Math.floor(values.length / 2);
+	return values.length % 2
+		? values[mid]
+		: (values[mid - 1] + values[mid]) / 2;
 }
 
 /** Measure completed asynchronous work separately from the following frame wait. */
@@ -190,6 +197,177 @@ async function benchmark(data) {
 	}
 }
 
+/** Compare the same synthetic queries on one graph, without disk or vault I/O. */
+async function measureIndex() {
+	const data = performanceFixture(10000);
+	const client = new SearchClient();
+	const docs = data.notes.map(({ id: path, label }, i) => ({
+		path,
+		label,
+		kind: "file",
+		fields: [
+			{
+				kind: "text",
+				text: Array.from(
+					{ length: 60 },
+					(_, j) => "термин" + ((i * 37 + j) % 5000),
+				).join(" "),
+			},
+		],
+	}));
+	const result = {
+		samples,
+		files: docs.length,
+		folded: !params.has("expanded"),
+	};
+	let graph;
+	let peak = 0;
+	const sample = () => {
+		peak = Math.max(peak, performance.memory?.usedJSHeapSize ?? 0);
+	};
+	const timer = setInterval(sample, 40);
+	try {
+		const start = performance.now();
+		for (let i = 0; i < docs.length; i += 100) {
+			await client.upsert(docs.slice(i, i + 100));
+		}
+		result.coldMs = performance.now() - start;
+		const saved = await client.save();
+		result.compressedBytes = saved.byteLength;
+		const load = performance.now();
+		await client.load(saved);
+		result.warmMs = performance.now() - load;
+		const edit = performance.now();
+		docs[0] = { ...docs[0], fields: [{ kind: "text", text: "Обновлено" }] };
+		await client.upsert([docs[0]]);
+		result.updateMs = performance.now() - edit;
+		result.checkpointBytes = (await client.save()).byteLength;
+		result.updateAndCompressMs = performance.now() - edit;
+		const broad = performance.now();
+		result.broadCount = (await client.search("тер")).length;
+		result.broadMs = performance.now() - broad;
+		const documents = new Map(docs.map((doc) => [doc.path, doc]));
+		let completed,
+			failure,
+			pendingDetails = 0;
+		const source = {
+			subscribe: () => () => {},
+			pending: false,
+			error: false,
+			async search(query) {
+				try {
+					const hits = await client.search(query);
+					if (!hits.length) {
+						throw new Error("Missing indexed hits");
+					}
+					completed = query;
+					return hits;
+				} catch (error) {
+					failure = error;
+					throw error;
+				}
+			},
+			async details(query, hit) {
+				pendingDetails++;
+				try {
+					const matches = await client.details(
+						query,
+						documents.get(hit.path),
+					);
+					if (!matches.length) {
+						throw new Error("Missing search details");
+					}
+					return matches;
+				} catch (error) {
+					failure = error;
+					throw error;
+				} finally {
+					pendingDetails--;
+				}
+			},
+		};
+		graph = new GraphRenderer(
+			host,
+			{ open() {}, searchSource: source },
+			translate,
+		);
+		if (result.folded) {
+			const prefs = { layoutBalance: 0, blockSpacing: 112 };
+			await graph.applyLayoutState(prefs, prefs, "idle", {
+				foldedFolders: ["Bench"],
+			});
+		}
+		await graph.setData(data);
+		const input = host.querySelector(".gg-search");
+		const grid = host.querySelector(".gg-search-results");
+		input.focus();
+		for (const enabled of [false, true]) {
+			graph.setSearchOptions(enabled, []);
+			const measurements = { frame: [], first: [], complete: [] };
+			for (let i = enabled ? -1 : 0; i < warmups + samples; i++) {
+				completed = undefined;
+				input.value =
+					i < 0
+						? "Обновлено"
+						: "Note-000" + (i % 10) + " термин" + (1200 + i);
+				const start = performance.now();
+				input.dispatchEvent(new Event("input", { bubbles: true }));
+				let frame, first;
+				let complete = false;
+				do {
+					await nextFrame();
+					const elapsed = performance.now() - start;
+					frame ??= elapsed;
+					if (failure) {
+						throw failure;
+					}
+					const mark = grid.querySelector("mark");
+					if (mark) {
+						first ??= elapsed;
+					}
+					if (elapsed > 10000) {
+						throw new Error("Search timed out");
+					}
+					complete =
+						!!mark &&
+						grid.getAttribute("aria-busy") !== "true" &&
+						(!enabled ||
+							(completed === input.value && !pendingDetails));
+					if (
+						complete &&
+						i < 0 &&
+						(mark.textContent !== input.value ||
+							!mark.closest(".gg-search-excerpt"))
+					) {
+						throw new Error("Missing updated content");
+					}
+				} while (!complete);
+				if (i >= warmups) {
+					measurements.frame.push(frame);
+					measurements.first.push(first);
+					measurements.complete.push(performance.now() - start);
+				}
+			}
+			result[enabled ? "fullText" : "names"] = Object.fromEntries(
+				Object.entries(measurements).map(([name, values]) => [
+					name,
+					{
+						median: median(values),
+						p95: values[Math.ceil(values.length * 0.95) - 1],
+						count: values.length,
+					},
+				]),
+			);
+		}
+		result.pageHeapSampleMaxBytes = peak || null;
+		return result;
+	} finally {
+		clearInterval(timer);
+		graph?.dispose();
+		client.dispose();
+	}
+}
+
 /** Keep raw synthetic results available for reproducible manual or headless runs. */
 async function runBenchmarks() {
 	button.disabled = true;
@@ -209,10 +387,14 @@ async function runBenchmarks() {
 		results: [],
 	};
 	try {
-		for (const count of [100, 1000, 5000]) {
-			report.results.push(
-				...(await benchmark(performanceFixture(count))),
-			);
+		if (searchMode) {
+			report.index = await measureIndex();
+		} else {
+			for (const count of [100, 1000, 5000]) {
+				report.results.push(
+					...(await benchmark(performanceFixture(count))),
+				);
+			}
 		}
 		status.textContent =
 			"Complete. Operation times include worker latency; the following frame wait does not prove paint completion.";
@@ -227,6 +409,6 @@ async function runBenchmarks() {
 }
 
 button.addEventListener("click", () => void runBenchmarks());
-if (new URLSearchParams(location.search).has("run")) {
+if (params.has("run")) {
 	void runBenchmarks();
 }

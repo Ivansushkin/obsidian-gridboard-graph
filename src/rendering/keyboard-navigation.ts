@@ -1,4 +1,4 @@
-import type { Point } from "../camera";
+import type { Point, Size } from "../camera";
 import type { GraphEntityTarget } from "../layout/model";
 
 type FocusTarget = HTMLElement | SVGElement;
@@ -6,10 +6,10 @@ type FocusTarget = HTMLElement | SVGElement;
 export interface NavigationItem extends GraphEntityTarget {
 	target: FocusTarget;
 	pin?: HTMLInputElement;
-	properties?: HTMLButtonElement;
 	gridToggle?: HTMLButtonElement;
 	displayButtons?: readonly HTMLButtonElement[];
-	box: Point & { width: number; height: number };
+	box: Point & Size;
+	folderLabel?: HTMLElement;
 }
 
 export type SearchNavigationStep = "next" | "previous" | "first" | "last";
@@ -40,6 +40,24 @@ function visualOrder(a: NavigationItem, b: NavigationItem): number {
 function center(item: NavigationItem): Point {
 	const { x, y, width, height } = item.box;
 	return { x: x + width / 2, y: y + height / 2 };
+}
+
+/** A folder's primary target can also be one of its display buttons. */
+function* tabStops(item: NavigationItem): Iterable<FocusTarget> {
+	yield item.target;
+	if (item.pin) {
+		yield item.pin;
+	}
+	if (item.gridToggle) {
+		yield item.gridToggle;
+	}
+	if (item.displayButtons) {
+		for (const button of item.displayButtons) {
+			if (button !== item.target) {
+				yield button;
+			}
+		}
+	}
 }
 
 /** Prefer overlapping rows or columns and break ties in visual order. */
@@ -81,8 +99,9 @@ export class GraphKeyboardNavigation {
 	private items: NavigationItem[] = [];
 	private readonly byTarget = new Map<Element, NavigationItem>();
 	private current?: NavigationItem;
-	private matches: NavigationItem[] = [];
+	private exists?: (item: GraphEntityTarget) => boolean;
 	private browsingMatches = false;
+	private searchRevision = 0;
 	private restoringLayoutFocus = false;
 
 	constructor(
@@ -90,10 +109,10 @@ export class GraphKeyboardNavigation {
 		private readonly reveal: (target: Element) => void,
 		private readonly returnToSearch: () => void,
 		signal: AbortSignal,
-		private readonly searchNavigate?: (
+		private readonly searchNavigate: (
 			step: SearchNavigationStep,
 			focused: GraphEntityTarget,
-		) => boolean,
+		) => void,
 	) {
 		canvas.addEventListener("focusin", (event) => this.onFocus(event), {
 			signal,
@@ -125,11 +144,6 @@ export class GraphKeyboardNavigation {
 		return target ? this.byTarget.get(target) : undefined;
 	}
 
-	/** Return current positions in the same visual order used by keyboard navigation. */
-	visibleTargets(): GraphEntityTarget[] {
-		return this.items.map(({ kind, path }) => ({ kind, path }));
-	}
-
 	/** Cancel pending search focus on fresh input but let layout repair restore graph controls. */
 	watchFocusHandoff(cancel: () => void, signal: AbortSignal): void {
 		const document = this.canvas.ownerDocument;
@@ -156,28 +170,21 @@ export class GraphKeyboardNavigation {
 		exists?: (item: GraphEntityTarget) => boolean,
 	): void {
 		const previousItem = this.itemAt(previousFocus);
+		this.exists = exists;
 		this.items = items.sort(visualOrder);
 		this.byTarget.clear();
 		for (const item of this.items) {
-			this.byTarget.set(item.target, item);
-			if (item.pin) {
-				this.byTarget.set(item.pin, item);
+			for (const control of tabStops(item)) {
+				this.byTarget.set(control, item);
 			}
-			if (item.properties) {
-				this.byTarget.set(item.properties, item);
-			}
-			if (item.gridToggle) {
-				this.byTarget.set(item.gridToggle, item);
-			}
-			for (const button of item.displayButtons ?? []) {
-				this.byTarget.set(button, item);
+			if (item.folderLabel && item.folderLabel !== item.target) {
+				this.byTarget.set(item.folderLabel, item);
 			}
 		}
 		const surviving = this.find(previousItem);
-		const ancestor =
-			previousItem && !surviving && exists?.(previousItem)
-				? this.visibleAncestor(previousItem.path)
-				: undefined;
+		const ancestor = surviving
+			? undefined
+			: this.hiddenParent(previousItem);
 		this.setCurrent(
 			surviving ?? ancestor ?? this.find(this.current) ?? this.items[0],
 		);
@@ -206,25 +213,23 @@ export class GraphKeyboardNavigation {
 		}
 	}
 
-	/** Refresh results after changes to the query, scope or layout. */
-	updateMatches(isMatch: (item: NavigationItem) => boolean): void {
-		this.matches = this.items.filter(isMatch);
-		if (this.matches.length === 0) {
-			this.browsingMatches = false;
-		}
+	get isBrowsingMatches(): boolean {
+		return this.browsingMatches;
+	}
+
+	/** Only the search owner can distinguish a lost result from a partial response. */
+	endSearchNavigation(): void {
+		this.browsingMatches = false;
+		this.searchRevision++;
 	}
 
 	/** Focus the requested result after any needed folder path has been revealed. */
-	focusSearchTarget(
-		target: GraphEntityTarget,
-		centerOn: (point: Point) => boolean,
-	): boolean {
+	focusSearchTarget(target: GraphEntityTarget): boolean {
 		const item = this.itemFor(target);
-		if (!item || !centerOn(center(item))) {
+		if (!item || !this.focus(item.folderLabel ?? item.target)) {
 			return false;
 		}
 		this.browsingMatches = true;
-		this.focus(item);
 		return true;
 	}
 
@@ -232,6 +237,7 @@ export class GraphKeyboardNavigation {
 	restoreAfterPopup(target: FocusTarget): () => void {
 		const previous = this.itemAt(target);
 		const wasBrowsing = this.browsingMatches;
+		const revision = this.searchRevision;
 		return () => {
 			if (!this.canvas.isConnected) {
 				return;
@@ -239,14 +245,17 @@ export class GraphKeyboardNavigation {
 			const item = this.find(previous);
 			const control = this.restoreControl(target, previous, item);
 			this.browsingMatches =
-				wasBrowsing && !!item && this.matches.includes(item);
-			const fallback = item?.target.isConnected
-				? item.target
-				: this.canvas;
-			(control?.isConnected ? control : fallback).focus({
-				preventScroll: true,
-			});
+				wasBrowsing && !!item && revision === this.searchRevision;
+			const replacement =
+				control ?? this.hiddenParent(previous)?.target ?? this.canvas;
+			this.focus(replacement);
 		};
+	}
+
+	private hiddenParent(item?: NavigationItem): NavigationItem | undefined {
+		return item && this.exists?.(item)
+			? this.visibleAncestor(item.path)
+			: undefined;
 	}
 
 	private restoreControl(
@@ -257,11 +266,11 @@ export class GraphKeyboardNavigation {
 		if (!target || !previous || !item) {
 			return item?.target;
 		}
+		if (target === previous.folderLabel) {
+			return item.folderLabel ?? item.target;
+		}
 		if (target === previous.pin) {
 			return item.pin ?? item.target;
-		}
-		if (target === previous.properties) {
-			return item.properties ?? item.target;
 		}
 		if (target === previous.gridToggle) {
 			return item.gridToggle ?? item.target;
@@ -302,7 +311,6 @@ export class GraphKeyboardNavigation {
 		if (
 			this.current?.target === item?.target &&
 			this.current?.pin === item?.pin &&
-			this.current?.properties === item?.properties &&
 			this.current?.gridToggle === item?.gridToggle &&
 			this.current?.displayButtons === item?.displayButtons
 		) {
@@ -310,34 +318,14 @@ export class GraphKeyboardNavigation {
 			return;
 		}
 		if (this.current) {
-			this.current.target.tabIndex = -1;
-			if (this.current.pin) {
-				this.current.pin.tabIndex = -1;
-			}
-			if (this.current.properties) {
-				this.current.properties.tabIndex = -1;
-			}
-			if (this.current.gridToggle) {
-				this.current.gridToggle.tabIndex = -1;
-			}
-			for (const button of this.current.displayButtons ?? []) {
-				button.tabIndex = -1;
+			for (const control of tabStops(this.current)) {
+				control.tabIndex = -1;
 			}
 		}
 		this.current = item;
 		if (item) {
-			item.target.tabIndex = 0;
-			if (item.pin) {
-				item.pin.tabIndex = 0;
-			}
-			if (item.properties) {
-				item.properties.tabIndex = 0;
-			}
-			if (item.gridToggle) {
-				item.gridToggle.tabIndex = 0;
-			}
-			for (const button of item.displayButtons ?? []) {
-				button.tabIndex = 0;
+			for (const control of tabStops(item)) {
+				control.tabIndex = 0;
 			}
 		}
 	}
@@ -358,11 +346,15 @@ export class GraphKeyboardNavigation {
 		}
 	}
 
-	private focus(item: NavigationItem): void {
-		item.target.focus({ preventScroll: true });
-		if (!item.target.matches(":focus-visible")) {
-			this.reveal(item.target);
+	private focus(target: FocusTarget): boolean {
+		target.focus({ preventScroll: true });
+		if (target.ownerDocument.activeElement !== target) {
+			return false;
 		}
+		if (target !== this.canvas && !target.matches(":focus-visible")) {
+			this.reveal(target);
+		}
+		return true;
 	}
 
 	private onKey(event: KeyboardEvent): void {
@@ -389,44 +381,34 @@ export class GraphKeyboardNavigation {
 			event.stopPropagation();
 			return;
 		}
-		const items = this.browsingMatches ? this.matches : this.items;
 		const direction = arrowDirection(event.key);
 		let next: NavigationItem | undefined;
-		if (event.key === "Escape" && this.browsingMatches) {
+		if (event.key === "Escape") {
 			if (!event.repeat) {
-				this.browsingMatches = false;
-				this.returnToSearch();
+				if (this.browsingMatches) {
+					this.browsingMatches = false;
+					this.returnToSearch();
+				} else {
+					this.canvas.focus({ preventScroll: true });
+				}
 			}
 		} else if (event.key === "Home" || event.key === "End") {
-			if (
-				this.browsingMatches &&
-				this.searchNavigate?.(
+			if (this.browsingMatches) {
+				this.searchNavigate(
 					event.key === "Home" ? "first" : "last",
 					focused,
-				)
-			) {
-				event.preventDefault();
-				event.stopPropagation();
-				return;
+				);
+			} else {
+				next = event.key === "Home" ? this.items[0] : this.items.at(-1);
 			}
-			next = event.key === "Home" ? items[0] : items.at(-1);
 		} else if (direction) {
 			if (this.browsingMatches) {
-				if (
-					this.searchNavigate?.(
-						direction[1] > 0 ? "next" : "previous",
-						focused,
-					)
-				) {
-					event.preventDefault();
-					event.stopPropagation();
-					return;
-				}
-				const index = items.indexOf(focused);
-				const step = direction[1];
-				next = index < 0 ? items[0] : items[index + step];
+				this.searchNavigate(
+					direction[1] > 0 ? "next" : "previous",
+					focused,
+				);
 			} else {
-				next = neighbor(items, focused, direction);
+				next = neighbor(this.items, focused, direction);
 			}
 		} else {
 			return;
@@ -434,7 +416,7 @@ export class GraphKeyboardNavigation {
 		event.preventDefault();
 		event.stopPropagation();
 		if (next) {
-			this.focus(next);
+			this.focus(next.target);
 		}
 	}
 }

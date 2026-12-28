@@ -123,3 +123,20 @@ export function getFileExtension(path: string): string {
 export function getFileType(path: string): FileType {
 	return typesByExtension.get(getFileExtension(path)) ?? OTHER_FILE_TYPE;
 }
+
+/** Only Markdown filenames lose their extension. Keep explicit labels and folder names intact. */
+export function displayTitle({
+	label,
+	path,
+	kind,
+}: {
+	label?: string;
+	path: string;
+	kind: "file" | "folder";
+}): string {
+	if (label !== undefined) {
+		return label;
+	}
+	const file = path.slice(path.lastIndexOf("/") + 1);
+	return kind === "file" ? file.replace(/\.md$/i, "") : file;
+}

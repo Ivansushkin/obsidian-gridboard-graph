@@ -5,7 +5,10 @@ import { assert, note, pressKey } from "./fixture.mjs";
 const notes = {
 	version: "1.1.0",
 	language: "en",
-	points: Array(12).fill("<A long point about the latest release>"),
+	sections: ["Search", "Cards"].map((title) => ({
+		title,
+		points: Array(6).fill("<A long point about the latest release>"),
+	})),
 };
 
 export async function runReleaseNotes({ check, checkGraph }) {
@@ -25,7 +28,7 @@ export async function runReleaseNotes({ check, checkGraph }) {
 			const panel = host.querySelector(".gg-release-notes");
 			const close = panel.querySelector("button");
 			const changelog = panel.querySelector("a");
-			const list = panel.querySelector("ul");
+			const list = panel.querySelector(".gg-release-notes-body");
 			const heading = panel.querySelector("h2");
 			assert(
 				changelog?.closest("footer")?.previousElementSibling === list,
@@ -40,11 +43,22 @@ export async function runReleaseNotes({ check, checkGraph }) {
 				heading.textContent.includes(notes.version),
 				"version missing",
 			);
+			const headings = list.querySelectorAll("h3");
 			assert(
-				list.lang === "en" &&
-					list.firstElementChild.textContent === notes.points[0],
-				"content was not rendered as localized text",
+				list.lang === "en" && headings.length === notes.sections.length,
+				"localized release headings missing",
 			);
+			for (const [index, { title, points }] of notes.sections.entries()) {
+				const heading = headings[index];
+				const bullets = heading.nextElementSibling;
+				assert(
+					heading.textContent === title &&
+						bullets.tagName === "UL" &&
+						bullets.children.length === points.length &&
+						bullets.firstElementChild.textContent === points[0],
+					"each heading needs its own list of plain text points",
+				);
+			}
 			assert(
 				list.scrollHeight > list.clientHeight,
 				"long notes do not scroll",
@@ -63,6 +77,7 @@ export async function runReleaseNotes({ check, checkGraph }) {
 				"the footer link is not aligned under the notes",
 			);
 			list.scrollTop = list.scrollHeight;
+			graph.setReleaseNotes({ ...notes }, true);
 			assert(
 				list.scrollTop > 0 &&
 					changelog.getBoundingClientRect().top === linkBounds.top,
@@ -284,12 +299,14 @@ export async function runReleaseNotes({ check, checkGraph }) {
 			for (const width of [720, 300, 220]) {
 				host.style.cssText = `width:${width}px;height:200px`;
 				for (const [name, content] of [
-					["release-notes", "li"],
+					["release-notes", "li, h3"],
 					["shortcuts", "kbd"],
 				]) {
 					const button = host.querySelector(`.gg-${name}-toggle`);
 					button.click();
-					const list = host.querySelector(`.gg-${name}-list`);
+					const list = host.querySelector(
+						".gg-right-panels > :not([hidden]) .gg-panel-scroll",
+					);
 					const header = list.previousElementSibling;
 					const top = header.getBoundingClientRect().top;
 					list.scrollTop = list.scrollHeight;
@@ -319,7 +336,7 @@ export async function runReleaseNotes({ check, checkGraph }) {
 			host.scrollIntoView({ block: "center" });
 			graph.setReleaseNotes(notes, true);
 			const panel = host.querySelector(".gg-release-notes");
-			const list = panel.querySelector("ul");
+			const list = panel.querySelector(".gg-release-notes-body");
 			const close = panel.querySelector("button");
 			const changelog = panel.querySelector("a");
 			assert(
@@ -402,7 +419,7 @@ export async function runReleaseNotes({ check, checkGraph }) {
 				);
 				try {
 					graph.setReleaseNotes(notes, true);
-					const list = host.querySelector(".gg-release-notes-list");
+					const list = host.querySelector(".gg-release-notes-body");
 					const panel = host.querySelector(".gg-release-notes");
 					const text = document.createRange();
 					text.selectNodeContents(list.firstElementChild);

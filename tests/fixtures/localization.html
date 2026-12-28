@@ -62,7 +62,11 @@
 			try {
 				await graph.setData(data);
 				graph.setReleaseNotes(
-					{ version: "1.6.0", language: "en", points: ["Example"] },
+					{
+						version: "1.6.0",
+						language: "en",
+						sections: [{ title: "Cards", points: ["Example"] }],
+					},
 					false,
 				);
 				assert(
@@ -73,7 +77,7 @@
 				const search = host.querySelector(".gg-search");
 				search.value = "Root";
 				search.dispatchEvent(new Event("input", { bubbles: true }));
-				graph.setSearchScope("notes");
+
 				const canvas = host.querySelector(".gg-canvas");
 				canvas.dispatchEvent(
 					new WheelEvent("wheel", {
@@ -162,32 +166,10 @@
 						`${language}: search labels`,
 					);
 					assert(
-						host
-							.querySelector(".gg-search-filters")
-							.getAttribute("aria-label") === t("searchFilters"),
-						`${language}: search filter group`,
+						!host.querySelector(".gg-search-filters") &&
+							search.value === "Root",
+						`${language}: unified search`,
 					);
-					assert(
-						host
-							.querySelector('[data-search-scope="notes"]')
-							.getAttribute("aria-pressed") === "true",
-						`${language}: selected search filter preserved`,
-					);
-					for (const [scope, key] of [
-						["all", "searchAll"],
-						["notes", "searchNotes"],
-						["folders", "searchFolders"],
-						["files", "searchFiles"],
-					]) {
-						const filter = host.querySelector(
-							`[data-search-scope="${scope}"]`,
-						);
-						assert(
-							filter.textContent === t(key) &&
-								filter.getAttribute("aria-label") === t(key),
-							`${language}: ${scope} filter`,
-						);
-					}
 					assert(
 						host
 							.querySelector(".gg-layout-balance")
@@ -311,7 +293,7 @@
 						language: "ja",
 						layoutBalance: 3,
 						blockSpacing: 224,
-						searchScope: "folders",
+						searchExcludedFolders: ["folders"],
 					},
 					0,
 				);
@@ -328,7 +310,7 @@
 					committed.language === "ja" &&
 						committed.layoutBalance === 3 &&
 						committed.blockSpacing === 224 &&
-						committed.searchScope === "folders",
+						committed.searchExcludedFolders[0] === "folders",
 					"native IndexedDB and BroadcastChannel share committed language",
 				);
 				await Promise.all([
@@ -349,7 +331,8 @@
 				assert(
 					(await reader.read()).layoutBalance === 3 &&
 						(await reader.read()).blockSpacing === 224 &&
-						(await reader.read()).searchScope === "folders",
+						(await reader.read()).searchExcludedFolders[0] ===
+							"folders",
 					"first local read copies shared preferences",
 				);
 				await reader.setFoldersCollapsed(
@@ -362,13 +345,14 @@
 						language: "ru",
 						layoutBalance: 5,
 						blockSpacing: 0,
-						searchScope: "notes",
+						searchExcludedFolders: ["notes"],
 					},
 					1,
 				);
 				assert(
 					(await reader.read()).language === "ja" &&
-						(await reader.read()).searchScope === "folders",
+						(await reader.read()).searchExcludedFolders[0] ===
+							"folders",
 					"full vault paths isolate local preferences",
 				);
 				await reader.write(
@@ -376,7 +360,7 @@
 						language: "en",
 						layoutBalance: 1,
 						blockSpacing: 56,
-						searchScope: "files",
+						searchExcludedFolders: ["files"],
 					},
 					1,
 				);
@@ -385,7 +369,8 @@
 					(await reader.read()).layoutBalance === 5 &&
 						(await reader.read()).language === "ru" &&
 						(await reader.read()).blockSpacing === 0 &&
-						(await reader.read()).searchScope === "notes",
+						(await reader.read()).searchExcludedFolders[0] ===
+							"notes",
 					"enabling shared scope promotes all current preferences",
 				);
 				let rejectedStaleScope = false;
@@ -404,7 +389,8 @@
 					(await reader.read()).layoutBalance === 1 &&
 						(await writer.read()).layoutBalance === 5 &&
 						(await reader.read()).blockSpacing === 56 &&
-						(await reader.read()).searchScope === "files",
+						(await reader.read()).searchExcludedFolders[0] ===
+							"files",
 					"returning to local scope restores earlier preferences",
 				);
 				reader.dispose();
@@ -414,7 +400,8 @@
 					(await reader.read()).language === "en" &&
 						(await reader.read()).layoutBalance === 1 &&
 						(await reader.read()).blockSpacing === 56 &&
-						(await reader.read()).searchScope === "files",
+						(await reader.read()).searchExcludedFolders[0] ===
+							"files",
 					"native IndexedDB survives reopening",
 				);
 				assert(

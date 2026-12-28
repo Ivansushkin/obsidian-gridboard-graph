@@ -1,3 +1,4 @@
+import { VaultSearchSource } from "./obsidian/search-source";
 import {
 	FileSystemAdapter,
 	Notice,
@@ -9,7 +10,12 @@ import {
 	setTooltip,
 	type Command,
 } from "obsidian";
-import { getTranslator, type Translate } from "./i18n";
+import {
+	getTranslator,
+	resolveLanguage,
+	type Language,
+	type Translate,
+} from "./i18n";
 import { SettingsController } from "./settings/controller";
 import { SettingsStore } from "./settings/store";
 import { GridBoardSettingsTab } from "./obsidian/settings-tab";
@@ -20,12 +26,21 @@ import { FileTransfer } from "./obsidian/file-transfer";
 import releaseNotes from "./release-notes.json";
 
 export default class GridBoardPlugin extends Plugin {
+	private language?: Language;
 	private translate = getTranslator("system", getLanguage());
 	private readonly t: Translate = (key, params) =>
 		this.translate(key, params);
 	private ribbon?: HTMLElement;
 	private command?: Command;
 	private settingsTab?: GridBoardSettingsTab;
+	private readonly searchSource = new VaultSearchSource(
+		this.app,
+		(clearing) => {
+			new Notice(
+				this.t(clearing ? "searchClearError" : "searchStorageError"),
+			);
+		},
+	);
 	private readonly graphSource = new VaultGraphSource(this.app);
 	readonly settings = new SettingsController({
 		openStore: (onChange) => {
@@ -35,6 +50,18 @@ export default class GridBoardPlugin extends Plugin {
 			}
 			return new SettingsStore(adapter.getBasePath(), onChange);
 		},
+		configureSearch: ({
+			fullTextSearch,
+			searchExcludedFolders,
+			scopeRevision,
+			searchRevision,
+		}) =>
+			this.searchSource.configure(
+				fullTextSearch,
+				searchExcludedFolders,
+				scopeRevision,
+				searchRevision,
+			),
 		update: () => this.updateSettings(),
 		localize: () => this.localize(),
 		notice: (message, params) => {
@@ -48,6 +75,7 @@ export default class GridBoardPlugin extends Plugin {
 			transfers.dispose();
 			this.settingsTab?.disposePalette();
 			this.settings.dispose();
+			this.searchSource.dispose();
 			this.graphSource.dispose();
 		});
 		addIcon(GRIDBOARD_ICON_ID, GRIDBOARD_ICON_SVG);
@@ -67,6 +95,7 @@ export default class GridBoardPlugin extends Plugin {
 					this.manifest.name,
 					notes,
 					transfers,
+					this.searchSource,
 				),
 		);
 		this.registerHoverLinkSource(VIEW_TYPE, {
@@ -87,6 +116,7 @@ export default class GridBoardPlugin extends Plugin {
 			this,
 			this.settings,
 			this.t,
+			() => this.searchSource.rebuild(),
 		);
 		this.addSettingTab(this.settingsTab);
 		this.registerEvent(
@@ -122,7 +152,13 @@ export default class GridBoardPlugin extends Plugin {
 	}
 
 	private localize(): void {
-		this.translate = getTranslator(this.settings.language, getLanguage());
+		const system = getLanguage();
+		const language = resolveLanguage(this.settings.language, system);
+		if (this.language === language) {
+			return;
+		}
+		this.language = language;
+		this.translate = getTranslator(language, system);
 		const openLabel = `${this.manifest.name}: ${this.t("openGraph")}`;
 		if (this.command) {
 			this.command.name = openLabel;

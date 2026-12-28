@@ -15,7 +15,6 @@ import {
 	type FileSortOrder,
 } from "../layout/file-sort";
 
-export type SearchScope = "all" | "notes" | "folders" | "files";
 export type FolderDisplayMode = "full" | "compact" | "folded";
 
 export interface GridPreferences {
@@ -37,7 +36,8 @@ export interface GraphPreferences {
 	blockSpacing: number;
 	gridColumns: number;
 	colorOverrides: ColorOverrides;
-	searchScope: SearchScope;
+	fullTextSearch: boolean;
+	searchExcludedFolders: string[];
 	fileSortOrder: FileSortOrder;
 	collapsedFolders: string[];
 	foldedFolders: string[];
@@ -66,6 +66,7 @@ export type LayoutPreferenceInput = Omit<LayoutPreferences, "gridColumns"> &
 export interface SettingsSnapshot extends GraphPreferences {
 	shared: boolean;
 	scopeRevision: number;
+	searchRevision: number;
 }
 
 export const DEFAULT_LAYOUT_BALANCE = 0;
@@ -76,7 +77,7 @@ export const DEFAULT_GRID_COLUMNS = GRID_COLUMNS_MIN;
 export const BLOCK_SPACING_MIN = 0;
 export const BLOCK_SPACING_MAX = 500;
 export const BLOCK_SPACING_STEP = 4;
-export const DEFAULT_SEARCH_SCOPE: SearchScope = "all";
+export const DEFAULT_FULL_TEXT_SEARCH = true;
 export const DEFAULT_IMAGE_PREVIEWS = true;
 export const DEFAULT_SHOW_NOTE_PROPERTIES = true;
 export const DEFAULT_SPLIT_ON_OPEN = true;
@@ -91,6 +92,11 @@ function isFolderPath(value: unknown): value is string {
 		!value.endsWith("/") &&
 		!value.includes("//")
 	);
+}
+
+/** Retain valid exclusions in older profiles even if their order was not canonical. */
+export function normalizeFolderPaths(paths: readonly string[]): string[] {
+	return [...new Set(paths)].sort();
 }
 
 function isFolderPathSet(value: unknown): value is string[] {
@@ -214,16 +220,6 @@ export function updateFolderDisplay(
 	};
 }
 
-/** Accept only the mutually exclusive object types offered by graph search. */
-export function isSearchScope(value: unknown): value is SearchScope {
-	return (
-		value === "all" ||
-		value === "notes" ||
-		value === "folders" ||
-		value === "files"
-	);
-}
-
 /** Accept whole-number positions within the symmetric balance slider. */
 export function isLayoutBalance(value: unknown): value is number {
 	return (
@@ -272,7 +268,20 @@ const preferenceDefinitions: {
 		isValid: isColorOverrides,
 		normalize: normalizeColorOverrides,
 	},
-	searchScope: { defaultValue: DEFAULT_SEARCH_SCOPE, isValid: isSearchScope },
+	fullTextSearch: {
+		defaultValue: DEFAULT_FULL_TEXT_SEARCH,
+		isValid: (value): value is boolean => typeof value === "boolean",
+	},
+	searchExcludedFolders: {
+		defaultValue: [],
+		isValid: isFolderPathSet,
+		normalize: (value) =>
+			isFolderPathSet(value)
+				? value
+				: Array.isArray(value)
+					? normalizeFolderPaths(value.filter(isFolderPath))
+					: [],
+	},
 	fileSortOrder: {
 		defaultValue: DEFAULT_FILE_SORT_ORDER,
 		isValid: isFileSortOrder,

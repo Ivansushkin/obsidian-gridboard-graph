@@ -5,8 +5,10 @@ import {
 	fixture,
 	note,
 	pressKey,
+	setSearchInput,
 	sceneChanges,
 	settle,
+	withGraph,
 } from "./fixture.mjs";
 
 export async function runSearchFocus({ check, checkGraph }) {
@@ -115,13 +117,11 @@ export async function runSearchFocus({ check, checkGraph }) {
 					`[data-folder="${path}"] [data-display-mode="${value}"]`,
 				);
 			const result = () =>
-				host.querySelector('[data-note="A/Deep/target.md"]');
+				host.querySelector('[data-note="A/Deep/4 target.md"]');
 			const search = host.querySelector(".gg-search");
 			mode("A/Deep", "folded").click();
 			await settle(host);
-			search.focus();
-			search.value = "target";
-			search.dispatchEvent(new Event("input"));
+			setSearchInput(search, "target", { focus: true });
 			pressKey(search, "Enter");
 			await settle(host);
 			assert(
@@ -141,13 +141,13 @@ export async function runSearchFocus({ check, checkGraph }) {
 		},
 		{
 			folders: [],
-			notes: [note("A/Deep/target.md")],
+			notes: [note("A/Deep/4 target.md")],
 			links: [],
 		},
 	);
 
 	await checkGraph(
-		"search traversal updates its canvas order after vault and sort changes",
+		"search follows relevance after vault and canvas sort changes",
 		async ({ graph, host }) => {
 			const search = host.querySelector(".gg-search");
 			const focused = () =>
@@ -159,9 +159,7 @@ export async function runSearchFocus({ check, checkGraph }) {
 				'[data-folder="Folder"] [data-display-mode="folded"]',
 			).click();
 			await settle(host);
-			search.focus();
-			search.value = "target";
-			search.dispatchEvent(new Event("input"));
+			setSearchInput(search, "target", { focus: true });
 			assert(
 				pressKey(search, "Enter") && focused() === first,
 				"first result",
@@ -188,12 +186,10 @@ export async function runSearchFocus({ check, checkGraph }) {
 			);
 			pressKey(document.activeElement, "ArrowDown");
 			await settle(host);
-			assert(focused() === first, "traversal ignored the new sort order");
-			pressKey(document.activeElement, "ArrowDown");
-			await settle(host);
+
 			assert(
 				focused() === hidden,
-				"hidden matches must still follow visible matches",
+				"canvas sorting changed the ranked list",
 			);
 		},
 		{
@@ -205,7 +201,7 @@ export async function runSearchFocus({ check, checkGraph }) {
 
 	await checkGraph(
 		"search counts hidden matches, reveals one path at a time, and restores folding on Escape",
-		async ({ host, graph }) => {
+		async ({ host }) => {
 			const search = host.querySelector(".gg-search");
 			const folder = (path) =>
 				host.querySelector(`[data-folder="${path}"]`);
@@ -221,17 +217,15 @@ export async function runSearchFocus({ check, checkGraph }) {
 				'.gg-density-panel [data-display-mode="folded"]',
 			).click();
 			await settle(host);
-			search.focus();
-			search.value = "target";
-			search.dispatchEvent(new Event("input"));
+			setSearchInput(search, "target", { focus: true });
 			assert(
 				status.textContent === count && !folder("A/Deep"),
 				"search input omitted hidden results or opened folders",
 			);
 
 			assert(
-				pressKey(search, "Enter") && focused() === "Z-target.md",
-				"visible result did not take priority over hidden results",
+				pressKey(search, "Enter") && focused() === "0 target.md",
+				"the first ranked result was not focused",
 			);
 			assert(
 				pressKey(document.activeElement, "ArrowDown"),
@@ -239,11 +233,11 @@ export async function runSearchFocus({ check, checkGraph }) {
 			);
 			await settle(host);
 			assert(
-				focused() === "A/Deep/target.md" && folder("A/Deep"),
+				focused() === "A/Deep/4 target.md" && folder("A/Deep"),
 				"search did not reveal the selected nested result",
 			);
 			assert(
-				!host.querySelector('[data-note="B/target.md"]') &&
+				!host.querySelector('[data-note="B/5 target.md"]') &&
 					status.textContent === count,
 				"search revealed an unrelated branch or changed the total count",
 			);
@@ -251,7 +245,7 @@ export async function runSearchFocus({ check, checkGraph }) {
 			pressKey(document.activeElement, "ArrowDown");
 			await settle(host);
 			assert(
-				focused() === "B/target.md" && !folder("A/Deep"),
+				focused() === "B/5 target.md" && !folder("A/Deep"),
 				"selecting a different hidden result left the first path open",
 			);
 
@@ -262,7 +256,7 @@ export async function runSearchFocus({ check, checkGraph }) {
 			);
 			await settle(host);
 			assert(
-				!host.querySelector('[data-note="B/target.md"]') &&
+				!host.querySelector('[data-note="B/5 target.md"]') &&
 					status.textContent === count,
 				"Escape did not restore the saved folding and keep search results",
 			);
@@ -271,27 +265,27 @@ export async function runSearchFocus({ check, checkGraph }) {
 			pressKey(document.activeElement, "End");
 			await settle(host);
 			assert(
-				focused() === "B/target.md",
+				focused() === "B/5 target.md",
 				"End did not reach a hidden result",
 			);
-			graph.setSearchScope("files");
+			setSearchInput(search, "missing");
 			await settle(host);
 			assert(
-				!host.querySelector('[data-note="B/target.md"]'),
-				"changing the filter did not close the temporary path",
+				!host.querySelector('[data-note="B/5 target.md"]'),
+				"changing the query did not close the temporary path",
 			);
 			assert(
 				status.textContent ===
 					getTranslator("ru", "ru")("searchNoMatches"),
-				`changing the filter left an incorrect count: ${status.textContent}`,
+				`changing the query left an incorrect count: ${status.textContent}`,
 			);
 		},
 		{
 			folders: ["A", "A/Deep", "B"],
 			notes: [
-				note("Z-target.md"),
-				note("A/Deep/target.md"),
-				note("B/target.md"),
+				note("0 target.md"),
+				note("A/Deep/4 target.md"),
+				note("B/5 target.md"),
 			],
 			links: [],
 		},
@@ -307,19 +301,17 @@ export async function runSearchFocus({ check, checkGraph }) {
 				'.gg-density-panel [data-display-mode="folded"]',
 			).click();
 			await settle(host);
-			search.focus();
-			search.value = "target";
-			search.dispatchEvent(new Event("input"));
+			setSearchInput(search, "target", { focus: true });
 			assert(
-				pressKey(search, "Enter") && focused() === "1-target.md",
+				pressKey(search, "Enter") && focused() === "1 target.md",
 				"search did not start at the first visible result",
 			);
 			host.querySelector(
-				'[data-note="2-target.md"] .gg-note-pin',
+				'[data-note="2 target.md"] .gg-note-pin',
 			).focus();
 			assert(
 				pressKey(document.activeElement, "ArrowDown") &&
-					focused() === "3-target.md",
+					focused() === "3 target.md",
 				"an arrow stepped from the old result instead of the focused pin",
 			);
 
@@ -334,24 +326,50 @@ export async function runSearchFocus({ check, checkGraph }) {
 			);
 			await settle(host);
 			assert(
-				focused() === "B/target.md" &&
-					!host.querySelector('[data-note="A/target.md"]'),
+				focused() === "B/5 target.md" &&
+					!host.querySelector('[data-note="A/4 target.md"]'),
 				"a repeat rediscovered the first hidden result or left its path open",
 			);
 		},
 		{
 			folders: ["A", "B"],
 			notes: [
-				note("1-target.md"),
-				note("2-target.md"),
-				note("3-target.md"),
-				note("A/target.md"),
-				note("B/target.md"),
+				note("1 target.md"),
+				note("2 target.md"),
+				note("3 target.md"),
+				note("A/4 target.md"),
+				note("B/5 target.md"),
 			],
 			links: [],
 		},
 	);
 
+	await checkGraph(
+		"a visible card that cannot take focus leaves the camera and keyboard in search",
+		({ host, opened }) => {
+			const input = host.querySelector(".gg-search");
+			const link = host.querySelector(
+				'[data-note="A/one.md"] .gg-note-link',
+			);
+			const camera = () =>
+				host.querySelector(".gg-stage").getAttribute("transform");
+			const before = camera();
+			link.focus = () => {};
+			setSearchInput(input, "one", { focus: true });
+			pressKey(input, "Enter");
+			assert(
+				opened.count === 1 &&
+					opened.path === "A/one.md" &&
+					opened.search?.cardUnavailable &&
+					document.activeElement === input &&
+					camera() === before &&
+					host.querySelector(
+						'.gg-search-result[aria-selected="true"]',
+					)?.dataset.path === opened.path,
+				"an unsuccessful focus changed the camera or lost the selected file",
+			);
+		},
+	);
 	await checkGraph(
 		"a pending search reveal respects keyboard and pointer handoffs",
 		async ({ host }) => {
@@ -361,9 +379,7 @@ export async function runSearchFocus({ check, checkGraph }) {
 			const stage = host.querySelector(".gg-stage");
 			const position = () => stage.getAttribute("transform");
 			const start = () => {
-				search.focus();
-				search.value = "needle";
-				search.dispatchEvent(new Event("input"));
+				setSearchInput(search, "needle", { focus: true });
 				assert(
 					pressKey(search, "Enter") &&
 						canvas.getAttribute("aria-busy") === "true",
@@ -385,8 +401,7 @@ export async function runSearchFocus({ check, checkGraph }) {
 				"an asynchronous result stole keyboard focus or moved the camera",
 			);
 
-			search.value = "";
-			search.dispatchEvent(new Event("input"));
+			setSearchInput(search, "");
 			await settle(host);
 			start();
 			canvas.dispatchEvent(
@@ -449,7 +464,7 @@ export async function runSearchFocus({ check, checkGraph }) {
 	);
 
 	await checkGraph(
-		"search Enter centers the topmost then leftmost result",
+		"opening files from search matches Shift+2 and empty folders fit independently",
 		async ({ host, graph, opened }) => {
 			await graph.setLayoutBalance(100);
 			await graph.setData({
@@ -458,13 +473,13 @@ export async function runSearchFocus({ check, checkGraph }) {
 					note("A/A tie.md"),
 					note("A/Z target.md"),
 					note("Box/target tie.md"),
+					note("Root.md"),
 				],
 				links: [],
 			});
 			const canvas = host.querySelector(".gg-canvas");
 			const stage = host.querySelector(".gg-stage");
 			const search = host.querySelector(".gg-search");
-			const searchPanel = host.querySelector(".gg-search-panel");
 			const left = host.querySelector(
 				'[data-note="A/A tie.md"] .gg-note-card',
 			);
@@ -477,7 +492,21 @@ export async function runSearchFocus({ check, checkGraph }) {
 			const folder = host.querySelector(
 				'[data-folder="Empty target"] .gg-folder-header',
 			);
-			canvas.dispatchEvent(new KeyboardEvent("keydown", { key: "+" }));
+			const camera = () => stage.getAttribute("transform");
+			const fitted = (path) => {
+				graph.setSplitFile(path);
+				canvas.focus();
+				assert(
+					pressKey(canvas, "@", { shiftKey: true, code: "Digit2" }),
+					"fixture could not fit the active file",
+				);
+				graph.setSplitFile();
+				return camera();
+			};
+			const boxFit = fitted("Box/target tie.md");
+			const aFit = fitted("A/A tie.md");
+			const rootFit = fitted("Root.md");
+			pressKey(canvas, "-");
 			const scale = stage.getScreenCTM().a;
 			assert(
 				Math.abs(
@@ -494,35 +523,10 @@ export async function runSearchFocus({ check, checkGraph }) {
 				"fixture needs a lower match left of the upper match",
 			);
 			const input = (query) => {
-				search.focus();
-				search.value = query;
-				search.dispatchEvent(new Event("input"));
+				setSearchInput(search, query, { focus: true });
 			};
 			const enter = (options) => pressKey(search, "Enter", options);
-			const centered = (target) => {
-				const box = target.getBoundingClientRect();
-				const viewport = canvas.getBoundingClientRect();
-				assert(
-					Math.abs(
-						(box.left +
-							box.right -
-							viewport.left -
-							viewport.right) /
-							2,
-					) < 0.5 &&
-						Math.abs(
-							(box.top +
-								box.bottom -
-								searchPanel.getBoundingClientRect().bottom -
-								viewport.bottom) /
-								2,
-						) < 0.5,
-					"search result was not centered below the toolbar",
-				);
-			};
-
-			host.querySelector('[data-search-scope="notes"]').click();
-			input("  TARGET  ");
+			input("  TARGET TIE  ");
 			const before = stage.getAttribute("transform");
 			assert(
 				!enter({ isComposing: true }) &&
@@ -530,31 +534,55 @@ export async function runSearchFocus({ check, checkGraph }) {
 				"composing Enter moved the camera or was consumed",
 			);
 			assert(enter(), "search left a handled Enter to the host");
-			centered(upper);
 			assert(
-				search.value === "  TARGET  ",
+				opened.path === "Box/target tie.md" && camera() === boxFit,
+				"Enter did not fit the selected file's folder like Shift+2",
+			);
+			assert(
+				search.value === "  TARGET TIE  ",
 				"Enter changed the search text",
 			);
 
-			input("tie");
-			enter();
-			centered(left);
-
-			host.querySelector('[data-search-scope="folders"]').click();
-			input("target");
-			enter();
-			centered(folder);
+			const pin = host.querySelector(
+				'[data-note="Box/target tie.md"] .gg-note-pin',
+			);
+			pin.click();
+			input("A/A tie");
+			host.querySelector(
+				'.gg-search-result[data-path="A/A tie.md"] button',
+			).click();
 			assert(
-				stage.getScreenCTM().a === scale &&
+				opened.path === "A/A tie.md" &&
+					camera() === aFit &&
+					pin.checked,
+				"clicking a result included another pin in the fit or dropped it",
+			);
+			input("Root.md");
+			enter();
+			assert(
+				opened.path === "Root.md" && camera() === rootFit,
+				"search did not fit the root card like Shift+2",
+			);
+			input("Empty target");
+			enter();
+			const empty = host
+				.querySelector('[data-folder-frame="Empty target"]')
+				.getBoundingClientRect();
+			const viewport = canvas.getBoundingClientRect();
+			assert(
+				stage.getScreenCTM().a > scale &&
+					empty.width > viewport.width * 0.75 &&
+					empty.left >= viewport.left &&
+					empty.right <= viewport.right &&
 					document.activeElement ===
 						folder.querySelector(".gg-folder-label") &&
-					opened.path === "",
-				"Enter changed zoom, missed the folder focus or opened a file",
+					opened.path === "Root.md",
+				"Enter did not enlarge the empty folder, missed its name or opened a file",
 			);
 
-			const centeredCamera = stage.getAttribute("transform");
 			for (const query of ["", "no matches"]) {
 				input(query);
+				const centeredCamera = stage.getAttribute("transform");
 				assert(!enter(), "search consumed Enter without a match");
 				assert(
 					stage.getAttribute("transform") === centeredCamera,
@@ -565,8 +593,143 @@ export async function runSearchFocus({ check, checkGraph }) {
 	);
 
 	await checkGraph(
+		"folder results fit the expanded branch alone, focus its name and restore the original camera",
+		async ({ host, graph, opened }) => {
+			const input = host.querySelector(".gg-search");
+			const stage = host.querySelector(".gg-stage");
+			const canvas = host.querySelector(".gg-canvas");
+			const path = "Studio/Workshop";
+			const label = () =>
+				host.querySelector(`[data-folder="${path}"] .gg-folder-label`);
+			const frame = (id) =>
+				host
+					.querySelector(`[data-folder-frame="${id}"]`)
+					.getBoundingClientRect();
+			const type = (value) =>
+				setSearchInput(input, value, { focus: true });
+			const zoom = () => stage.getScreenCTM().a;
+			for (let i = 0; i < 12 && zoom() < 0.8; i++) {
+				pressKey(canvas, "+");
+			}
+			const scale = zoom();
+			const view = canvas.getBoundingClientRect();
+			const top = host
+				.querySelector(".gg-search-panel")
+				.getBoundingClientRect().bottom;
+			const checkFolder = () => {
+				const box = frame(path);
+				assert(
+					document.activeElement === label() &&
+						!opened.path &&
+						!stage.querySelector(".is-search-focused"),
+					"folder selection focused an action, kept a preview or opened a file",
+				);
+				assert(
+					zoom() > scale &&
+						box.top >= top &&
+						box.bottom <= view.bottom &&
+						box.left >= view.left &&
+						box.right <= view.right &&
+						box.height > (view.bottom - top) * 0.84,
+					"the expanded folder was not fitted to the available height",
+				);
+			};
+			const unrelatedPin = host.querySelector(
+				'[data-folder="Tall"] .gg-folder-pin',
+			);
+			unrelatedPin.click();
+			type("Workshop");
+			const beforePreview = stage.getAttribute("transform");
+			pressKey(input, "ArrowDown");
+			assert(
+				stage.getAttribute("transform") === beforePreview,
+				"previewing a row changed zoom before selection",
+			);
+			host.querySelector(
+				`.gg-search-result[data-path="${path}"] button`,
+			).click();
+			checkFolder();
+			assert(unrelatedPin.checked, "search removed an unrelated pin");
+			await graph.setLayoutBalance(60);
+			assert(
+				document.activeElement === label(),
+				"layout refresh shifted search focus to a display control",
+			);
+			pressKey(label(), "Escape");
+			assert(
+				document.activeElement === input,
+				"Escape lost the folder's search context",
+			);
+			type("");
+			host.querySelector(
+				`[data-folder="${path}"] [data-display-mode="folded"]`,
+			).click();
+			await settle(host);
+			host.querySelector(
+				'[data-folder="Studio"] [data-display-mode="folded"]',
+			).click();
+			await settle(host);
+			const original = stage.getAttribute("transform");
+			type("Workshop");
+			pressKey(input, "ArrowDown");
+			pressKey(input, "Enter");
+			await settle(host);
+			checkFolder();
+			const workshopFit = stage.getAttribute("transform");
+			assert(
+				host.querySelector('[data-note="Studio/Workshop/6.md"]'),
+				"the target folder remained folded",
+			);
+			pressKey(label(), "Escape");
+			await settle(host);
+			assert(
+				!label() && document.activeElement === input,
+				"leaving search did not restore the folded ancestor",
+			);
+			pressKey(input, "Escape");
+			pressKey(input, "Escape");
+			assert(
+				stage.getAttribute("transform") === original,
+				"clearing folder search lost the original camera",
+			);
+			type("Tall");
+			pressKey(input, "Enter");
+			const tall = frame("Tall");
+			assert(
+				tall.height > (view.bottom - top) * 0.85 &&
+					tall.top >= top &&
+					tall.bottom <= view.bottom &&
+					zoom() < scale,
+				"the oversized folder was not zoomed out to show its last row",
+			);
+			const file = "Studio/Workshop/6.md";
+			type(file);
+			host.querySelector(
+				`.gg-search-result[data-path="${file}"] button`,
+			).click();
+			await settle(host);
+			assert(
+				opened.path === file &&
+					stage.getAttribute("transform") === workshopFit &&
+					unrelatedPin.checked,
+				"opening a hidden file did not fit its immediate folder after reveal",
+			);
+		},
+		{
+			folders: ["Studio", "Studio/Workshop", "Tall"],
+			notes: [
+				...Array.from({ length: 7 }, (_, i) =>
+					note(`Studio/Workshop/${i}.md`),
+				),
+				...Array.from({ length: 24 }, (_, i) => note(`Tall/${i}.md`)),
+			],
+			links: [],
+		},
+	);
+
+	await checkGraph(
 		"Escape clears search and restores the camera before the first result",
-		({ host, graph }) => {
+		({ host }) => {
 			const search = host.querySelector(".gg-search");
 			const canvas = host.querySelector(".gg-canvas");
 			const stage = host.querySelector(".gg-stage");
@@ -574,17 +737,14 @@ export async function runSearchFocus({ check, checkGraph }) {
 				'[data-note="A/B/two.md"] .gg-note-pin',
 			);
 			const camera = () => stage.getAttribute("transform");
-			const type = (value) => {
-				search.focus();
-				search.value = value;
-				search.dispatchEvent(new Event("input"));
-			};
+			const type = (value) =>
+				setSearchInput(search, value, { focus: true });
 			const press = (key, options) => pressKey(search, key, options);
 			const pan = (key) =>
 				canvas.dispatchEvent(new KeyboardEvent("keydown", { key }));
 
 			pin.click();
-			graph.setSearchScope("notes");
+
 			pan("+");
 			pan("ArrowRight");
 			const original = camera();
@@ -613,7 +773,10 @@ export async function runSearchFocus({ check, checkGraph }) {
 					search.value === "two",
 				"Escape did not return from the focused result to the search",
 			);
-			assert(press("Escape"), "Escape did not handle the active search");
+			assert(
+				press("Escape") && search.value === "two" && press("Escape"),
+				"Escape did not close and then clear search",
+			);
 			assert(
 				camera() === original,
 				"Escape did not restore the original position and zoom",
@@ -625,22 +788,25 @@ export async function runSearchFocus({ check, checkGraph }) {
 						".is-match, .is-dim, .has-search-query",
 					) &&
 					pin.checked &&
-					pin.closest(".gg-note").classList.contains("is-active") &&
-					host
-						.querySelector('[data-search-scope="notes"]')
-						.getAttribute("aria-pressed") === "true",
+					pin.closest(".gg-note").classList.contains("is-active"),
 				"Escape left search highlighting or changed focus, pins or scope",
 			);
 			assert(!press("Escape"), "empty search consumed Escape");
 
 			type("one");
 			press("Enter");
-			const centered = camera();
 			type("");
-			assert(camera() === centered, "ordinary clearing moved the camera");
+			const centered = camera();
+			assert(
+				camera() === original,
+				"clearing did not restore the camera",
+			);
 			type("two");
 			assert(
-				press("Escape") && search.value === "" && camera() === centered,
+				press("Escape") &&
+					press("Escape") &&
+					search.value === "" &&
+					camera() === centered,
 				"Escape without a new jump restored a stale camera",
 			);
 		},
@@ -717,9 +883,54 @@ export async function runSearchFocus({ check, checkGraph }) {
 		},
 	);
 
+	await check(
+		"reduced motion moves focus between matches without a search fade",
+		async () => {
+			const media = window.matchMedia;
+			window.matchMedia = (query) =>
+				media.call(
+					window,
+					query === "(prefers-reduced-motion: no-preference)"
+						? "not all"
+						: query,
+				);
+			try {
+				await withGraph(
+					({ host, opened }) => {
+						const input = host.querySelector(".gg-search");
+						setSearchInput(input, "needle", { focus: true });
+						assert(
+							!host
+								.querySelector('[data-note="Other.md"]')
+								.getAnimations().length,
+							"the non-match started a fade despite reduced motion",
+						);
+						pressKey(input, "Enter");
+						pressKey(document.activeElement, "End");
+						assert(
+							document.activeElement.closest("[data-note]")
+								?.dataset.note === "B/needle.md" &&
+								opened.count === 1 &&
+								opened.path === "A/needle.md",
+							"reduced motion lost focus or reopened a file",
+						);
+					},
+					{
+						notes: ["A/needle.md", "B/needle.md", "Other.md"].map(
+							note,
+						),
+						folders: [],
+						links: [],
+					},
+				);
+			} finally {
+				window.matchMedia = media;
+			}
+		},
+	);
 	await checkGraph(
 		"query fades a pinned neighbor and link, and reverses from the current opacity",
-		async ({ host, graph }) => {
+		async ({ host }) => {
 			const stage = host.querySelector(".gg-stage");
 			const [pinned, neighbor] = host.querySelectorAll(".gg-note");
 			const edge = host.querySelector(".gg-edge");
@@ -730,10 +941,7 @@ export async function runSearchFocus({ check, checkGraph }) {
 			const opacity = (element) =>
 				Number(getComputedStyle(element).opacity) *
 				Number(getComputedStyle(element.parentElement).opacity);
-			const query = (value) => {
-				search.value = value;
-				search.dispatchEvent(new Event("input"));
-			};
+			const query = (value) => setSearchInput(search, value);
 			const frame = () => new Promise(requestAnimationFrame);
 			const neighborFade = () =>
 				stage
@@ -791,10 +999,10 @@ export async function runSearchFocus({ check, checkGraph }) {
 			);
 			query("two.md");
 			await settleAnimations();
-			graph.setSearchScope("files");
+			query("one.md");
 			assert(
 				motion ? neighborFade() : opacity(neighbor) === 0.2,
-				"changing the search filter did not dim the neighbor",
+				"changing the query did not dim the neighbor",
 			);
 			const link = neighbor.querySelector(".gg-note-link");
 			link.focus({ preventScroll: true, focusVisible: true });
@@ -832,8 +1040,7 @@ export async function runSearchFocus({ check, checkGraph }) {
 				host.querySelector('[data-note="' + id + '"]'),
 			);
 			const search = host.querySelector(".gg-search");
-			search.value = ".md";
-			search.dispatchEvent(new Event("input"));
+			setSearchInput(search, ".md");
 			const link = c.querySelector(".gg-note-link");
 			link.focus({ preventScroll: true, focusVisible: true });
 			a.dispatchEvent(new PointerEvent("pointerover", { bubbles: true }));
@@ -883,7 +1090,7 @@ export async function runSearchFocus({ check, checkGraph }) {
 	);
 
 	await check(
-		"search scopes match paths without moving or hiding objects",
+		"unified search matches paths without moving or hiding objects",
 		async () => {
 			const container = document.createElement("div");
 			container.style.cssText = "width:1000px;height:600px";
@@ -927,10 +1134,7 @@ export async function runSearchFocus({ check, checkGraph }) {
 						)
 						.sort()
 						.join("|");
-				const scope = (value) =>
-					container.querySelector(`[data-search-scope="${value}"]`);
-				search.value = "  ПРОЕКТЫ  ";
-				search.dispatchEvent(new Event("input"));
+				setSearchInput(search, "  ПРОЕКТЫ  ");
 				assert(
 					matched(".gg-folder") === "Проекты|Проекты/Архив",
 					"folder paths did not match",
@@ -940,34 +1144,33 @@ export async function runSearchFocus({ check, checkGraph }) {
 						3,
 					"all scope missed files",
 				);
-				scope("folders").click();
-				assert(
-					matched(".gg-note") === "",
-					"folders scope matched cards",
-				);
-				assert(
-					matched(".gg-folder") === "Проекты|Проекты/Архив",
-					"folders scope missed descendants",
-				);
 				const frame = container.querySelector(
 					'[data-folder-frame="Проекты"]',
 				);
 				const label = container.querySelector(
 					'[data-folder="Проекты"] .gg-folder-label',
 				);
-				const matchStroke = getComputedStyle(frame).stroke;
 				const normalText = getComputedStyle(
 					container.querySelector(".gg-root"),
 				).color;
-				assert(
-					matchStroke !== "none" &&
-						getComputedStyle(frame).strokeWidth === "3px",
-					"folder has no thick green outline",
+				const nested = container.querySelector(
+					'[data-folder-frame="Проекты/Архив"]',
 				);
+				const normalFill = getComputedStyle(frame).fill;
 				assert(
-					getComputedStyle(frame).vectorEffect ===
-						"non-scaling-stroke",
-					"outline scales with camera",
+					!stage.querySelector(".is-search-focused") &&
+						getComputedStyle(frame).stroke === "none" &&
+						getComputedStyle(nested).stroke === "none" &&
+						getComputedStyle(nested).fill === normalFill,
+					"typing marked a folder or nested match green",
+				);
+				pressKey(search, "ArrowDown");
+				const focusedFill = getComputedStyle(frame).fill;
+				assert(
+					focusedFill !== normalFill &&
+						getComputedStyle(nested).fill === normalFill &&
+						getComputedStyle(frame).stroke === "none",
+					"keyboard selection should tint only the focused folder",
 				);
 				assert(
 					getComputedStyle(label).color === normalText,
@@ -978,33 +1181,22 @@ export async function runSearchFocus({ check, checkGraph }) {
 					dark: { folder: "#f97316" },
 				});
 				assert(
-					getComputedStyle(frame).stroke === matchStroke,
+					getComputedStyle(frame).fill === focusedFill &&
+						getComputedStyle(frame).stroke === "none",
 					"folder color overrode match",
 				);
-				scope("notes").click();
 				assert(
-					matched(".gg-note") === "Проекты/План.MD",
-					"notes scope did not distinguish Markdown",
-				);
-				assert(
-					matched(".gg-folder") === "",
-					"notes scope matched folders",
-				);
-				scope("files").click();
-				assert(
-					matched(".gg-note") ===
-						"Проекты/README|Проекты/Архив/Схема.png",
-					"files scope missed extensionless files",
+					matched(".gg-note").includes("Проекты/README"),
+					"missed extensionless files",
 				);
 				assert(
 					getComputedStyle(file).stroke === imageStroke,
 					"image lost its type color during search",
 				);
-				search.value = "missing";
-				search.dispatchEvent(new Event("input"));
+				setSearchInput(search, "missing");
 				assert(
-					container.querySelectorAll(".is-match").length === 0,
-					"no-result query kept matches",
+					!container.querySelector(".is-match, .is-search-focused"),
+					"no-result query kept matches or focus",
 				);
 				assert(
 					container.querySelectorAll(".gg-note.is-dim").length === 4,
@@ -1025,15 +1217,13 @@ export async function runSearchFocus({ check, checkGraph }) {
 						stage.getAttribute("transform") === camera,
 					"search changed geometry or camera",
 				);
-				search.value = "Empty";
-				search.dispatchEvent(new Event("input"));
-				scope("folders").click();
+				setSearchInput(search, "Empty");
+
 				assert(
 					matched(".gg-folder") === "Empty",
 					"empty folder did not match",
 				);
-				search.value = "Other/Архив";
-				search.dispatchEvent(new Event("input"));
+				setSearchInput(search, "Other/Архив");
 				assert(
 					matched(".gg-folder") === "Other/Архив",
 					"duplicate folder names were conflated",
@@ -1045,31 +1235,23 @@ export async function runSearchFocus({ check, checkGraph }) {
 				});
 				assert(
 					document.activeElement === search &&
-						search.value === "Other/Архив" &&
-						scope("folders").getAttribute("aria-pressed") ===
-							"true",
+						search.value === "Other/Архив",
 					"refresh lost search state or focus",
 				);
 				assert(
 					matched(".gg-folder") === "Other/Архив",
 					"refresh lost folder match",
 				);
-				scope("notes").click();
-				search.value = "md проекты/";
-				search.dispatchEvent(new Event("input"));
+				setSearchInput(search, "md проекты/");
 				assert(
-					!container.querySelector(".is-match"),
-					"query matched across name and path boundaries",
+					matched(".gg-note").includes("Проекты/План.MD"),
+					"combined name and path not found",
 				);
-				for (const value of ["all", "notes", "folders", "files"]) {
-					search.value = " ";
-					search.dispatchEvent(new Event("input"));
-					scope(value).click();
-					assert(
-						!container.querySelector(".is-match, .is-dim"),
-						"empty query filters graph",
-					);
-				}
+				setSearchInput(search, " ");
+				assert(
+					!container.querySelector(".is-match, .is-dim"),
+					"empty query filters graph",
+				);
 				assert(
 					getComputedStyle(frame).stroke === "none" &&
 						getComputedStyle(label).color === normalText,
@@ -1077,7 +1259,7 @@ export async function runSearchFocus({ check, checkGraph }) {
 				);
 				container.style.width = "280px";
 				renderer.resize();
-				const filters = container.querySelector(".gg-search-filters");
+
 				const toolbar = container.querySelector(".gg-view-buttons");
 				const quickActionsPanel = container.querySelector(
 					".gg-quick-actions-panel",
@@ -1087,9 +1269,8 @@ export async function runSearchFocus({ check, checkGraph }) {
 					toolbar.scrollWidth <= toolbar.clientWidth &&
 						field.width > 200 &&
 						field.top >=
-							quickActionsPanel.getBoundingClientRect().bottom &&
-						filters.getBoundingClientRect().top > field.bottom,
-					"narrow search and filters must wrap below the graph buttons",
+							quickActionsPanel.getBoundingClientRect().bottom,
+					"narrow search must wrap below the graph buttons",
 				);
 			} finally {
 				renderer.dispose();
@@ -1103,8 +1284,7 @@ export async function runSearchFocus({ check, checkGraph }) {
 		async ({ host, graph }) => {
 			const card = host.querySelector('[data-note="A/one.md"]');
 			const search = host.querySelector(".gg-search");
-			search.value = "one";
-			search.dispatchEvent(new Event("input"));
+			setSearchInput(search, "one");
 			[...host.querySelectorAll("button")]
 				.find((button) => button.textContent === "+")
 				.click();
@@ -1420,8 +1600,7 @@ export async function runSearchFocus({ check, checkGraph }) {
 					.join();
 			const before = geometry();
 			const search = host.querySelector("input");
-			search.value = "two";
-			search.dispatchEvent(new Event("input"));
+			setSearchInput(search, "two");
 			assert(
 				host.querySelectorAll(".gg-note.is-match").length === 1,
 				"search broken",
@@ -1526,8 +1705,7 @@ export async function runSearchFocus({ check, checkGraph }) {
 				);
 				const link = card.querySelector(".gg-note-link");
 				link.focus();
-				search.value = path;
-				search.dispatchEvent(new Event("input", { bubbles: true }));
+				setSearchInput(search, path, { bubbles: true });
 				checkColor();
 				assert(
 					card.getAttribute("transform") === position,
@@ -1548,8 +1726,7 @@ export async function runSearchFocus({ check, checkGraph }) {
 					opened.path === path,
 					`${path}: icon click did not open file`,
 				);
-				search.value = "";
-				search.dispatchEvent(new Event("input", { bubbles: true }));
+				setSearchInput(search, "", { bubbles: true });
 			}
 			assert(
 				icons.size === cases.length && colors.size === cases.length,
@@ -1588,8 +1765,7 @@ export async function runSearchFocus({ check, checkGraph }) {
 				{ collapsedFolders: ["A"] },
 			);
 			const search = host.querySelector(".gg-search");
-			search.value = "build";
-			search.dispatchEvent(new Event("input", { bubbles: true }));
+			setSearchInput(search, "build", { bubbles: true });
 			const scripts = [
 				...host.querySelectorAll('[data-file-type="script"]'),
 			];
@@ -1685,8 +1861,7 @@ export async function runSearchFocus({ check, checkGraph }) {
 			const frame = cards[0].querySelector(".gg-note-card");
 			const stroke = getComputedStyle(frame).stroke;
 			const search = host.querySelector(".gg-search");
-			search.value = "Shared";
-			search.dispatchEvent(new Event("input", { bubbles: true }));
+			setSearchInput(search, "Shared", { bubbles: true });
 			assert(
 				cards.every(
 					(card, index) =>
@@ -1695,8 +1870,7 @@ export async function runSearchFocus({ check, checkGraph }) {
 				),
 				"matches have no visible outline when every file matches",
 			);
-			search.value = "";
-			search.dispatchEvent(new Event("input", { bubbles: true }));
+			setSearchInput(search, "", { bubbles: true });
 			cards[0].querySelector(".gg-note-link").focus();
 			assert(
 				width(cards[0]) > widths[0],

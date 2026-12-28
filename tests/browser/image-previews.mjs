@@ -308,6 +308,7 @@ export async function runImagePreviews({ checkGraph }) {
 					);
 					const frame = card(path).querySelector(".gg-note-card");
 					const box = image.closest("foreignObject");
+					const expandedSize = path === "wide.png" ? 88 : 120;
 					const style = getComputedStyle(image);
 					assert(
 						box.x.baseVal.value === 0 &&
@@ -318,7 +319,8 @@ export async function runImagePreviews({ checkGraph }) {
 								frame.height.baseVal.value &&
 							image.width === box.width.baseVal.value &&
 							image.height === box.height.baseVal.value &&
-							frame.width.baseVal.value === (compact ? 63 : 88) &&
+							frame.width.baseVal.value ===
+								(compact ? 63 : expandedSize) &&
 							box.nextElementSibling === frame &&
 							style.objectFit === "cover" &&
 							style.objectPosition === "50% 50%" &&

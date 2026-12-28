@@ -13,31 +13,32 @@ import {
 	BLOCK_SPACING_MAX,
 	BLOCK_SPACING_MIN,
 	BLOCK_SPACING_STEP,
+	DEFAULT_FULL_TEXT_SEARCH,
 	DEFAULT_LAYOUT_BALANCE,
 	DEFAULT_BLOCK_SPACING,
 	DEFAULT_GRID_COLUMNS,
 	isGridColumns,
 	isBlockSpacing,
-	DEFAULT_SEARCH_SCOPE,
 	DEFAULT_IMAGE_PREVIEWS,
 	DEFAULT_GRID_PREFERENCES,
 	sameGridPreferences,
 	DEFAULT_SHOW_NOTE_PROPERTIES,
 	DEFAULT_SPLIT_ON_OPEN,
 	isLayoutBalance,
+	normalizeFolderPaths,
 	sameFolderPaths,
 	type SettingsSnapshot,
 	type GraphPreferences,
 	type LayoutPreferences,
 	type LayoutPreferenceInput,
 	type FolderDisplayMode,
-	type SearchScope,
 } from "./model";
 
 interface SettingsHost {
 	openStore(onChange: () => void): SettingsStore;
 	update(): void;
 	localize(): void;
+	configureSearch?(snapshot: SettingsSnapshot): void;
 	notice(...args: Parameters<Translate>): void;
 }
 
@@ -48,7 +49,9 @@ export class SettingsController {
 	blockSpacing = DEFAULT_BLOCK_SPACING;
 	gridColumns = DEFAULT_GRID_COLUMNS;
 	colorOverrides = EMPTY_COLOR_OVERRIDES;
-	searchScope = DEFAULT_SEARCH_SCOPE;
+	fullTextSearch = DEFAULT_FULL_TEXT_SEARCH;
+	private searchRevision = 0;
+	searchExcludedFolders: string[] = [];
 	fileSortOrder = DEFAULT_FILE_SORT_ORDER;
 	collapsedFolders: string[] = [];
 	foldedFolders: string[] = [];
@@ -290,9 +293,14 @@ export class SettingsController {
 		);
 	}
 
-	/** Save the graph search type in the active shared or vault-specific scope. */
-	async setSearchScope(searchScope: SearchScope): Promise<void> {
-		await this.saveSettings({ searchScope });
+	async setFullTextSearch(fullTextSearch: boolean): Promise<void> {
+		await this.saveSettings({ fullTextSearch });
+	}
+
+	async setSearchExcludedFolders(paths: string[]): Promise<void> {
+		await this.saveSettings({
+			searchExcludedFolders: normalizeFolderPaths(paths),
+		});
 	}
 
 	async setFileSortOrder(fileSortOrder: FileSortOrder): Promise<void> {
@@ -380,7 +388,9 @@ export class SettingsController {
 				"blockSpacing" in patch ||
 				"gridColumns" in patch
 				? "layout"
-				: "settings",
+				: "fullTextSearch" in patch || "searchExcludedFolders" in patch
+					? "search"
+					: "settings",
 		);
 	}
 
@@ -390,7 +400,7 @@ export class SettingsController {
 			store: SettingsStore,
 			revision: number,
 		) => Promise<SettingsSnapshot>,
-		kind: "settings" | "layout" | "dismissal" = "settings",
+		kind: "settings" | "layout" | "dismissal" | "search" = "settings",
 	): Promise<void> {
 		if (
 			this.disposed ||
@@ -425,7 +435,7 @@ export class SettingsController {
 			if (this.disposed) {
 				return;
 			}
-			this.applySettings(snapshot);
+			this.applySettings(snapshot, kind === "search");
 		} catch {
 			if (!this.disposed) {
 				this.host.notice("saveSettingsFailed");
@@ -446,7 +456,10 @@ export class SettingsController {
 		await this.refreshSettings();
 	}
 
-	private applySettings(snapshot: SettingsSnapshot): void {
+	private applySettings(
+		snapshot: SettingsSnapshot,
+		retrySearch = false,
+	): void {
 		const scopeChanged =
 			snapshot.shared !== this.shared ||
 			snapshot.scopeRevision !== this.scopeRevision;
@@ -463,7 +476,22 @@ export class SettingsController {
 		this.blockSpacing = snapshot.blockSpacing;
 		this.gridColumns = snapshot.gridColumns;
 		this.colorOverrides = snapshot.colorOverrides;
-		this.searchScope = snapshot.searchScope;
+		const exclusionsChanged = !sameFolderPaths(
+			this.searchExcludedFolders,
+			snapshot.searchExcludedFolders,
+		);
+		const configureSearch =
+			!this.settingsReady ||
+			retrySearch ||
+			scopeChanged ||
+			this.searchRevision !== snapshot.searchRevision ||
+			this.fullTextSearch !== snapshot.fullTextSearch ||
+			exclusionsChanged;
+		this.searchRevision = snapshot.searchRevision;
+		this.fullTextSearch = snapshot.fullTextSearch;
+		if (exclusionsChanged) {
+			this.searchExcludedFolders = snapshot.searchExcludedFolders;
+		}
 		this.fileSortOrder = snapshot.fileSortOrder;
 		this.imagePreviews = snapshot.imagePreviews;
 		this.showNoteProperties = snapshot.showNoteProperties;
@@ -485,6 +513,9 @@ export class SettingsController {
 		this.scopeRevision = snapshot.scopeRevision;
 		if (languageChanged || this.language === "system") {
 			this.host.localize();
+		}
+		if (configureSearch) {
+			this.host.configureSearch?.(snapshot);
 		}
 	}
 }

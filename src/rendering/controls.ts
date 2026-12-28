@@ -1,12 +1,9 @@
 import { FILE_TYPES } from "../file-types";
 import type { Messages, Translate } from "../i18n";
 import type { FileSortOrder } from "../layout/file-sort";
-import {
-	DEFAULT_SEARCH_SCOPE,
-	type FolderDisplayMode,
-	type LayoutPreferences,
-	type SearchScope,
-} from "../settings/model";
+import type { FolderDisplayMode, LayoutPreferences } from "../settings/model";
+import type { SearchHit, SearchMatch, SearchResults } from "../search/types";
+import { SearchDropdown, type SearchActions } from "./search-results";
 import {
 	layoutSliders,
 	type LayoutSliderKey,
@@ -17,12 +14,10 @@ import { FolderDisplayControls } from "./folder-display";
 import { PaletteControls } from "./palette-controls";
 import { GraphPanels } from "./panels";
 import { graphShortcut, type GraphShortcut } from "./shortcuts";
+import type { SelectionFitTarget } from "./svg-scene";
 import type { PaletteSlot, PaletteTheme } from "../settings/palette";
 
-interface ControlActions {
-	query(value: string, restoreSearchCamera?: boolean): void;
-	submitSearch(): boolean;
-	scope(value: SearchScope): void;
+interface ControlActions extends SearchActions {
 	imagePreviews: (enabled: boolean) => void;
 	showNoteProperties: (enabled: boolean) => void;
 	splitOnOpen?: (enabled: boolean) => void;
@@ -59,8 +54,7 @@ export class GraphControls {
 	readonly zoomLabel: HTMLElement;
 	readonly palette: PaletteControls;
 	private readonly layoutStatus: HTMLElement;
-	private readonly searchStatus: HTMLElement;
-	private searchMatches?: number;
+	private readonly searchDropdown: SearchDropdown;
 	private readonly empty: HTMLElement;
 	private readonly labels: (() => void)[] = [];
 	private readonly searchInput: HTMLInputElement;
@@ -73,15 +67,13 @@ export class GraphControls {
 	private readonly notePropertiesToggle: HTMLButtonElement;
 	private readonly splitOnOpenToggle?: HTMLButtonElement;
 	private readonly fileSortMenu: FileSortMenu;
-	private readonly searchScopeButtons = new Map<
-		SearchScope,
-		HTMLButtonElement
-	>();
 	private readonly displayControls: FolderDisplayControls;
 	private readonly gridToggle: HTMLButtonElement;
+	private readonly propertiesButton: HTMLButtonElement;
 	private readonly clearPins: HTMLButtonElement;
 	private readonly fit: HTMLButtonElement;
 	private readonly fitPins: HTMLButtonElement;
+	private fitLabel?: "fitSplitFolder" | "fitSplitFile";
 	private displayStatus: GraphDisplayStatus = {
 		hasFolders: false,
 		hasFiles: false,
@@ -116,6 +108,31 @@ export class GraphControls {
 		this.gridToggle.classList.add("gg-grid-toggle");
 		this.gridToggle.setAttribute("aria-pressed", "false");
 		this.dom.addGridIcon(this.gridToggle, 18);
+		this.propertiesButton = this.button(
+			quickActionsPanel,
+			"",
+			undefined,
+			() => {
+				if (this.editable) {
+					this.actions.showNoteProperties(
+						this.propertiesButton.getAttribute("aria-pressed") !==
+							"true",
+					);
+				}
+			},
+		);
+		this.propertiesButton.classList.add("gg-properties-button");
+		this.label(this.propertiesButton, "showNoteProperties", "aria-label");
+		const fields = this.dom.strokeIcon(1.8);
+		fields.append(
+			this.dom.vector("path", { d: "M10 5h10 M10 12h7 M10 19h10" }),
+			this.dom.vector("path", {
+				class: "gg-properties-markers",
+				d: "M3 3.5h3v3H3z M3 10.5h3v3H3z M3 17.5h3v3H3z",
+				"stroke-width": "1.45",
+			}),
+		);
+		this.propertiesButton.append(fields);
 		this.displayControls = new FolderDisplayControls(
 			this.dom,
 			quickActionsPanel,
@@ -156,13 +173,19 @@ export class GraphControls {
 			"gg-search",
 			this.searchPanel,
 		);
-		this.searchStatus = this.dom.html(
-			"div",
-			"gg-accessible-text",
+		this.searchPanel.setAttribute("role", "search");
+		this.searchInput.type = "search";
+		this.label(this.searchInput, "searchPlaceholder", "placeholder");
+		this.label(this.searchInput, "searchLabel", "aria-label");
+		this.searchDropdown = new SearchDropdown(
+			this.dom,
 			this.searchPanel,
+			this.searchInput,
+			markerId,
+			this.actions,
+			this.t,
+			this.signal,
 		);
-		this.searchStatus.setAttribute("role", "status");
-		this.addSearchControls();
 		const zoom = this.dom.html("div", "gg-zoom-controls", buttons);
 		this.panels = new GraphPanels(
 			dom,
@@ -189,7 +212,7 @@ export class GraphControls {
 		this.fitPins = this.shortcutButton(zoom, "fitPins");
 		this.fitPins.classList.add("gg-fit-pins");
 		this.addFitIcon(this.fitPins, true);
-		this.setPinAvailability(false, false);
+		this.setPinAvailability(false);
 		const layoutSettings = this.addSettingsSection("settingsLayout");
 		this.addSlider(layoutSettings, "layoutBalance");
 		this.addSlider(layoutSettings, "blockSpacing");
@@ -334,76 +357,17 @@ export class GraphControls {
 		setSurface("--gg-display-surface", panelSurface);
 	}
 
-	/** Build the search field and its persistent category controls. */
-	private addSearchControls(): void {
-		this.searchPanel.setAttribute("role", "search");
-		const search = this.searchInput;
-		search.type = "search";
-		this.label(search, "searchPlaceholder", "placeholder");
-		this.label(search, "searchLabel", "aria-label");
-		search.addEventListener(
-			"input",
-			(event) => {
-				if (!("isComposing" in event && event.isComposing === true)) {
-					this.actions.query(search.value.trim().toLocaleLowerCase());
-				}
-			},
-			{ signal: this.signal },
-		);
-		search.addEventListener(
-			"compositionend",
-			() => this.actions.query(search.value.trim().toLocaleLowerCase()),
-			{ signal: this.signal },
-		);
-		search.addEventListener(
-			"keydown",
-			(event) => {
-				if (event.isComposing) {
-					return;
-				}
-				if (event.key === "Escape" && search.value !== "") {
-					if (!event.repeat) {
-						search.value = "";
-						this.actions.query("", true);
-					}
-				} else if (
-					event.key !== "Enter" ||
-					event.repeat ||
-					!this.actions.submitSearch()
-				) {
-					return;
-				}
-				event.preventDefault();
-				event.stopPropagation();
-			},
-			{ signal: this.signal },
-		);
-		const filters = this.dom.html(
-			"div",
-			"gg-search-filters",
-			this.searchPanel,
-		);
-		filters.setAttribute("role", "group");
-		this.label(filters, "searchFilters", "aria-label");
-		const scopes: [SearchScope, keyof Messages][] = [
-			["all", "searchAll"],
-			["notes", "searchNotes"],
-			["folders", "searchFolders"],
-			["files", "searchFiles"],
-		];
-		for (const [scope, label] of scopes) {
-			const button = this.button(filters, "", label, () => {
-				this.actions.scope(scope);
-			});
-			this.label(button, label);
-			button.dataset.searchScope = scope;
-			button.setAttribute(
-				"aria-pressed",
-				String(scope === DEFAULT_SEARCH_SCOPE),
-			);
-			button.setAttribute("aria-disabled", "false");
-			this.searchScopeButtons.set(scope, button);
+	setSearchResults(results: SearchResults): void {
+		this.searchDropdown.update(results);
+	}
+
+	/** Return to the exact result when the graph cannot display its target. */
+	restoreSearchSelection(hit: SearchHit, match?: SearchMatch): void {
+		if (this.focusSearch()) {
+			this.searchDropdown.restoreSelection(hit, match);
 		}
+		this.layoutStatus.textContent =
+			hit.kind === "folder" ? this.t("searchFolderUnavailable") : "";
 	}
 
 	/** Reveal search on short viewports before giving its field keyboard focus. */
@@ -416,6 +380,7 @@ export class GraphControls {
 			this.panels.dismissForFocus();
 		}
 		this.searchInput.focus({ preventScroll: true });
+		this.searchDropdown.show();
 		return document.activeElement === this.searchInput;
 	}
 
@@ -523,26 +488,13 @@ export class GraphControls {
 	localize(): void {
 		this.panels.localize();
 		this.labelGridToggle();
+		this.labelPropertiesButton();
 		this.displayControls.localize();
 		this.fileSortMenu.localize();
 		this.palette.localize();
-		this.setSearchMatches(this.searchMatches);
+		this.searchDropdown.localize();
 		for (const update of this.labels) {
 			update();
-		}
-	}
-
-	/** Keep the live region mounted and announce only a changed status. */
-	setSearchMatches(matches: number | undefined): void {
-		this.searchMatches = matches;
-		let label = "";
-		if (matches === 0) {
-			label = this.t("searchNoMatches");
-		} else if (matches !== undefined) {
-			label = this.t("searchMatchCount", { count: matches });
-		}
-		if (this.searchStatus.textContent !== label) {
-			this.searchStatus.textContent = label;
 		}
 	}
 
@@ -586,32 +538,52 @@ export class GraphControls {
 		parent: HTMLElement,
 		action: GraphShortcut,
 	): HTMLButtonElement {
-		const { label, keys } = graphShortcut(action);
+		const { keys } = graphShortcut(action);
 		const button = this.button(parent, "", undefined, () =>
 			this.runShortcut(action),
 		);
-		this.label(button, label, "aria-label");
 		button.setAttribute("aria-keyshortcuts", keys.join(" "));
-		this.labels.push(() => {
-			button.title = `${this.t(label)} (${keys.join(" / ")})`;
-		});
+		this.labels.push(() => this.labelShortcut(button, action));
 		return button;
 	}
 
+	private labelShortcut(
+		button: HTMLButtonElement,
+		action: GraphShortcut,
+	): void {
+		const { label, keys } = graphShortcut(action);
+		const text = this.t(
+			action === "fitPins" && this.fitLabel ? this.fitLabel : label,
+		);
+		button.setAttribute("aria-label", text);
+		button.title = `${text} (${keys.join(" / ")})`;
+	}
+
 	/** Keep clearing available for hidden pins and move focus before hiding Fit. */
-	setPinAvailability(hasPins: boolean, hasVisiblePins: boolean): void {
+	setPinAvailability(hasPins: boolean, target?: SelectionFitTarget): void {
 		const clearDisabled = String(!hasPins);
 		if (this.clearPins.getAttribute("aria-disabled") !== clearDisabled) {
 			this.clearPins.setAttribute("aria-disabled", clearDisabled);
 		}
+		const kind = target === "pins" ? undefined : target?.kind;
+		const label =
+			kind === "folder"
+				? "fitSplitFolder"
+				: kind === "file"
+					? "fitSplitFile"
+					: undefined;
+		if (this.fitLabel !== label) {
+			this.fitLabel = label;
+			this.labelShortcut(this.fitPins, "fitPins");
+		}
 		if (
-			!hasVisiblePins &&
+			!target &&
 			this.fitPins.ownerDocument.activeElement === this.fitPins
 		) {
 			this.fit.focus();
 		}
-		if (this.fitPins.hidden === hasVisiblePins) {
-			this.fitPins.hidden = !hasVisiblePins;
+		if (this.fitPins.hidden === Boolean(target)) {
+			this.fitPins.hidden = !target;
 		}
 	}
 
@@ -637,18 +609,14 @@ export class GraphControls {
 		button.append(icon);
 	}
 
-	setScope(scope: SearchScope): void {
-		for (const [value, button] of this.searchScopeButtons) {
-			button.setAttribute("aria-pressed", String(value === scope));
-		}
-	}
-
 	setImagePreviews(enabled: boolean): void {
 		this.imagePreviewsToggle.setAttribute("aria-checked", String(enabled));
 	}
 
 	setShowNoteProperties(enabled: boolean): void {
 		this.notePropertiesToggle.setAttribute("aria-checked", String(enabled));
+		this.propertiesButton.setAttribute("aria-pressed", String(enabled));
+		this.labelPropertiesButton();
 	}
 
 	setSplitOnOpen(enabled: boolean): void {
@@ -662,6 +630,7 @@ export class GraphControls {
 	setEditable(editable: boolean): void {
 		this.editable = editable;
 		this.gridToggle.setAttribute("aria-disabled", String(!editable));
+		this.propertiesButton.setAttribute("aria-disabled", String(!editable));
 		this.fileSortMenu.setEditable(editable);
 		this.updateDisplayControls();
 		this.imagePreviewsToggle.setAttribute(
@@ -679,9 +648,14 @@ export class GraphControls {
 		for (const { input } of this.sliders.values()) {
 			input.disabled = !editable;
 		}
-		for (const button of this.searchScopeButtons.values()) {
-			button.setAttribute("aria-disabled", String(!editable));
-		}
+	}
+
+	private labelPropertiesButton(): void {
+		this.propertiesButton.title = this.t(
+			this.propertiesButton.getAttribute("aria-pressed") === "true"
+				? "hideProperties"
+				: "showProperties",
+		);
 	}
 
 	private labelGridToggle(): void {

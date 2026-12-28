@@ -18,7 +18,6 @@ export function clientFixture() {
 	const revoked = [];
 	class BrowserWorker {
 		constructor(url) {
-			this.sent = 0;
 			this.messages = [];
 			this.closed = false;
 			instances.push(this);
@@ -44,7 +43,6 @@ export function clientFixture() {
 				});
 		}
 		postMessage(value) {
-			this.sent++;
 			this.messages.push(value);
 			void this.ready.then(() => this.thread?.postMessage(value));
 		}

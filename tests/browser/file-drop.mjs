@@ -113,7 +113,7 @@ export async function runFileDrop({ checkGraph }) {
 					],
 					links: [],
 				},
-				new Map([[path, { status: "Open" }]]),
+				new Map([[path, { status: "Open", tags: [] }]]),
 			);
 			pressKey(svg, "0");
 			const root = point(svg, 0.004, 0.5);
@@ -200,9 +200,11 @@ export async function runFileDrop({ checkGraph }) {
 			};
 			dropOnCard(card("root.md"), "/");
 			dropOnCard(
-				host.querySelector('[data-note="A/B/two.md"] .gg-note-label'),
+				host.querySelector(
+					'[data-note="A/B/two.md"] .gg-property-title',
+				),
 			);
-			dropOnCard(host.querySelector(".gg-note-properties-button"));
+			dropOnCard(host.querySelector(".gg-note-property-status"));
 			dropOnCard(host.querySelector(".gg-image-preview"));
 			const pin = host.querySelector(
 				'[data-note="A/B/two.md"] .gg-note-pin',
@@ -306,7 +308,11 @@ export async function runFileDrop({ checkGraph }) {
 		"a trailing drag click cannot dismiss a panel, even after Escape",
 		async ({ host, graph, svg, label, card }) => {
 			graph.setReleaseNotes(
-				{ version: "1.6.0", language: "en", points: ["Update"] },
+				{
+					version: "1.6.0",
+					language: "en",
+					sections: [{ title: "Cards", points: ["Update"] }],
+				},
 				true,
 			);
 			const panel = host.querySelector(".gg-release-notes");

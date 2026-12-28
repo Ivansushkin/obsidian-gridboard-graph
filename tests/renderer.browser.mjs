@@ -1,3 +1,4 @@
+import { runFullText } from "./browser/full-text.mjs";
 import { assert, withGraph } from "./browser/fixture.mjs";
 import { runControls } from "./browser/controls.mjs";
 import { runLayoutPreview } from "./browser/layout-preview.mjs";
@@ -48,6 +49,7 @@ async function runChecks() {
 	await runScene(suite);
 	await runFileDrop(suite);
 	await runSearchFocus(suite);
+	await runFullText(suite);
 	await runKeyboardNavigation(suite);
 	await runPins(suite);
 	await runViewport(suite);

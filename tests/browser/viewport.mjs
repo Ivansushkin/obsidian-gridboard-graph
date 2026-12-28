@@ -516,6 +516,146 @@ export async function runViewport({ check, checkGraph }) {
 	);
 
 	await checkGraph(
+		"Fit frames the split file's immediate folder until there are explicit pins",
+		async ({ host, graph }) => {
+			const fit = host.querySelector(".gg-fit-pins");
+			const clear = host.querySelector(".gg-clear-pins");
+			const stage = host.querySelector(".gg-stage");
+			const camera = () => stage.getAttribute("transform");
+			const pin = (id) =>
+				host.querySelector(`[data-folder="${id}"] .gg-folder-pin`);
+			const whole = camera();
+			graph.setSplitFile("A/history/2.md");
+			assert(
+				!fit.hidden && camera() === whole,
+				"opening a file should offer Fit without moving the camera",
+			);
+			const folderLabel = fit.getAttribute("aria-label");
+			fit.click();
+			const folderCamera = camera();
+			assert(
+				folderCamera !== whole &&
+					clear.getAttribute("aria-disabled") === "true" &&
+					!host.querySelector(".is-pinned"),
+				"fitting the open folder must not create pins",
+			);
+			pin("A/history").click();
+			assert(
+				fit.getAttribute("aria-label") !== folderLabel,
+				"the button still describes the open folder",
+			);
+			fit.click();
+			assert(
+				camera() === folderCamera,
+				"the split file fit missed its immediate folder frame",
+			);
+			clear.click();
+			const far = host.querySelector('[data-note="C/0.md"] .gg-note-pin');
+			far.click();
+			fit.click();
+			const pinCamera = camera();
+			graph.setSplitFile();
+			fit.click();
+			assert(
+				pinCamera !== folderCamera && camera() === pinCamera,
+				"the split folder changed the pin bounds",
+			);
+			graph.setSplitFile("A/history/2.md");
+			clear.click();
+			assert(
+				!fit.hidden &&
+					fit.getAttribute("aria-label") === folderLabel &&
+					camera() === pinCamera,
+				"clearing pins should restore the folder action without an automatic fit",
+			);
+			const canvas = host.querySelector(".gg-canvas");
+			canvas.focus();
+			assert(
+				pressKey(canvas, "@", { shiftKey: true, code: "Digit2" }) &&
+					camera() === folderCamera,
+				"Shift+2 and the folder button fitted different targets",
+			);
+			far.click();
+			const fold = (path) =>
+				host
+					.querySelector(
+						`[data-folder="${path}"] [data-display-mode="folded"]`,
+					)
+					.click();
+			fold("C");
+			await settle(host);
+			assert(
+				fit.hidden && clear.getAttribute("aria-disabled") === "false",
+				"a hidden pin incorrectly allowed fitting the split folder",
+			);
+			clear.click();
+			assert(
+				!fit.hidden,
+				"clearing a hidden pin should restore the folder action",
+			);
+			fold("A");
+			await settle(host);
+			assert(fit.hidden, "a hidden split card should not offer Fit");
+			host.querySelector(
+				'[data-folder="A"] [data-display-mode="full"]',
+			).click();
+			await settle(host);
+			assert(!fit.hidden, "revealing the split card did not restore Fit");
+			fit.focus();
+			graph.setSplitFile();
+			assert(
+				fit.hidden &&
+					document.activeElement === fit.previousElementSibling,
+				"closing the last visible file should hide Fit and recover focus",
+			);
+		},
+		repackingScene,
+	);
+
+	await checkGraph(
+		"Fit waits for the current layout and uses the split file itself at the vault root",
+		async ({ host, graph }) => {
+			const fit = host.querySelector(".gg-fit-pins");
+			const stage = host.querySelector(".gg-stage");
+			const camera = () => stage.getAttribute("transform");
+			graph.setSplitFile("Root.md");
+			const pending = graph.setLayoutBalance(-100);
+			fit.click();
+			await pending;
+			const fitted = camera();
+			assert(
+				!fit.hidden && stage.getScreenCTM().a <= 1,
+				"a root file has no folder frame",
+			);
+			host.querySelector('[data-note="Root.md"] .gg-note-pin').click();
+			fit.click();
+			assert(
+				camera() === fitted,
+				"the root file fit did not use the updated card bounds",
+			);
+			host.querySelector(".gg-clear-pins").click();
+			graph.setSplitFile("A/history/2.md");
+			const update = graph.setData(repackingScene);
+			fit.click();
+			graph.setSplitFile("B/1.md");
+			await update;
+			assert(
+				camera() === fitted,
+				"a queued fit survived a change of folder",
+			);
+			fit.click();
+			assert(
+				camera() !== fitted,
+				"the new folder could not be fitted after the tab switch",
+			);
+		},
+		{
+			...repackingScene,
+			notes: [...repackingScene.notes, note("Root.md")],
+		},
+	);
+
+	await checkGraph(
 		"Fit pins shares the Fit frame and centers a dot in the folder pin color",
 		({ host }) => {
 			host.querySelector(".gg-folder-pin").click();
@@ -677,6 +817,7 @@ export async function runViewport({ check, checkGraph }) {
 			pressKey(search, "Enter");
 			fitAll.click();
 			search.focus();
+			pressKey(search, "Escape");
 			pressKey(search, "Escape");
 			host.querySelector('[aria-label="Уменьшить"]').click();
 			host.querySelector('[aria-label="Увеличить"]').click();
@@ -1258,10 +1399,12 @@ export async function runViewport({ check, checkGraph }) {
 		},
 	);
 
+	let folderMenuAnchor;
 	await checkGraph(
 		"a keyboard-activated folder button remains visible when its header outgrows the pane",
 		async ({ host }) => {
 			host.style.cssText = "width:300px;height:340px";
+			host.scrollIntoView({ block: "center" });
 			const folder = host.querySelector('[data-folder="A/history"]');
 			const button = folder.querySelector(".gg-folder-grid-toggle");
 			const heading = button.closest(".gg-folder-header");
@@ -1270,12 +1413,41 @@ export async function runViewport({ check, checkGraph }) {
 			canvas.dispatchEvent(
 				new WheelEvent("wheel", { deltaY: -2000, cancelable: true }),
 			);
-			button.focus();
+			const zoom = stage.getScreenCTM().a;
+			const controls = heading.querySelectorAll("button");
+			assert(
+				controls.length === 4,
+				"expected the grid toggle and three folder display options",
+			);
+			for (const control of controls) {
+				control.focus({ preventScroll: true, focusVisible: true });
+				const rect = control.getBoundingClientRect();
+				const bounds = canvas.getBoundingClientRect();
+				const point = center(control);
+				assert(
+					document.activeElement === control &&
+						rect.left >= bounds.left &&
+						rect.right <= bounds.right &&
+						rect.top >= bounds.top &&
+						rect.bottom <= bounds.bottom &&
+						control.contains(
+							document.elementFromPoint(point.x, point.y),
+						),
+					"focused control was hidden before activation: " +
+						control.title,
+				);
+				assert(
+					pressKey(control, "F10", { shiftKey: true }) &&
+						stage.getScreenCTM().a === zoom &&
+						samePosition(folderMenuAnchor, point),
+					"context menu missed the focused folder control",
+				);
+			}
+			button.focus({ preventScroll: true, focusVisible: true });
 			assert(
 				button.matches(":focus-visible"),
 				"the fixture needs visible keyboard focus",
 			);
-			const zoom = stage.getScreenCTM().a;
 			button.click();
 			await settle(host);
 			const view = canvas.getBoundingClientRect();
@@ -1303,6 +1475,11 @@ export async function runViewport({ check, checkGraph }) {
 			);
 		},
 		repackingScene,
+		{
+			contextMenu: (_target, anchor) => {
+				folderMenuAnchor = anchor;
+			},
+		},
 	);
 
 	await checkGraph(
@@ -1458,6 +1635,56 @@ export async function runViewport({ check, checkGraph }) {
 			);
 		},
 		displaySettingsScene,
+	);
+
+	await checkGraph(
+		"late property recovery refits pins until the user moves the camera",
+		async ({ host, graph }) => {
+			const path = "A/Plan.md";
+			const cards = (hasNoteProperties) =>
+				normalizeGraphData({
+					folders: ["A"],
+					notes: [{ ...note(path), hasNoteProperties }],
+					links: [],
+				});
+			const toggle = host.querySelector(".gg-properties-button");
+			const camera = () =>
+				host.querySelector(".gg-stage").getAttribute("transform");
+			const recover = () =>
+				graph.setSnapshot(
+					cards(true),
+					new Map([[path, { deadline: "2027-01-02", tags: [] }]]),
+					[],
+					true,
+				);
+			toggle.click();
+			await graph.setSnapshot(cards(false));
+			host.querySelector('[data-folder="A"] .gg-folder-pin').click();
+			host.querySelector(".gg-fit-pins").click();
+			toggle.click();
+			await settle(host);
+			const before = camera();
+			await recover();
+			expectPinRefit(
+				host,
+				before,
+				"the folder was fitted before its deadline loaded",
+			);
+			toggle.click();
+			await settle(host);
+			await graph.setSnapshot(cards(false));
+			toggle.click();
+			await settle(host);
+			const fitted = camera();
+			pressKey(host.querySelector(".gg-canvas"), "ArrowRight");
+			const manual = camera();
+			await recover();
+			assert(
+				manual !== fitted && camera() === manual,
+				"the recovered deadline overrode manual panning",
+			);
+		},
+		null,
 	);
 
 	await checkGraph(
@@ -1745,7 +1972,7 @@ export async function runViewport({ check, checkGraph }) {
 	await checkGraph(
 		"Fit uses the full canvas when the toolbar wraps past the pane",
 		({ host }) => {
-			host.style.cssText = "width:220px;height:140px";
+			host.style.cssText = "width:220px;height:48px";
 			const viewport = host
 				.querySelector(".gg-canvas")
 				.getBoundingClientRect();

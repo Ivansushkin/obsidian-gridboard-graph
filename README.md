@@ -25,12 +25,11 @@ You can also select **Add to Obsidian** on the
 ## Getting started
 
 1. **Open the graph.** Run **Grid Board: Open graph** from the command palette.
-2. **Find a file or folder.** Search by name or path. The **All**, **Notes**,
-   **Folders**, and **Files** filters narrow the matches. Press `Enter` in the
-   search field to center and focus the first match at your current zoom.
-   Visible matches come first, from top to bottom and left to right. When you
-   navigate to a match inside a hidden folder, Grid Board temporarily opens
-   the folders along its path.
+2. **Find a file or folder.** Type a name, part of a path or words from a file.
+   Click a result or use the arrow keys and press `Enter`. Opening a file
+   fits its containing folder to the window, or the card itself for a file
+   at the vault root. Selecting a folder fits the entire folder. Grid Board
+   temporarily expands folded folders along the way.
 3. **Explore the graph.** Drag the background to pan. Scroll or use the zoom
    buttons to change the scale. Select **Fit graph to window** to see the
    whole vault.
@@ -41,6 +40,43 @@ panel, or choose another panel.
 
 **What’s new** opens automatically after an update. Once you close it or
 switch panels, use the **What’s new** button to reread that release’s notes.
+
+## Search
+
+Every file and folder is searchable by name and path. Search covers Markdown
+text and all properties, including aliases, tags and nested fields. It also
+covers Canvas text cards, group names and edge labels, plus lines in TXT, CSV
+and JSON files.
+
+- Type `trail map` to find words anywhere in the same file. Partial matches
+  appear last. Use `"trail map"` for an exact phrase.
+- Search ignores case and supports prefixes, some English and Russian word
+  forms, typos in longer words and Russian or English keyboard layout mistakes.
+- Hover over a row or select it with the arrow keys to highlight just that
+  result in green on the graph. Folders get a tinted background. Closing
+  the list clears the green highlight.
+- Each file has one row. Click **more** to see additional excerpts. Choosing
+  an excerpt selects the match in the Markdown editor when Grid Board can
+  locate it reliably.
+- If the selected excerpt disappears when results refresh, `Enter` opens
+  the note without selecting any text. If the note disappears, choose another row.
+- When a result opens on the right, keyboard focus stays on its graph card.
+  Arrow keys, `Home` and `End` move between matches. Press `Enter` or click
+  a result to change the file on the right. If the graph cannot show the card,
+  the file still opens, a notice appears and focus stays in search.
+
+![Search results showing file types, paths, highlights and additional matches](docs/media/gridboard-search.png)
+
+**Full-text search** is on by default. Names are available immediately on
+the first query. Results arrive as the index builds. An ellipsis in the
+counter means search is still running.
+
+In **Settings → Grid Board → Search**, enter one vault-relative folder path
+per line. Excluded folders and their contents stay on the graph and disappear
+from all searches, including name searches. Use **Rebuild index** if results
+are stale. Turning off full-text search clears the local index and keeps
+name and path search available. If the index cannot be cleared, Grid Board
+shows a warning and retries the next time the plugin starts.
 
 ## Drag and drop
 
@@ -91,6 +127,9 @@ _The pinned Routes folder uses square cards. Its neighbors stay in list view._
 - **Fit pins to window** frames visible pinned files and folders. After
   fitting the pins, Grid Board refits them when you change the layout of a
   fitted folder or toggle previews or properties in the graph settings.
+- With no pins, the same button fits the folder containing the card with
+  the amber outline. For a file at the vault root, it fits the card itself.
+  The button stays hidden when all pins are inside hidden branches.
 - Pins follow files and folders when you rename or move them in Obsidian.
   Select **Clear all pins** to reset the current graph tab. Closing the tab
   also clears its pins.
@@ -123,11 +162,24 @@ _In this example, each folder shows up to three cards per row._
   filling each image card in both grid densities. Hover for the file name.
   Full list cards show the entire image. If a preview is unavailable,
   the card shows the file icon.
-- **Note details.** Full list cards show Markdown properties by default.
-  Note cards show status, type, and tags. Select the info icon to see all
-  properties in a read-only dialog.
+- **Note properties.** The second button in the top-left toolbar shows or
+  hides properties and stays in sync with **Show note properties** in settings.
+  By default, expanded Markdown cards show `status`, `type`, `deadline`, and
+  all tags from `tags`. Hover over a field for details. Deadlines keep the date
+  and time written in the note. Open the note to see its other properties.
+  Tags in the body stay in the note.
+- **Card sizes.** Expanded list titles wrap to two lines with **Show note
+  properties** off and three with it on. Expanded grid titles wrap to three
+  lines. With properties on, squares without visible fields allow up to
+  five lines. Folders containing notes use 120 px squares in this mode.
+  If any fields are visible, squares start at 152 px
+  and match the largest card in the folder. List cards grow individually.
+  Subfolders and root files are sized
+  independently. Compact mode hides properties.
 - **Colors.** Customize folder and file type colors for the current theme.
   **Reset colors for current theme** restores Obsidian's colors.
+
+![Note properties in grid and list views](docs/media/gridboard-properties-en.png)
 
 ## Open files beside the graph
 
@@ -137,6 +189,11 @@ switches to the same tab. If you close the group, Grid Board recreates it the
 next time you open a file. To change this behavior, turn off **Split screen
 when opening notes and files** under **Behavior** in graph settings or in
 **Settings → Grid Board**.
+
+An amber outline marks the file visible in the tab group this board opened.
+It stays on the card when you return to the graph. In a tab stack, only the
+most recently active visible tab gets an outline. Other groups and windows
+do not affect it.
 
 Right-click a file or folder for its Obsidian context menu, or the empty
 canvas for the vault root menu. **New note** and **New folder** create an
@@ -150,19 +207,20 @@ zoom. Deleting from the vault root leaves the view in place.
 Select **Keyboard shortcuts** above the zoom controls to see the full list.
 The same list is in **Obsidian Settings → Grid Board → Keyboard shortcuts**.
 
-| Keys                                             | Action                                                                                                                                                          |
-| ------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **`Shift + D&D`**                                | Move a file, folder, or [group of pinned items](#drag-and-drop).                                                                                                |
-| `Cmd+F` on macOS, `Ctrl+F` on Windows and Linux  | Focus search in the active graph.                                                                                                                               |
-| `Tab` and `Shift+Tab`                            | Enter the graph at the last focused item or leave it. The current card has a separate stop for its pin.                                                         |
-| Arrow keys, `Home`, and `End`                    | Move to a neighboring item or jump to the first or last item. After `Enter` in search, move among matches.                                                      |
-| `Enter` or `Space` on a card, `Space` on its pin | Open the file or toggle its pin.                                                                                                                                |
-| `Shift+F10` or the context menu key              | Open the menu for the focused file, folder, or canvas. `Escape` closes the menu and returns focus.                                                              |
-| `Escape`                                         | Focus the canvas from a card or folder. From a search result, return to search. Press it again there to clear the query and restore the previous view and zoom. |
-| `Shift` with the arrow keys, `+`, `=`, or `−`    | Pan or change the zoom.                                                                                                                                         |
-| `Shift+1` or `0`                                 | Fit the whole graph to the window.                                                                                                                              |
-| `Shift+2`                                        | Fit visible pinned cards and folders to the window.                                                                                                             |
-| `Shift+Backspace` (`⇧⌫` on Mac)                  | Clear all pins in the current graph tab.                                                                                                                        |
+| Keys                                             | Action                                                                                                                                                |
+| ------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **`Shift + D&D`**                                | Move a file, folder, or [group of pinned items](#drag-and-drop).                                                                                      |
+| `Cmd+F` on macOS, `Ctrl+F` on Windows and Linux  | Focus search in the active graph.                                                                                                                     |
+| `↑`, `↓`, `Enter` in search                      | Choose and open a result. Hold `Cmd` or `Ctrl` to open a file in a new tab.                                                                           |
+| `Tab` and `Shift+Tab`                            | Enter the graph at the last focused item or leave it. The current card has a separate stop for its pin.                                               |
+| Arrow keys, `Home`, and `End`                    | Move to a neighboring item or jump to the first or last item. After `Enter` in search, move among matches.                                            |
+| `Enter` or `Space` on a card, `Space` on its pin | Open the file or toggle its pin. Use `Enter` to open a file while browsing matches.                                                                   |
+| `Shift+F10` or the context menu key              | Open the menu for the focused file, folder, or canvas. `Escape` closes the menu and returns focus.                                                    |
+| `Escape`                                         | Focus the canvas or return from a result to search. In search, collapse excerpts, close the list, then clear the query and restore the previous view. |
+| `Shift` with the arrow keys, `+`, `=`, or `−`    | Pan or change the zoom.                                                                                                                               |
+| `Shift+1` or `0`                                 | Fit the whole graph to the window.                                                                                                                    |
+| `Shift+2`                                        | Fit visible pins. With no pins, fit the folder containing the outlined file.                                                                          |
+| `Shift+Backspace` (`⇧⌫` on Mac)                  | Clear all pins in the current graph tab.                                                                                                              |
 
 ## Language and vault settings
 
@@ -179,7 +237,9 @@ Turning it off again restores previously saved per-vault preferences.
 
 Grid Board builds the graph from Obsidian's local file list and resolved link
 metadata. It reads preview images from the vault, stores preferences locally,
-works offline, and collects no telemetry.
+works offline, and collects no telemetry. Each vault has a separate compressed
+search index in IndexedDB. It contains paths and terms from files and is
+stored without encryption.
 
 ## Demo and development
 

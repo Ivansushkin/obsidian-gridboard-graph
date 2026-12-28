@@ -2,6 +2,125 @@ import { assert, fixture, note, sceneChanges, settle } from "./fixture.mjs";
 
 export async function runScene({ checkGraph }) {
 	await checkGraph(
+		"the split outline tracks one card across layout changes without activating its links",
+		async ({ host, graph }) => {
+			const stage = host.querySelector(".gg-stage");
+			const camera = stage.getAttribute("transform");
+			const card = (path) =>
+				host.querySelector(`[data-note="${path}"] .gg-note-card`);
+			const first = "A/one.md";
+			const second = "A/B/two.md";
+			const fill = getComputedStyle(card(first)).fill;
+			const originalStroke = getComputedStyle(card(first)).stroke;
+			graph.setSplitFile(first);
+			const outline = host.querySelector(".gg-split-outline");
+			const coversBorder = (path) => {
+				const frame = card(path);
+				const style = getComputedStyle(outline);
+				const matrix = outline.getScreenCTM();
+				const box = frame.getBoundingClientRect();
+				const outer = outline.getBoundingClientRect();
+				const half = Number.parseFloat(style.strokeWidth) / 2;
+				return (
+					getComputedStyle(frame).stroke === style.stroke &&
+					outer.left + half * matrix.a >= box.left - 0.01 &&
+					outer.top + half * matrix.d >= box.top - 0.01 &&
+					outer.right - half * matrix.a <= box.right + 0.01 &&
+					outer.bottom - half * matrix.d <= box.bottom + 0.01
+				);
+			};
+			const surrounds = (path) => {
+				const box = card(path).getBoundingClientRect();
+				const outer = outline.getBoundingClientRect();
+				return (
+					outer.left < box.left &&
+					outer.right > box.right &&
+					outer.top < box.top &&
+					outer.bottom > box.bottom
+				);
+			};
+			const style = getComputedStyle(outline);
+			assert(
+				style.stroke !== originalStroke && coversBorder(first),
+				"the file-type border is visible inside the split outline",
+			);
+			assert(
+				surrounds(first) &&
+					style.fill === "none" &&
+					style.stroke !== "none" &&
+					style.pointerEvents === "none" &&
+					getComputedStyle(card(first)).fill === fill,
+				"the outline must be external, transparent and inert",
+			);
+			assert(
+				!host.querySelector(
+					".gg-note.is-active, .gg-edge.is-active, .gg-note.is-pinned",
+				) && stage.getAttribute("transform") === camera,
+				"a split file changed pins, links or camera",
+			);
+			graph.setSplitFile(second);
+			assert(
+				surrounds(second) &&
+					host.querySelectorAll(".gg-split-outline").length === 1,
+				"switching tabs left an old outline",
+			);
+			const display = (mode) =>
+				host
+					.querySelector(
+						`[data-folder="A/B"] [data-display-mode="${mode}"]`,
+					)
+					.click();
+			display("folded");
+			await settle(host);
+			assert(!outline.isConnected, "a folded card kept its outline");
+			display("compact");
+			await settle(host);
+			assert(
+				surrounds(second) && coversBorder(second),
+				"the compact card lost its continuous outline after unfolding",
+			);
+			host.querySelector(".gg-grid-toggle").click();
+			await settle(host);
+			assert(
+				surrounds(second),
+				"the outline did not resize with the grid",
+			);
+			const search = host.querySelector(".gg-search");
+			search.value = "one";
+			search.dispatchEvent(new Event("input", { bubbles: true }));
+			assert(
+				surrounds(second) &&
+					!outline.closest(".gg-notes") &&
+					!card(second).closest(".is-match"),
+				"search moved the outline into a dimmed layer or marked the file as a match",
+			);
+			search.value = "";
+			search.dispatchEvent(new Event("input", { bubbles: true }));
+			const pin = card(second)
+				.closest(".gg-note")
+				.querySelector(".gg-note-pin");
+			pin.click();
+			assert(
+				coversBorder(second),
+				"pinning exposed the original grid card border",
+			);
+			graph.setSplitFile();
+			await Promise.all(
+				card(second)
+					.getAnimations()
+					.map((animation) => animation.finished),
+			);
+			assert(
+				!outline.isConnected &&
+					getComputedStyle(card(second)).stroke === originalStroke &&
+					pin.checked &&
+					host.querySelector(".gg-edge.is-active"),
+				"closing the split disturbed the pin",
+			);
+		},
+	);
+
+	await checkGraph(
 		"bulk density compacts root-only lists and stays selected when switching layouts",
 		async ({ host }) => {
 			const density = host.querySelector(".gg-density-panel");
@@ -164,26 +283,27 @@ export async function runScene({ checkGraph }) {
 				"folder controls were remounted",
 			);
 			assert(
-				width(first) === 88 &&
+				width(first) === 120 &&
 					width(root) === 204 &&
 					width(nested) === 204,
 				"local grid changed the wrong owners",
 			);
-			assert(
-				icon(first).getAttribute("y") === "5.5" &&
-					icon(first).getAttribute("width") === "24",
-				"accepted icon position changed",
-			);
 			const label = first.querySelector(".gg-note-label");
+			const title = label.firstElementChild.getBoundingClientRect();
+			const frame = first
+				.querySelector(".gg-note-card")
+				.getBoundingClientRect();
+			const pinBox = first
+				.querySelector(".gg-note-pin-icon")
+				.getBoundingClientRect();
 			assert(
-				label.parentElement.getAttribute("width") === "80" &&
-					label.parentElement.getAttribute("height") === "48",
-				"label box lost the accepted geometry",
-			);
-			assert(
-				getComputedStyle(label.firstElementChild).webkitLineClamp ===
-					"3",
-				"expected three lines",
+				getComputedStyle(icon(first)).display === "none" &&
+					title.top >= pinBox.bottom - 0.5 &&
+					title.top < frame.top + frame.height / 4 &&
+					title.left > frame.left &&
+					title.right < frame.right &&
+					getComputedStyle(label).textAlign === "start",
+				"plain square lost its top-left title or overlaps the pin",
 			);
 			assert(
 				pin.checked && first.classList.contains("is-match"),
@@ -206,6 +326,7 @@ export async function runScene({ checkGraph }) {
 			assert(
 				width(first) === 63 &&
 					width(last) === 63 &&
+					getComputedStyle(icon(first)).display !== "none" &&
 					icon(first).getAttribute("y") === "19.5",
 				"compact grid geometry is wrong",
 			);
@@ -233,8 +354,8 @@ export async function runScene({ checkGraph }) {
 			await settle(host);
 			assert(
 				global.getAttribute("aria-pressed") === "true" &&
-					width(root) === 88 &&
-					width(nested) === 88,
+					width(root) === 120 &&
+					width(nested) === 120,
 				"global grid did not include root and nested files",
 			);
 			assert(
@@ -302,6 +423,8 @@ export async function runScene({ checkGraph }) {
 				'[data-folder-frame="Sparse"]',
 			);
 			const sparseWidth = sparseFrame.width.baseVal.value;
+			const fullWidth = (columns) =>
+				2 * 16 + columns * 120 + (columns - 1) * 12;
 			const sparseHeader = host.querySelector(
 				'[data-folder="Sparse"] .gg-folder-header',
 			);
@@ -324,7 +447,7 @@ export async function runScene({ checkGraph }) {
 				"grid slider bounds",
 			);
 			assert(
-				slider.value === "3" && width() === 320,
+				slider.value === "3" && width() === fullWidth(3),
 				"initial grid width",
 			);
 			input(6);
@@ -332,7 +455,7 @@ export async function runScene({ checkGraph }) {
 			await waitForFrame();
 			await settle(host);
 			assert(
-				width() === 920 &&
+				width() === fullWidth(9) &&
 					slider.getAttribute("aria-valuetext") === "9",
 				"latest width was not previewed",
 			);
@@ -349,7 +472,7 @@ export async function runScene({ checkGraph }) {
 			);
 			await settle(host);
 			assert(
-				slider.value === "3" && width() === 320,
+				slider.value === "3" && width() === fullWidth(3),
 				"Escape did not restore the saved width",
 			);
 			host.querySelector(".gg-settings-toggle").click();
@@ -371,7 +494,7 @@ export async function runScene({ checkGraph }) {
 			).click();
 			await settle(host);
 			assert(
-				width() === 620 && slider.value === "6",
+				width() === fullWidth(6) && slider.value === "6",
 				"expanded grid lost the saved count",
 			);
 		},
@@ -671,13 +794,35 @@ export async function runScene({ checkGraph }) {
 			const search = host.querySelector(".gg-search");
 			search.value = "A/B";
 			search.dispatchEvent(new Event("input"));
+			host.querySelector(
+				'.gg-search-result[data-path="A/B"]',
+			).dispatchEvent(
+				new PointerEvent("pointermove", {
+					bubbles: true,
+					pointerType: "mouse",
+				}),
+			);
+			const beside = (box) => [box.left - 1, box.top + box.height / 2];
+			assert(
+				rightClick(frame("A/B"), beside) &&
+					contextTargets.at(-1) === "folder:A",
+				"search tint extended the nested folder's hit area into its parent",
+			);
 			assert(
 				rightClick(frame("A/B"), (box) => [
-					box.left - 1,
+					box.left + 1,
 					box.top + box.height / 2,
 				]) && contextTargets.at(-1) === "folder:A/B",
-				"highlighted folder outline did not target the nested folder",
+				"the nested folder fill did not target its own menu",
 			);
+			const pin = nested.querySelector(".gg-folder-pin");
+			pin.click();
+			assert(
+				rightClick(frame("A/B"), beside) &&
+					contextTargets.at(-1) === "folder:A/B",
+				"the visible pin outline did not target its own menu",
+			);
+			pin.click();
 			search.value = "";
 			search.dispatchEvent(new Event("input"));
 			assert(
@@ -711,7 +856,7 @@ export async function runScene({ checkGraph }) {
 			);
 			assert(
 				contextTargets.join() ===
-					"file:A/one.md,folder:A/B,folder:A/B,folder:A/B,folder:Empty,root:/,file:A/B/file.pdf",
+					"file:A/one.md,folder:A/B,folder:A/B,folder:A,folder:A/B,folder:A/B,folder:Empty,root:/,file:A/B/file.pdf",
 				`wrong context menu targets: ${contextTargets.join()}`,
 			);
 		},
@@ -1693,7 +1838,7 @@ export async function runScene({ checkGraph }) {
 	);
 
 	await checkGraph(
-		"file names use one or two centered lines without folder subtitles",
+		"expanded note names use up to three lines without folder subtitles",
 		async ({ host, graph }) => {
 			const labels = [
 				"Короткое",
@@ -1729,9 +1874,15 @@ export async function runScene({ checkGraph }) {
 					.querySelector(".gg-note-card")
 					.getBoundingClientRect();
 				const rect = text.getBoundingClientRect();
+				const lineHeight = parseFloat(
+					getComputedStyle(text).lineHeight,
+				);
 				assert(
-					Math.abs(rect.height / scale - (index === 0 ? 16 : 32)) <
-						0.5,
+					Math.abs(
+						rect.height / scale - lineHeight * [1, 2, 3, 3][index],
+					) < 0.5 &&
+						rect.top > frame.top &&
+						rect.bottom < frame.bottom,
 					`${index}: wrong number of visible lines`,
 				);
 				assert(
@@ -1751,9 +1902,9 @@ export async function runScene({ checkGraph }) {
 					`${index}: full name or path lost`,
 				);
 				assert(
-					getComputedStyle(text).webkitLineClamp === "2" &&
+					getComputedStyle(text).webkitLineClamp === "3" &&
 						getComputedStyle(text).overflow === "hidden",
-					`${index}: missing two-line truncation`,
+					`${index}: missing three-line truncation`,
 				);
 				if (index >= 2) {
 					assert(

@@ -15,23 +15,20 @@ import {
 	type GraphEntityTarget,
 	type GraphPathChange,
 } from "../layout/model";
-import {
-	DEFAULT_SEARCH_SCOPE,
-	type FolderDisplayMode,
-	type SearchScope,
-} from "../settings/model";
+import { type FolderDisplayMode, type LayoutOptions } from "../settings/model";
 import { getFileType } from "../file-types";
 import type { GraphDom } from "./dom";
 import type { Translate } from "../i18n";
 import type { NotePropertySummary } from "../note-properties";
-import { NotePropertySummaryView } from "./note-properties";
+import { CardMeasurer, createPropertyCard } from "./note-properties";
 import {
 	GraphKeyboardNavigation,
 	type NavigationItem,
 	type SearchNavigationStep,
 } from "./keyboard-navigation";
 import { FolderDisplayControls } from "./folder-display";
-import { matchesGraphSearchText } from "./graph-search";
+
+export type SelectionFitTarget = "pins" | GraphEntityTarget;
 
 export interface GraphSelection {
 	files: ReadonlySet<string>;
@@ -53,22 +50,21 @@ interface NoteView {
 	imagePreview?: SVGForeignObjectElement;
 	properties?: {
 		box: SVGForeignObjectElement;
-		summary: NotePropertySummaryView;
+		summary?: NotePropertySummary;
+		title: string;
+		grid: boolean;
 	};
-	searchText: string[];
 }
 
 interface FolderView {
 	headerBox: SVGForeignObjectElement;
 	element: SVGGElement;
 	frame: SVGRectElement;
-	pinOutline: SVGRectElement;
 	header: HTMLDivElement;
 	label: HTMLDivElement;
 	pin: HTMLInputElement;
 	display: FolderDisplayControls;
 	gridToggle?: HTMLButtonElement;
-	searchText: string[];
 }
 
 export type LayoutAnchorTarget = GraphEntityTarget & {
@@ -98,20 +94,19 @@ interface HoverHold {
 
 interface SceneActions {
 	open: (id: string, newLeaf: boolean) => void;
+	openFocusedResult: (path: string, newLeaf: boolean) => void;
 	hover?: (id: string, event: MouseEvent, target: SVGElement) => void;
 	contextMenu?: GraphContextMenuAction;
 	imageResource?: (path: string) => string | undefined;
-	openNoteProperties(path: string, pointer?: Point): void;
-	hideNoteProperties(path: string): void;
 	setFolderDisplay(path: string, mode: FolderDisplayMode): void;
 	setGridMode(enabled: boolean, path: string): void;
-	pinsChanged(hasPins: boolean, hasVisiblePins: boolean): void;
+	selectionChanged(hasPins: boolean, target?: SelectionFitTarget): void;
 	revealFocus(target: Element): void;
 	returnToSearch(): void;
-	searchNavigate?(
+	searchNavigate: (
 		step: SearchNavigationStep,
 		focused: GraphEntityTarget,
-	): boolean;
+	) => void;
 }
 
 const IMAGE_INSET = 8;
@@ -227,6 +222,8 @@ export class GraphScene {
 	private readonly frameLayer: SVGGElement;
 	private readonly folderLayer: SVGGElement;
 	private readonly noteLayer: SVGGElement;
+	private readonly splitOutline: SVGRectElement;
+	private splitFile?: string;
 	private readonly highlightLayers?: HighlightLayers;
 	private readonly searchMotion?: MediaQueryList;
 	private readonly searchFades = new Map<
@@ -236,7 +233,8 @@ export class GraphScene {
 	readonly keyboard: GraphKeyboardNavigation;
 	private readonly nodes = new Map<string, NoteView>();
 	private summaries: ReadonlyMap<string, NotePropertySummary> = new Map();
-	private readonly dirtyTagRows = new Set<NotePropertySummaryView>();
+	readonly cardMeasurer: CardMeasurer;
+	private cardLocaleChanged = false;
 	private readonly folders = new Map<string, FolderView>();
 	private foldersEditable = true;
 	private readonly pinLabels: Record<PinKind, string>;
@@ -263,7 +261,9 @@ export class GraphScene {
 	private related = new Set<string>();
 	private activeEdges = new Set<SVGPathElement>();
 	private query = "";
-	private searchScope: SearchScope = DEFAULT_SEARCH_SCOPE;
+	private searchPaths: ReadonlySet<string> = new Set();
+	private searchFocus?: string;
+	private staticSearch = false;
 	private sceneSize?: Size;
 	layout: GridLayout = {
 		notes: [],
@@ -283,6 +283,7 @@ export class GraphScene {
 		private readonly signal: AbortSignal,
 		private readonly t: Translate,
 	) {
+		this.cardMeasurer = new CardMeasurer(dom.root);
 		this.pinLabels = { note: t("pinFile"), folder: t("pinFolder") };
 		this.svg = this.dom.vector("svg", {
 			class: "gg-canvas",
@@ -297,7 +298,7 @@ export class GraphScene {
 			},
 			() => actions.returnToSearch(),
 			signal,
-			(step, focused) => actions.searchNavigate?.(step, focused) ?? false,
+			actions.searchNavigate,
 		);
 		const defs = this.dom.vector("defs");
 		for (const [id, size] of [
@@ -355,6 +356,10 @@ export class GraphScene {
 			this.folderLayer,
 			this.noteLayer,
 		);
+		this.splitOutline = this.dom.vector("rect", {
+			class: "gg-split-outline",
+			"aria-hidden": "true",
+		});
 		if (typeof (this.noteLayer as MovableGroup).moveBefore === "function") {
 			this.highlightLayers = {
 				backgroundNotes: this.dom.vector("g", {
@@ -448,7 +453,7 @@ export class GraphScene {
 					this.folderPins.delete(id);
 				}
 				this.updateFolderPinHighlights();
-				this.notifyPinsChanged();
+				this.notifySelectionChanged();
 			},
 			{ signal },
 		);
@@ -530,12 +535,6 @@ export class GraphScene {
 				) {
 					return;
 				}
-				if (item && event.key === "Escape" && !event.shiftKey) {
-					event.preventDefault();
-					event.stopPropagation();
-					this.svg.focus({ preventScroll: true });
-					return;
-				}
 				if (
 					event.key !== "ContextMenu" &&
 					!(event.key === "F10" && event.shiftKey)
@@ -545,7 +544,7 @@ export class GraphScene {
 				if (item) {
 					this.actions.revealFocus(target);
 				}
-				const box = (item?.target ?? this.svg).getBoundingClientRect();
+				const box = target.getBoundingClientRect();
 				event.preventDefault();
 				event.stopPropagation();
 				open(
@@ -667,13 +666,19 @@ export class GraphScene {
 	/** Patch existing SVG elements, capturing focus when the asynchronous scene is applied. */
 	applyLayout(
 		layout: GridLayout,
-		imagePreviews: boolean,
+		summaries: ReadonlyMap<string, NotePropertySummary>,
+		{ imagePreviews, showNoteProperties }: LayoutOptions,
 		pathChanges: readonly GraphPathChange[] = [],
 		canonical?: GraphData,
 	): void {
 		this.finishSearchFades();
 		const activeElement = this.dom.root.ownerDocument.activeElement;
 		this.layout = layout;
+		this.summaries = summaries;
+		this.svg.classList.toggle(
+			"is-properties-disabled",
+			!showNoteProperties,
+		);
 		this.sceneSize = undefined;
 		this.incidentEdges.clear();
 		this.neighbors.clear();
@@ -685,26 +690,27 @@ export class GraphScene {
 			target.kind === "folder"
 				? (canonical?.folders.includes(target.path) ??
 					layout.folders.some(({ id }) => id === target.path))
-				: byId.has(target.path) ||
-					(canonical?.notes.some(({ id }) => id === target.path) ??
-						false);
-		const pinsChanged = this.hasPins && this.remapPins(pathChanges, exists);
+				: (canonical ?? layout).notes.some(
+						({ id }) => id === target.path,
+					);
+		const pinsChanged =
+			this.hasPins &&
+			this.remapPins(
+				pathChanges,
+				(target) =>
+					(target.kind === "file" && byId.has(target.path)) ||
+					exists(target),
+			);
 		for (const [id, view] of this.nodes) {
 			if (!byId.has(id)) {
-				if (view.properties) {
-					this.dirtyTagRows.delete(view.properties.summary);
-				}
 				this.nodes.delete(id);
 				view.element.remove();
-				if (view.properties) {
-					this.actions.hideNoteProperties(id);
-				}
 			}
 		}
 
 		this.renderFolders();
 		if (hadFolderPins || this.folderPins.size > 0) {
-			this.updateFolderPinHighlights();
+			this.applyFolderPinClasses();
 		}
 		const linkKeys = new Set(
 			this.layout.links.map(({ source, target }) =>
@@ -773,6 +779,8 @@ export class GraphScene {
 				nextCards.set(parent, before);
 			}
 		}
+		this.cardLocaleChanged = false;
+		this.updateSplitOutline();
 		if (this.hoveredId && !byId.has(this.hoveredId)) {
 			this.hoveredId = undefined;
 		}
@@ -787,23 +795,72 @@ export class GraphScene {
 			this.updateFolderControlSurfaces();
 		}
 		this.updateActive(true);
-		if (pinsChanged || this.hasPins) {
-			this.notifyPinsChanged();
+		if (pinsChanged || this.hasPins || this.splitFile) {
+			this.notifySelectionChanged();
 		}
-		this.fitNotePropertyTags();
 	}
 
-	/** Use the same bounds and target for focus, directional movement and search. */
+	setSplitFile(path?: string): void {
+		if (this.splitFile !== path) {
+			if (this.splitFile) {
+				this.nodes
+					.get(this.splitFile)
+					?.frame.classList.remove("is-split-file");
+			}
+			this.splitFile = path;
+			this.updateSplitOutline();
+			if (!this.hasPins) {
+				this.notifySelectionChanged();
+			}
+		}
+	}
+
+	/** Keep the outline outside the fading note layers and clear of adjacent compact rows. */
+	private updateSplitOutline(): void {
+		const view = this.splitFile && this.nodes.get(this.splitFile);
+		const outline = this.splitOutline;
+		if (!view) {
+			outline.remove();
+			return;
+		}
+		// Replace the native stroke and overlap it by half its width, below the pin control.
+		view.frame.classList.add("is-split-file");
+		const scaleX = view.mode === "compact-list" ? 3 : 1;
+		const offsetX = 1.5;
+		const offsetY = offsetX / scaleX;
+		const radius = view.frame.rx.baseVal.value;
+		outline.setAttribute(
+			"transform",
+			`${view.element.getAttribute("transform")} scale(${scaleX} 1)`,
+		);
+		outline.setAttribute("stroke-width", String(2 * offsetY));
+		outline.setAttribute("x", String(-offsetX / scaleX));
+		outline.setAttribute("y", String(-offsetY));
+		outline.setAttribute("rx", String((radius + offsetX) / scaleX));
+		outline.setAttribute("ry", String(radius + offsetY));
+		outline.setAttribute(
+			"width",
+			String((view.frame.width.baseVal.value + 2 * offsetX) / scaleX),
+		);
+		outline.setAttribute(
+			"height",
+			String(view.frame.height.baseVal.value + 2 * offsetY),
+		);
+		if (!outline.parentNode) {
+			this.stage.insertBefore(outline, this.noteLayer);
+		}
+	}
+
+	/** Keep the folder name available for search focus independently of its display controls. */
 	private navigationItems(): NavigationItem[] {
 		const notes = this.layout.notes.map(
 			({ id, x, y, width, height }): NavigationItem => {
-				const { link, pin, properties } = this.nodes.get(id)!;
+				const { link, pin } = this.nodes.get(id)!;
 				return {
 					path: id,
 					kind: "file",
 					target: link,
 					pin,
-					properties: properties?.summary.button,
 					box: { x, y, width, height },
 				};
 			},
@@ -814,6 +871,7 @@ export class GraphScene {
 			return {
 				path: id,
 				kind: "folder",
+				folderLabel: label,
 				target:
 					hasDirectFiles || folded
 						? display.button(folderDisplayMode(folder))
@@ -838,15 +896,32 @@ export class GraphScene {
 		return this.pins.size > 0 || this.folderPins.size > 0;
 	}
 
-	/** Keep fitting available when at least one explicit pin is on the canvas. */
-	private notifyPinsChanged(): void {
-		this.actions.pinsChanged(
-			this.hasPins,
-			this.hasVisibleSelection({
+	/** Hidden pins still take precedence. Only a rendered split card can offer a fallback. */
+	get selectionFitTarget(): SelectionFitTarget | undefined {
+		if (this.hasPins) {
+			return this.hasVisibleSelection({
 				files: this.pins,
 				folders: this.folderPins,
-			}),
-		);
+			})
+				? "pins"
+				: undefined;
+		}
+		return this.splitFile ? this.fileFitTarget(this.splitFile) : undefined;
+	}
+
+	/** Fit a visible file with its immediate folder, or just its card at the vault root. */
+	fileFitTarget(path: string): GraphEntityTarget | undefined {
+		const card = this.nodes.get(path);
+		if (!card) {
+			return;
+		}
+		return this.folders.has(card.folderId)
+			? { kind: "folder", path: card.folderId }
+			: { kind: "file", path };
+	}
+
+	private notifySelectionChanged(): void {
+		this.actions.selectionChanged(this.hasPins, this.selectionFitTarget);
 	}
 
 	hasVisibleSelection({ files, folders }: GraphSelection): boolean {
@@ -900,7 +975,7 @@ export class GraphScene {
 		) {
 			this.updateFolderPinHighlights();
 			this.updateActive(true);
-			this.notifyPinsChanged();
+			this.notifySelectionChanged();
 		}
 	}
 
@@ -961,11 +1036,16 @@ export class GraphScene {
 		for (const element of cleared) {
 			element.classList.remove("is-pinned");
 		}
-		this.notifyPinsChanged();
+		this.notifySelectionChanged();
+	}
+
+	private updateFolderPinHighlights(fade = false): void {
+		this.applyFolderPinClasses(fade);
+		this.updateFolderControlSurfaces();
 	}
 
 	/** Follow canonical path order, which places each parent before its descendants. */
-	private updateFolderPinHighlights(fade = false): void {
+	private applyFolderPinClasses(fade = false): void {
 		const window = this.svg.ownerDocument.defaultView;
 		const motionWindow =
 			fade &&
@@ -978,14 +1058,17 @@ export class GraphScene {
 			stroke: style.stroke,
 			strokeWidth: style.strokeWidth,
 		});
-		const highlighted = new Set<string>();
+		const highlighted = new Map<string, "pin" | "reveal">();
 		for (const { id, parentId } of this.layout.folders) {
+			const inherited =
+				parentId === null ? undefined : highlighted.get(parentId);
+			const pinned = inherited === "pin" || this.folderPins.has(id);
 			const active =
-				this.folderPins.has(id) ||
-				this.revealHighlight?.folders.has(id) ||
-				(parentId !== null && highlighted.has(parentId));
+				pinned ||
+				inherited === "reveal" ||
+				this.revealHighlight?.folders.has(id) === true;
 			if (active) {
-				highlighted.add(id);
+				highlighted.set(id, pinned ? "pin" : "reveal");
 			}
 			const { element, frame } = this.folders.get(id)!;
 			if (active) {
@@ -999,6 +1082,10 @@ export class GraphScene {
 					: undefined;
 			element.classList.toggle("is-pin-highlighted", active);
 			frame.classList.toggle("is-pin-highlighted", active);
+			frame.classList.toggle(
+				"is-pin-outlined",
+				active && inherited !== "pin",
+			);
 			if (before && motionWindow) {
 				this.folderCreationFades.set(
 					frame,
@@ -1009,7 +1096,6 @@ export class GraphScene {
 				);
 			}
 		}
-		this.updateFolderControlSurfaces();
 	}
 
 	/** Match the translucent frame stack with a solid surface above graph edges. */
@@ -1018,10 +1104,10 @@ export class GraphScene {
 		for (const { id, parentId } of this.layout.folders) {
 			const { frame, header } = this.folders.get(id)!;
 			const pinned = frame.classList.contains("is-pin-highlighted");
-			const matched = frame.classList.contains("is-match");
+			const focused = frame.classList.contains("is-search-focused");
 			const dimmed = !pinned && frame.classList.contains("is-dim");
 			const alpha =
-				(pinned || matched
+				(pinned || focused
 					? EMPHASIZED_FOLDER_TINT_OPACITY
 					: FOLDER_TINT_OPACITY) *
 				(dimmed ? DIMMED_FOLDER_OPACITY : 1);
@@ -1029,7 +1115,7 @@ export class GraphScene {
 			const tints = (parent ?? emptyFolderTint).map(
 				(tint) => tint * (1 - alpha),
 			);
-			const index = pinned ? 2 : matched ? 1 : 0;
+			const index = focused ? 1 : pinned ? 2 : 0;
 			tints[index] = tints[index]! + alpha;
 			byPath.set(id, tints);
 
@@ -1091,7 +1177,6 @@ export class GraphScene {
 				}
 				view.element.remove();
 				view.frame.remove();
-				view.pinOutline.remove();
 				this.folders.delete(id);
 			}
 		}
@@ -1108,11 +1193,9 @@ export class GraphScene {
 			const transform = `translate(${folder.x}, ${folder.y})`;
 			setAttributeIfChanged(view.element, "transform", transform);
 			view.header.classList.toggle("is-folded", folder.folded);
-			for (const rect of [view.frame, view.pinOutline]) {
-				setAttributeIfChanged(rect, "transform", transform);
-				setAttributeIfChanged(rect, "width", String(folder.width));
-				setAttributeIfChanged(rect, "height", String(folder.height));
-			}
+			setAttributeIfChanged(view.frame, "transform", transform);
+			setAttributeIfChanged(view.frame, "width", String(folder.width));
+			setAttributeIfChanged(view.frame, "height", String(folder.height));
 			setAttributeIfChanged(
 				view.headerBox,
 				"width",
@@ -1133,7 +1216,6 @@ export class GraphScene {
 				nextFrame = view.frame.nextElementSibling;
 			} else {
 				this.folderLayer.insertBefore(view.element, next);
-				this.frameLayer.insertBefore(view.pinOutline, nextFrame);
 				this.frameLayer.insertBefore(view.frame, nextFrame);
 			}
 		}
@@ -1152,10 +1234,6 @@ export class GraphScene {
 		const frame = this.dom.vector("rect", {
 			class: "gg-folder-frame",
 			"data-folder-frame": folder.id,
-			rx: "8",
-		});
-		const pinOutline = this.dom.vector("rect", {
-			class: "gg-folder-pin-outline",
 			rx: "8",
 		});
 		element.append(title);
@@ -1200,13 +1278,11 @@ export class GraphScene {
 		return {
 			element,
 			frame,
-			pinOutline,
 			headerBox,
 			header,
 			label,
 			display,
 			pin,
-			searchText: [folder.id.toLocaleLowerCase()],
 		};
 	}
 
@@ -1260,9 +1336,7 @@ export class GraphScene {
 	}
 
 	localize(): void {
-		for (const { properties } of this.nodes.values()) {
-			properties?.summary.localize();
-		}
+		this.cardLocaleChanged = true;
 		for (const [kind, views, key] of [
 			["note", this.nodes, "pinFile"],
 			["folder", this.folders, "pinFolder"],
@@ -1301,62 +1375,64 @@ export class GraphScene {
 		}
 	}
 
-	/** Accept presentation data independently of the worker snapshot and its row geometry. */
-	setNotePropertySummaries(
+	/** Attach only dimensions to the immutable worker data, leaving text in this document. */
+	measureCards(
+		data: GraphData,
 		summaries: ReadonlyMap<string, NotePropertySummary>,
-	): void {
-		if (this.summaries === summaries) {
+		hidden: ReadonlySet<string>,
+	): GraphData {
+		const active = new Set<string>();
+		for (const note of data.notes) {
+			if (
+				note.hasNoteProperties &&
+				!hidden.has(note.folder || "/") &&
+				summaries.has(note.id) &&
+				getFileType(note.id).id === "markdown"
+			) {
+				active.add(note.folder || "/");
+			}
+		}
+		if (!active.size) {
+			this.cardMeasurer.clear();
+			return data;
+		}
+		const notes = [...data.notes];
+		const indices: number[] = [];
+		const items: { title: string; summary?: NotePropertySummary }[] = [];
+		for (const [index, note] of notes.entries()) {
+			if (
+				active.has(note.folder || "/") &&
+				getFileType(note.id).id === "markdown"
+			) {
+				indices.push(index);
+				items.push({
+					title: note.label,
+					summary: summaries.get(note.id),
+				});
+			}
+		}
+		const sizes = this.cardMeasurer.measureAll(items, this.t);
+		for (const [i, index] of indices.entries()) {
+			const cardSize = sizes[i];
+			if (cardSize) {
+				notes[index] = { ...notes[index]!, cardSize };
+			}
+		}
+		return { ...data, notes };
+	}
+
+	/** Update text directly only after the layout session has confirmed equal geometry. */
+	refreshCards(summaries: ReadonlyMap<string, NotePropertySummary>): void {
+		if (this.summaries === summaries && !this.cardLocaleChanged) {
 			return;
 		}
 		this.summaries = summaries;
-		for (const [path, { properties }] of this.nodes) {
-			if (properties) {
-				this.updateNotePropertySummary(properties.summary, path);
+		for (const note of this.layout.notes) {
+			if (note.showsNoteProperties) {
+				this.renderNoteProperties(this.nodes.get(note.id)!, note);
 			}
 		}
-		this.fitNotePropertyTags();
-	}
-
-	/** Measure all dirty rows together and retain rows from hidden panes for resize. */
-	fitNotePropertyTags(force = false): void {
-		if (force) {
-			for (const { properties } of this.nodes.values()) {
-				if (properties?.summary.hasTags) {
-					this.dirtyTagRows.add(properties.summary);
-				}
-			}
-		}
-		const trials = Array.from(this.dirtyTagRows, (row) => ({
-			row,
-			trial: row.startTagFit(),
-		}));
-		let pending = trials;
-		while (pending.length) {
-			for (const { row, trial } of pending) {
-				row.appendTagCandidate(trial);
-			}
-			pending = pending.filter(({ row, trial }) =>
-				row.measureTagCandidate(trial),
-			);
-		}
-		for (const { row, trial } of trials) {
-			if (row.finishTagFit(trial)) {
-				this.dirtyTagRows.delete(row);
-			}
-		}
-	}
-
-	private updateNotePropertySummary(
-		row: NotePropertySummaryView,
-		path: string,
-	): void {
-		if (row.update(this.summaries.get(path))) {
-			if (row.hasTags) {
-				this.dirtyTagRows.add(row);
-			} else {
-				this.dirtyTagRows.delete(row);
-			}
-		}
+		this.cardLocaleChanged = false;
 	}
 
 	/** Native drags report coordinates through drag events instead of pointermove. */
@@ -1366,12 +1442,11 @@ export class GraphScene {
 		}
 	}
 
-	/** Preserve the visible graph while native dialog focus and hit testing leave it. */
-	pauseInteraction(pointer?: Point): (restoreFocus?: () => void) => void {
+	/** Keep hover and keyboard focus stable while a file transfer owns hit testing. */
+	pauseInteraction(pointer: Point): () => void {
 		this.interactionPaused = true;
 		const release = this.holdPointerHover(pointer);
-		return (restoreFocus) => {
-			restoreFocus?.();
+		return () => {
 			this.interactionPaused = false;
 			release();
 			this.updateNoteFocus(this.svg.ownerDocument.activeElement);
@@ -1452,13 +1527,6 @@ export class GraphScene {
 			this.updateNoteHover(target ?? null);
 			this.updateFolderHover(target ?? null);
 		};
-	}
-
-	captureNotePropertiesFocus(path: string): () => void {
-		const view = this.nodes.get(path);
-		const target =
-			view?.properties?.summary.button ?? view?.link ?? this.svg;
-		return this.keyboard.restoreAfterPopup(target);
 	}
 
 	/** Keep browser-rendered text inside the bounds supplied by the layout. */
@@ -1593,17 +1661,11 @@ export class GraphScene {
 					return;
 				}
 				this.updateNoteHover(card);
-				if (
-					!(event.target as Element).closest(
-						".gg-note-properties-button",
-					)
-				) {
-					this.actions.hover?.(
-						card.getAttribute("data-note")!,
-						event,
-						card,
-					);
-				}
+				this.actions.hover?.(
+					card.getAttribute("data-note")!,
+					event,
+					card,
+				);
 			},
 			{ signal },
 		);
@@ -1633,15 +1695,7 @@ export class GraphScene {
 			(event) => {
 				const id = this.noteAt(event.target)?.getAttribute("data-note");
 				const target = event.target as Element;
-				if (id && target.closest(".gg-note-properties-button")) {
-					event.stopPropagation();
-					this.actions.openNoteProperties(
-						id,
-						event.detail > 0
-							? { x: event.clientX, y: event.clientY }
-							: undefined,
-					);
-				} else if (id && !target.closest(".gg-note-pin-box")) {
+				if (id && !target.closest(".gg-note-pin-box")) {
 					this.actions.open(id, event.ctrlKey || event.metaKey);
 				}
 			},
@@ -1655,7 +1709,14 @@ export class GraphScene {
 					event.preventDefault();
 					event.stopPropagation();
 					if (!event.repeat && !event.isComposing) {
-						this.actions.open(id, event.ctrlKey || event.metaKey);
+						const newLeaf = event.ctrlKey || event.metaKey;
+						if (this.keyboard.isBrowsingMatches) {
+							if (event.key === "Enter") {
+								this.actions.openFocusedResult(id, newLeaf);
+							}
+						} else {
+							this.actions.open(id, newLeaf);
+						}
 					}
 				}
 			},
@@ -1677,7 +1738,7 @@ export class GraphScene {
 				}
 				this.updateActive(true);
 				card.classList.toggle("is-pinned", pin.checked);
-				this.notifyPinsChanged();
+				this.notifySelectionChanged();
 			},
 			{ signal },
 		);
@@ -1754,7 +1815,6 @@ export class GraphScene {
 				pin,
 				pinBox,
 				folderId: note.folder,
-				searchText: [],
 			};
 			this.nodes.set(note.id, view);
 			(this.highlightLayers?.backgroundNotes ?? this.noteLayer).append(
@@ -1766,10 +1826,17 @@ export class GraphScene {
 		const height = String(note.height);
 		const square = isGridCard(note.mode);
 		const geometryChanged =
+			view.frame.getAttribute("width") !== String(note.width) ||
 			view.mode !== note.mode ||
 			view.frame.getAttribute("height") !== height;
 		if (geometryChanged) {
 			view.mode = note.mode;
+			const titleOnly =
+				!view.properties &&
+				view.element.dataset.fileType === "markdown" &&
+				(note.mode === "grid" || note.mode === "list");
+			const squareInset = titleOnly ? 0 : GRID_LABEL_INSET;
+			view.labelText.classList.toggle("gg-property-title", titleOnly);
 			view.frame.setAttribute("height", height);
 			setAttributeIfChanged(view.frame, "width", String(note.width));
 			setAttributeIfChanged(
@@ -1790,21 +1857,24 @@ export class GraphScene {
 			setAttributeIfChanged(
 				view.labelBox,
 				"x",
-				String(square ? GRID_LABEL_INSET : 36),
+				String(square ? squareInset : 36),
 			);
 			setAttributeIfChanged(
 				view.labelBox,
 				"width",
-				String(
-					square
-						? note.width - 2 * GRID_LABEL_INSET
-						: note.width - 48,
-				),
+				String(square ? note.width - 2 * squareInset : note.width - 48),
 			);
 			setAttributeIfChanged(
 				view.labelBox,
 				"display",
-				note.mode === "compact-grid" ? "none" : "inline",
+				note.mode === "compact-grid" || view.properties
+					? "none"
+					: "inline",
+			);
+			setAttributeIfChanged(
+				view.icon,
+				"display",
+				view.properties || (square && titleOnly) ? "none" : "inline",
 			);
 			view.element.classList.toggle("is-square-grid", square);
 			setAttributeIfChanged(
@@ -1835,44 +1905,60 @@ export class GraphScene {
 			"aria-label",
 			`${note.label} — ${note.id}`,
 		);
-		if (
-			view.labelText.textContent !== note.label ||
-			!view.searchText.length
-		) {
+		if (view.labelText.textContent !== note.label) {
 			view.labelText.textContent = note.label;
-			view.searchText = [
-				note.label.toLocaleLowerCase(),
-				note.id.toLocaleLowerCase(),
-			];
 		}
 	}
 
-	/** Keep the properties affordance at a stable position below the existing header. */
+	/** Keep the link and pin stable when the card changes shape or content. */
 	private renderNoteProperties(view: NoteView, note: GridNote): void {
+		const previous = view.properties;
 		if (!note.showsNoteProperties) {
-			if (view.properties) {
-				this.dirtyTagRows.delete(view.properties.summary);
-				view.properties.box.remove();
+			if (previous) {
+				previous.box.remove();
+				view.link.removeAttribute("aria-description");
 				view.properties = undefined;
-				this.actions.hideNoteProperties(note.id);
 			}
 			return;
 		}
-		if (!view.properties) {
-			const { box, content } = this.textBox(
-				view.element,
-				"gg-note-properties-summary",
-				8,
-				GRID.height - 2,
-				note.width - 16,
-				note.height - GRID.height - 1,
-			);
-			view.properties = {
-				box,
-				summary: new NotePropertySummaryView(this.dom, content, this.t),
-			};
+		const grid = isGridCard(note.mode);
+		const summary = this.summaries.get(note.id);
+		const box =
+			previous?.box ??
+			this.dom.vector("foreignObject", { x: "0", y: "0" });
+		setAttributeIfChanged(box, "width", String(note.width));
+		setAttributeIfChanged(box, "height", String(note.height));
+		if (
+			previous &&
+			previous.summary === summary &&
+			previous.title === note.label &&
+			previous.grid === grid &&
+			!this.cardLocaleChanged
+		) {
+			return;
 		}
-		this.updateNotePropertySummary(view.properties.summary, note.id);
+		const card = createPropertyCard(
+			this.svg.ownerDocument,
+			note.label,
+			summary,
+			grid,
+			this.t,
+		);
+		setAttributeIfChanged(
+			view.link,
+			"aria-description",
+			card.getAttribute("aria-label")!,
+		);
+		box.replaceChildren(card);
+		if (!previous) {
+			view.link.append(box);
+		}
+		view.properties = {
+			box,
+			grid,
+			summary,
+			title: note.label,
+		};
 	}
 
 	/** Create the corner control with a larger hit area beside a folder heading. */
@@ -1955,12 +2041,10 @@ export class GraphScene {
 	private positionNoteHeader(view: NoteView, cardHeight: number): void {
 		const hasListPreview =
 			view.mode === "list" && Boolean(view.imagePreview);
-		const headerHeight = hasListPreview
-			? IMAGE_HEADER
-			: view.properties
-				? GRID.height
-				: cardHeight;
-		const expandedSquare = view.mode === "grid";
+		const headerHeight = hasListPreview ? IMAGE_HEADER : cardHeight;
+		const expandedSquare =
+			view.mode === "grid" &&
+			view.element.dataset.fileType !== "markdown";
 		const iconTop = expandedSquare
 			? (cardHeight -
 					GRID_ICON_SIZE -
@@ -2004,9 +2088,7 @@ export class GraphScene {
 				: "gg-image-preview-content",
 			square ? 0 : IMAGE_INSET,
 			square ? 0 : IMAGE_HEADER,
-			square
-				? view.frame.width.baseVal.value
-				: GRID.width - 2 * IMAGE_INSET,
+			view.frame.width.baseVal.value - (square ? 0 : 2 * IMAGE_INSET),
 			square ? height : height - IMAGE_HEADER - IMAGE_INSET,
 		);
 		if (square) {
@@ -2021,21 +2103,52 @@ export class GraphScene {
 		image.src = resource;
 	}
 
-	setSearch(query: string, scope: SearchScope): void {
-		if (query === this.query && scope === this.searchScope) {
+	/** Only the active dropdown row owns the green preview, independently of navigation. */
+	setSearchFocus(path?: string): void {
+		if (this.searchFocus === path) {
 			return;
 		}
+		const previous = this.searchFocus;
+		this.searchFocus = path;
+		if (previous) {
+			this.searchFocusElement(previous)?.classList.remove(
+				"is-search-focused",
+			);
+		}
+		if (path) {
+			this.searchFocusElement(path)?.classList.add("is-search-focused");
+		}
+		if (
+			(previous && this.folders.has(previous)) ||
+			(path && this.folders.has(path))
+		) {
+			this.updateFolderControlSurfaces();
+		}
+	}
+
+	private searchFocusElement(path: string): SVGElement | undefined {
+		return this.nodes.get(path)?.element ?? this.folders.get(path)?.frame;
+	}
+
+	setSearch(query: string, paths: ReadonlySet<string>): void {
 		const needsUpdate = Boolean(query || this.query);
+		const previous = this.query && query ? this.searchPaths : undefined;
 		this.query = query;
-		this.searchScope = scope;
+		this.searchPaths = paths;
 		if (needsUpdate) {
-			this.updateSearch(this.searchMotion?.matches);
+			this.updateSearch(this.searchMotion?.matches, previous);
 		}
 	}
 
 	/** Read current search opacity before changing any card membership or styles. */
-	private updateSearch(animate = false): void {
+	private updateSearch(
+		animate = false,
+		previous?: ReadonlySet<string>,
+	): void {
 		const searching = Boolean(this.query);
+		// Moving thousands of SVG subtrees between opacity layers stalls typing.
+		this.staticSearch = searching && this.nodes.size > 1000;
+		this.stage.classList.toggle("has-static-search", this.staticSearch);
 		const opacities = new Map<SVGGElement, number>();
 		const updates: {
 			card: SVGGElement;
@@ -2044,27 +2157,29 @@ export class GraphScene {
 			dim: boolean;
 			fade?: SearchFade;
 		}[] = [];
-		this.keyboard.updateMatches(({ kind, path }) => {
-			const view = (kind === "folder" ? this.folders : this.nodes).get(
-				path,
-			)!;
-			const folderFrame = kind === "folder" ? view.frame : undefined;
-			const match = matchesGraphSearchText(
-				this.query,
-				this.searchScope,
-				kind,
-				path,
-				view.searchText,
-			);
+		const queue = (
+			path: string,
+			card: SVGGElement,
+			folderFrame?: SVGRectElement,
+		) => {
+			const match = this.searchPaths.has(path);
+			if (previous && previous.has(path) === match) {
+				return;
+			}
 			const dim = searching && !match;
-			const card = view.element;
 			const fade =
-				animate && !folderFrame
+				animate && !this.staticSearch && !folderFrame
 					? this.readSearchFade(card, dim, opacities)
 					: undefined;
 			updates.push({ card, folderFrame, match, dim, fade });
-			return match;
-		});
+		};
+		for (const [path, view] of this.nodes) {
+			queue(path, view.element);
+		}
+		const noteUpdates = updates.length;
+		for (const [path, view] of this.folders) {
+			queue(path, view.element, view.frame);
+		}
 		for (const { card, folderFrame, match, dim, fade } of updates) {
 			if (folderFrame) {
 				folderFrame.classList.toggle("is-match", match);
@@ -2077,8 +2192,15 @@ export class GraphScene {
 			card.classList.toggle("is-match", match);
 			card.classList.toggle("is-dim", dim);
 		}
+		if (this.searchFocus && !previous) {
+			this.searchFocusElement(this.searchFocus)?.classList.add(
+				"is-search-focused",
+			);
+		}
 		this.edgeLayer.classList.toggle("has-search-query", searching);
-		this.updateFolderControlSurfaces();
+		if (!previous || updates.length !== noteUpdates) {
+			this.updateFolderControlSurfaces();
+		}
 	}
 
 	/** Use the rendered alpha when a new query reverses an unfinished fade. */
@@ -2256,7 +2378,7 @@ export class GraphScene {
 		if (card === this.visibleFocusCard) {
 			return layers.highlightedNotes;
 		}
-		if (dim) {
+		if (dim && !this.staticSearch) {
 			return layers.searchDimmedNotes;
 		}
 		if (

@@ -4,7 +4,9 @@ import {
 	FOLDER,
 	GRID,
 	NOTE_BOTTOM_PADDING,
+	NOTE_PROPERTIES_WIDTH,
 	SQUARE_GRID,
+	gridModeFor,
 	type BlockSpacing,
 	type GraphData,
 	type GraphNote,
@@ -19,7 +21,7 @@ import { compareFiles, type FileSortOrder } from "./file-sort";
 
 const DEPTH_GAP = 44;
 const ROOT_FOLDER_GAP = 20;
-const NOTE_PROPERTIES_HEIGHT = 92;
+const UNMEASURED_LIST_HEIGHT = 92;
 const GRID_FOLDER_MIN_COLUMNS = 2;
 // Move some of the folder's vertical padding from below the cards to above them.
 const FOLDER_FIRST_CARD_OFFSET = FOLDER.header + 8;
@@ -30,29 +32,14 @@ interface FolderBranch {
 	notes: GridNote[];
 }
 
-/** Measure each frame from the rows occupied by its cards and child frames. */
-function measureFolder(
-	branch: FolderBranch,
-	gridColumns: number,
-	imagePreviews: boolean,
-	showNoteProperties: boolean,
-	compare: (a: GraphNote, b: GraphNote) => number,
-): void {
+/** Extend the direct files' frame to contain the child frames. */
+function measureFolder(branch: FolderBranch): void {
 	const folder = branch.folder;
 	folder.width = folder.contentWidth + 2 * FOLDER.padding;
 	if (folder.folded) {
 		folder.height = FOLDER.foldedHeight;
 		return;
 	}
-	const notesHeight = measureNotes(
-		branch.notes,
-		folder.grid,
-		folder.collapsed,
-		gridColumns,
-		imagePreviews,
-		showNoteProperties,
-		compare,
-	);
 	let childrenHeight = FOLDER.gap;
 	for (const child of branch.children) {
 		folder.width = Math.max(
@@ -61,7 +48,7 @@ function measureFolder(
 		);
 		childrenHeight += child.folder.height + FOLDER.gap;
 	}
-	folder.height = Math.max(FOLDER.header + notesHeight, childrenHeight);
+	folder.height = Math.max(folder.height, childrenHeight);
 }
 
 /** Measure card positions using their actual heights and a constant gap. */
@@ -73,51 +60,74 @@ function measureNotes(
 	imagePreviews: boolean,
 	showNoteProperties: boolean,
 	compare: (a: GraphNote, b: GraphNote) => number,
-): number {
+): { width: number; height: number } {
+	if (!notes.length) {
+		return { width: 0, height: FOLDER.padding };
+	}
 	notes.sort(compare);
-	if (grid && notes.length) {
-		const size = collapsed ? SQUARE_GRID.collapsed : SQUARE_GRID.expanded;
+	const markdown =
+		showNoteProperties && !collapsed
+			? notes.filter((note) => getFileType(note.id).id === "markdown")
+			: [];
+	const useProperties = markdown.some((note) => note.hasNoteProperties);
+	let size = collapsed ? SQUARE_GRID.collapsed : SQUARE_GRID.expanded;
+	if (useProperties) {
+		size = SQUARE_GRID.withProperties;
+		for (const note of markdown) {
+			note.showsNoteProperties = true;
+			if (grid) {
+				size = Math.max(size, note.cardSize?.squareSize ?? 0);
+			}
+		}
+	} else if (markdown.length) {
+		size = SQUARE_GRID.titleOnly;
+	}
+	if (grid) {
+		const stride = size + SQUARE_GRID.gap;
 		for (const [index, note] of notes.entries()) {
 			note.mode = collapsed ? "compact-grid" : "grid";
 			note.width = size;
 			note.height = size;
 			note.row = Math.floor(index / columns);
-			note.x += (index % columns) * (size + SQUARE_GRID.gap);
-			note.y = note.row * (size + SQUARE_GRID.gap);
+			note.x = (index % columns) * stride;
+			note.y = note.row * stride;
 		}
-		return (
-			(Math.ceil(notes.length / columns) - 1) * (size + SQUARE_GRID.gap) +
-			size +
-			NOTE_BOTTOM_PADDING
-		);
+		return {
+			width: Math.min(notes.length, columns) * stride - SQUARE_GRID.gap,
+			height:
+				Math.ceil(notes.length / columns) * stride -
+				SQUARE_GRID.gap +
+				NOTE_BOTTOM_PADDING,
+		};
 	}
+	const width = useProperties ? NOTE_PROPERTIES_WIDTH : GRID.width;
 	const rows = collapsed ? COMPACT : GRID;
 	const gap = rows.row - rows.height;
 	let row = 0;
 	let offset = 0;
 	for (const note of notes) {
 		note.mode = collapsed ? "compact-list" : "list";
-		const fileType =
-			!collapsed &&
-			(imagePreviews || (showNoteProperties && note.hasNoteProperties))
-				? getFileType(note.id).id
-				: undefined;
-		const hasPreview = imagePreviews && fileType === "image";
-		const hasProperties =
-			showNoteProperties &&
-			note.hasNoteProperties &&
-			fileType === "markdown";
+		note.width = width;
 		note.row = row;
 		note.y = offset;
-		note.height = rows.height + (hasPreview ? rows.row : 0);
-		if (hasProperties) {
-			note.showsNoteProperties = true;
-			note.height = NOTE_PROPERTIES_HEIGHT;
+		if (note.showsNoteProperties) {
+			note.height =
+				note.cardSize?.listHeight ??
+				(note.hasNoteProperties ? UNMEASURED_LIST_HEIGHT : GRID.height);
+		} else {
+			const hasPreview =
+				!collapsed &&
+				imagePreviews &&
+				getFileType(note.id).id === "image";
+			note.height = rows.height + (hasPreview ? rows.row : 0);
 		}
-		row += hasPreview || hasProperties ? 2 : 1;
+		row += Math.ceil(note.height / rows.row);
 		offset += note.height + gap;
 	}
-	return notes.length ? offset - gap + NOTE_BOTTOM_PADDING : FOLDER.padding;
+	return {
+		width,
+		height: offset - gap + NOTE_BOTTOM_PADDING,
+	};
 }
 
 /** Translate measured positions to the column's origin. */
@@ -143,7 +153,7 @@ export function buildLayout(
 ): GridLayout {
 	const { notes, links, folders: folderPaths } = data;
 	const compare = compareFiles(fileSortOrder);
-	const exceptions = new Set(grid.exceptions);
+	const useGrid = gridModeFor(grid);
 	const folders: GridFolder[] = [];
 	const branches = new Map<string, FolderBranch>();
 	const roots: FolderBranch[] = [];
@@ -163,7 +173,7 @@ export function buildLayout(
 			hasDirectFiles: false,
 			collapsed: collapsedFolders.has(id),
 			folded: foldedFolders.has(id),
-			grid: grid.enabled !== exceptions.has(id),
+			grid: useGrid(id),
 			contentWidth: GRID.width,
 			x: 0,
 			y: 0,
@@ -206,17 +216,29 @@ export function buildLayout(
 	for (const { folder, notes } of branches.values()) {
 		if (folder.folded) {
 			folder.contentWidth = FOLDER.foldedContentWidth;
-		} else if (folder.grid) {
-			const size =
-				folder.hasDirectFiles && folder.collapsed
-					? SQUARE_GRID.collapsed
-					: SQUARE_GRID.expanded;
-			const columns = Math.max(
-				GRID_FOLDER_MIN_COLUMNS,
-				Math.min(notes.length, gridColumns),
+		} else {
+			const content = measureNotes(
+				notes,
+				folder.grid,
+				folder.collapsed,
+				gridColumns,
+				imagePreviews,
+				showNoteProperties,
+				compare,
 			);
-			folder.contentWidth =
-				columns * (size + SQUARE_GRID.gap) - SQUARE_GRID.gap;
+			folder.height = FOLDER.header + content.height;
+			// Reserve room for the header controls without duplicating an oversized card.
+			let minimum = GRID.width;
+			if (folder.grid) {
+				const base =
+					folder.collapsed && folder.hasDirectFiles
+						? SQUARE_GRID.collapsed
+						: SQUARE_GRID.expanded;
+				minimum =
+					GRID_FOLDER_MIN_COLUMNS * (base + SQUARE_GRID.gap) -
+					SQUARE_GRID.gap;
+			}
+			folder.contentWidth = Math.max(minimum, content.width);
 		}
 		const block = folder.id.split("/")[0]!;
 		const depth = folder.level - 1;
@@ -237,13 +259,7 @@ export function buildLayout(
 			folder.level - 1
 		]!;
 		// Child positions were computed earlier in this bottom-up pass.
-		measureFolder(
-			branch,
-			gridColumns,
-			imagePreviews,
-			showNoteProperties,
-			compare,
-		);
+		measureFolder(branch);
 	}
 	const pending = [...roots];
 	for (let index = 0; index < pending.length; index++) {
@@ -260,7 +276,7 @@ export function buildLayout(
 			pending.push(child);
 		}
 	}
-	const rootHeight = measureNotes(
+	const { height: rootHeight, width: rootRight } = measureNotes(
 		rootNotes,
 		grid.enabled,
 		grid.rootCollapsed,
@@ -270,10 +286,6 @@ export function buildLayout(
 		compare,
 	);
 	positionNotes(rootNotes, GRID.top);
-	const rootRight = rootNotes.reduce(
-		(right, note) => Math.max(right, note.x + note.width),
-		0,
-	);
 	const folderOffset =
 		rootRight > 0 ? rootRight + ROOT_FOLDER_GAP + spacing.verticalGap : 0;
 	const blocks: GridBlock[] = roots.map(({ folder }) => ({
