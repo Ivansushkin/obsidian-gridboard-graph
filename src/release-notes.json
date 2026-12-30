@@ -1,54 +1,66 @@
 {
-	"version": "1.8.0",
+	"version": "1.9.0",
 	"en": [
 		{
-			"title": "A local AI model for search",
+			"title": "Suggestions for tags and type (Beta)",
 			"points": [
-				"Grid Board now lets you use Blink Multilingual, a local AI model, to find notes by meaning.",
-				"Try searching for hiking essentials. Blink can find a gear checklist even if you wrote it in another language.",
-				"Click AI beside the search field and choose Install (75.65 MB). Keep full-text search enabled.",
-				"Blink works offline after installation. Your notes and search queries stay on your device.",
-				"By default, Blink adds related passages marked “By meaning” to your results. For other modes, such as Reorder only or When no matches, open AI search in Graph settings."
+				"Open AI → Properties. Blink checks all Markdown notes in this vault locally, including notes excluded from search.",
+				"Reuse values from your vault, supply a list or allow new suggestions. Grid Board keeps existing tags and fills only empty type fields.",
+				"Review the suggestions and choose Apply. You can undo the changes before choosing Done."
 			]
 		},
 		{
-			"title": "Search and navigation on the board",
+			"title": "How Grid Board chooses values",
 			"points": [
-				"Keep your pins while you search. If none of the pinned cards or their neighbors match, results elsewhere on the board stay bright.",
-				"While you browse matches on the graph, focus returns to search if the current card drops out of the results. Choose another match before pressing Enter.",
-				"Click × to clear the search field and start typing a new query."
+				"A checklist and an estimate can both get #renovation. Grid Board considers tags on similar notes and filters out near duplicates.",
+				"For type, checkboxes suggest a checklist. Prices and a total suggest an estimate. If the scores are too close, the field stays empty."
 			]
 		},
 		{
-			"title": "Graph settings",
+			"title": "Properties on the board",
 			"points": [
-				"Layout, Display and Behavior now start collapsed. Expand just the sections you need. They stay open when you reopen the panel on the same board."
+				"Use the properties button under a folder name to change just that folder’s cards. The global switch resets all folder choices.",
+				"Property names keep their spelling from Obsidian when you switch interface languages."
+			]
+		},
+		{
+			"title": "Changes to search",
+			"points": [
+				"Blink can find a long note from a single passage. Text search favors nearby words and recognizes swapped letters in longer words.",
+				"In Text and meaning, exact title matches stay at the top by default. Related notes can still appear below them.",
+				"Reorder only and When no matches now default to Text only. To use Blink again, choose AI → Search → Text and meaning."
 			]
 		}
 	],
 	"ru": [
 		{
-			"title": "Локальная AI-модель для поиска",
+			"title": "Подбор значений tags и type (Beta)",
 			"points": [
-				"Теперь в Grid Board можно подключить локальную модель Blink Multilingual, чтобы искать заметки по смыслу.",
-				"Например, по запросу «что взять в поход» Blink может найти список снаряжения, даже если вы составили его на другом языке.",
-				"Нажмите AI рядом со строкой поиска и выберите «Установить» (75,65 МБ). Для работы модели нужен полнотекстовый поиск.",
-				"После установки Blink работает без интернета. Заметки и поисковые запросы остаются на вашем устройстве.",
-				"По умолчанию Blink добавляет к результатам отрывки с пометкой «По смыслу». В настройках графа откройте «AI-поиск», чтобы выбрать режим «Только сортировка» или «Если ничего не найдено»."
+				"Откройте AI → Свойства. Blink локально проверит все Markdown-заметки хранилища, включая исключённые из поиска.",
+				"Выберите значения из хранилища, задайте список или разрешите новые варианты. Прежние теги и заполненное поле type сохранятся.",
+				"Проверьте предложения и нажмите «Применить». Изменения можно отменить, пока вы не нажали «Готово»."
 			]
 		},
 		{
-			"title": "Поиск и навигация на доске",
+			"title": "Как Grid Board выбирает значения",
 			"points": [
-				"Если среди закреплённых карточек и их соседей нет совпадений, найденные карточки остаются яркими. Снимать пины для поиска не нужно.",
-				"Если при навигации с клавиатуры текущая карточка исчезнет из результатов, фокус вернётся в строку поиска. Выберите другой результат и нажмите Enter.",
-				"Нажмите × в строке поиска, чтобы очистить её и сразу ввести новый запрос."
+				"Смета и чек-лист могут получить общий тег #ремонт. Grid Board учитывает теги похожих заметок и отсеивает близкие по смыслу повторы.",
+				"Для type важна структура. Флажки в списке указывают на чек-лист, а цены и итоговая сумма — на смету. При близких оценках поле останется пустым."
 			]
 		},
 		{
-			"title": "Настройки графа",
+			"title": "Свойства на доске",
 			"points": [
-				"«Раскладка», «Отображение» и «Поведение» теперь свёрнуты по умолчанию. Пока доска открыта, панель запоминает, какие разделы вы раскрыли."
+				"Под названием папки можно включить свойства только для её карточек. Общий переключатель сбрасывает выбор для всех папок.",
+				"Имена свойств остаются такими же, как в Obsidian, даже при смене языка интерфейса."
+			]
+		},
+		{
+			"title": "Что изменилось в поиске",
+			"points": [
+				"Blink может найти длинную заметку по одному отрывку. Текстовый поиск учитывает близость слов и распознаёт перестановку соседних букв.",
+				"В режиме «По тексту и смыслу» точные совпадения названий по умолчанию идут первыми. Похожие заметки остаются в выдаче.",
+				"После обновления «Только сортировка» и «Если ничего не найдено» перейдут в «Только по тексту». Чтобы вернуть Blink, выберите AI → Поиск → По тексту и смыслу."
 			]
 		}
 	]

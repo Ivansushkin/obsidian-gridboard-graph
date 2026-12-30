@@ -1550,25 +1550,30 @@ export async function runScene({ checkGraph }) {
 				);
 				const card = node(id);
 				const scale = card.getScreenCTM().a;
-				const gap =
-					card.getBoundingClientRect().top -
-					heading.getBoundingClientRect().bottom;
-				assert(
-					Math.abs(gap / scale - 12) < 0.01,
-					`wrong heading gap in ${folder}`,
-				);
-				const button =
-					heading.parentElement.querySelector(".gg-folder-display");
-				const frame = host.querySelector(
-					`[data-folder-frame="${folder}"]`,
-				);
-				const topGap =
-					button.getBoundingClientRect().top -
-					frame.getBoundingClientRect().top;
-				assert(
-					Math.abs(topGap / scale - 4) < 0.01,
-					`wrong gap above the density button in ${folder}`,
-				);
+				const frame = host
+					.querySelector('[data-folder-frame="' + folder + '"]')
+					.getBoundingClientRect();
+				const label = heading.getBoundingClientRect();
+				const panel = heading.parentElement
+					.querySelector(".gg-folder-actions")
+					.getBoundingClientRect();
+				const first = card.getBoundingClientRect();
+				for (const [length, expected] of [
+					[label.top - frame.top, 12],
+					[panel.top - label.bottom, 9],
+					[first.top - panel.bottom, 12],
+					[first.top - frame.top, 73],
+					[label.left - frame.left, 16],
+					[panel.left - frame.left, 16],
+				]) {
+					assert(
+						Math.abs(length / scale - expected) < 0.1,
+						"wrong header spacing in " +
+							folder +
+							" expected " +
+							expected,
+					);
+				}
 			}
 			const first = node("A/B/first.svg");
 			const second = node("A/B/second.md");
@@ -1582,6 +1587,58 @@ export async function runScene({ checkGraph }) {
 		},
 	);
 
+	await checkGraph(
+		"folded attachment folders grow only when the title actually wraps",
+		async ({ host, graph }) => {
+			const folder = host.querySelector('[data-folder="pdf"]');
+			const frame = host.querySelector('[data-folder-frame="pdf"]');
+			const hide = folder.querySelector('[data-display-mode="folded"]');
+			hide.click();
+			await settle(host);
+			const checkSize = () => {
+				const label = folder
+					.querySelector(".gg-folder-label")
+					.getBoundingClientRect();
+				const panel = folder
+					.querySelector(".gg-folder-actions")
+					.getBoundingClientRect();
+				const scale = frame.getScreenCTM().a;
+				assert(
+					frame.height.baseVal.value === 73 &&
+						Math.abs((panel.top - label.bottom) / scale - 9) <
+							0.1 &&
+						Math.abs(
+							(frame.getBoundingClientRect().bottom -
+								panel.bottom) /
+								scale -
+								12,
+						) < 0.1,
+					"one-line title reserved a second line",
+				);
+			};
+			const toggle = () =>
+				folder.querySelector(".gg-folder-properties-toggle");
+			checkSize();
+			assert(!toggle(), "attachment folder offers properties");
+			await graph.setData({
+				folders: ["pdf"],
+				notes: [note("pdf/a.pdf"), note("pdf/b.md")],
+				links: [],
+			});
+			assert(
+				toggle() && hide.getAttribute("aria-pressed") === "true",
+				"hidden Markdown file missing from controls",
+			);
+			checkSize();
+			await graph.setData({ folders: ["pdf"], notes: [], links: [] });
+			assert(
+				!toggle() && !folder.querySelector(".gg-folder-grid-toggle"),
+				"empty folder kept file controls",
+			);
+			checkSize();
+		},
+		{ folders: ["pdf"], notes: [note("pdf/a.pdf")], links: [] },
+	);
 	const nested = Array.from({ length: 8 }, (_, index) =>
 		Array.from({ length: index }, (_, depth) => `Layer ${depth + 1}`)
 			.concat(index === 7 ? "Target" : `Layer ${index + 1}`)
@@ -1884,12 +1941,16 @@ export async function runScene({ checkGraph }) {
 					getComputedStyle(text).textOverflow === "ellipsis",
 				"compact text still wraps",
 			);
+			const actions = parentGroup
+				.closest(".gg-folder-actions")
+				.getBoundingClientRect();
+			const column = frame.getBoundingClientRect();
 			assert(
-				Math.abs(
-					parentGroup.getBoundingClientRect().right -
-						frame.getBoundingClientRect().right,
-				) < 0.1,
-				"folder control outside its file column",
+				Math.abs(actions.left - column.left) < 0.1 &&
+					actions.right <= column.right + 0.1 &&
+					actions.top > heading.getBoundingClientRect().bottom &&
+					actions.bottom < column.top,
+				"folder controls must sit below the title and align with the file column",
 			);
 			assert(
 				card.classList.contains("is-match") &&

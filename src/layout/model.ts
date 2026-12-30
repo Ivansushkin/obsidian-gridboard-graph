@@ -1,4 +1,8 @@
-import type { GridPreferences, LayoutOptions } from "../settings/model";
+import {
+	propertyModeFor,
+	type GridPreferences,
+	type LayoutOptions,
+} from "../settings/model";
 
 export interface GraphNote {
 	id: string;
@@ -83,6 +87,7 @@ export interface GridNote extends GraphNote {
 	width: number;
 	mode: CardMode;
 	height: number;
+	propertiesEnabled: boolean;
 	showsNoteProperties?: boolean;
 	level: number;
 	blockId: string | null;
@@ -117,8 +122,11 @@ export interface GridFolder {
 	parentId: string | null;
 	level: number;
 	hasDirectFiles: boolean;
+	hasDirectMarkdown: boolean;
+	propertiesEnabled: boolean;
 	grid: boolean;
 	contentWidth: number;
+	headerHeight: number;
 	collapsed: boolean;
 	folded: boolean;
 	x: number;
@@ -137,18 +145,24 @@ export const GRID = {
 	top: 80,
 };
 export const COMPACT = { height: 24, row: 24 + 2 };
+const headerTop = 12;
+const headerBottom = 12;
+const titleLineHeight = 16;
+const headerHeight = titleLineHeight + 9 + 24;
 export const FOLDER = {
 	padding: 16,
 	gap: 8,
-	header: 28,
+	headerTop,
+	headerBottom,
+	titleLineHeight,
+	headerHeight,
+	firstCardOffset: headerTop + headerHeight + headerBottom,
 	foldedContentWidth: 244,
-	foldedHeaderHeight: 40,
-	foldedHeight: 56,
 };
 export const BLOCK = {
 	gap: 32,
 	edgePadding: 80,
-	topPadding: GRID.top - FOLDER.header,
+	topPadding: 52,
 	bottomPadding: FOLDER.gap,
 };
 
@@ -219,16 +233,20 @@ export function sameGraphData(
 	b: GraphData,
 	options?: Pick<
 		LayoutOptions,
-		"fileSortOrder" | "showNoteProperties" | "grid"
+		| "fileSortOrder"
+		| "showNoteProperties"
+		| "notePropertyExceptions"
+		| "grid"
 	>,
 ): boolean {
 	if (a === b) {
 		return true;
 	}
 	const order = options?.fileSortOrder;
-	const useGrid = options?.showNoteProperties && gridModeFor(options.grid);
+	const useGrid = options && gridModeFor(options.grid);
+	const useProperties = options && propertyModeFor(options);
 	function sameCard(note: GraphNote, other: GraphNote): boolean {
-		if (useGrid === false) {
+		if (useProperties && !useProperties(note.folder)) {
 			return true;
 		}
 		if (

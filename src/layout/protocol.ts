@@ -15,6 +15,8 @@ export interface LayoutWorkerRequest {
 	imagePreviews: boolean;
 	fileSortOrder: FileSortOrder;
 	showNoteProperties: boolean;
+	notePropertyExceptions: readonly string[];
+	wrappedFolders: readonly string[];
 	data?: GraphData;
 }
 

@@ -142,7 +142,8 @@ test("small blocks fill a hole above an earlier wide block", () => {
 });
 
 test("fractional heights do not skip the leftmost equally high packing space", () => {
-	const source = fixture({ A: 3, B: 2, C: 2, D: 8, E: 2, F: 1, G: 5 });
+	// Stacks A + F and C + E differ only by floating-point rounding.
+	const source = fixture({ A: 3, B: 2, C: 2, D: 6, E: 2, F: 1, G: 5 });
 	const graph = layoutGraph(source, { layoutBalance: 0, blockSpacing: 112 });
 	const [right, left, last] = graph.blocks.slice(-3);
 	const below = (block) => block.y + block.height + 112;

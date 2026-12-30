@@ -122,10 +122,6 @@ export class GridBoardView extends ItemView {
 		this.graph?.localize();
 	}
 
-	setAiActive(active: boolean) {
-		this.graph?.setAiActive(active);
-	}
-
 	/** Apply window-local drafts without publishing them to the profile store. */
 	updateSettings(): void {
 		this.graph?.setColorOverrides(
@@ -137,7 +133,6 @@ export class GridBoardView extends ItemView {
 			this.settings.searchExcludedFolders,
 			this.settings.aiSearch,
 			this.settings.settingsScopeRevision,
-			this.ai?.isEnabled?.(),
 		);
 		this.graph?.setSplitOnOpen(this.settings.splitOnOpen);
 		this.graph?.setSettingsState(
@@ -159,6 +154,7 @@ export class GridBoardView extends ItemView {
 				grid: this.settings.grid,
 				imagePreviews: this.settings.imagePreviews,
 				showNoteProperties: this.settings.showNoteProperties,
+				notePropertyExceptions: this.settings.notePropertyExceptions,
 				fileSortOrder: this.settings.fileSortOrder,
 			},
 		);
@@ -255,8 +251,8 @@ export class GridBoardView extends ItemView {
 					void this.settings.setAiSearchPreferences(patch, scope),
 				setFileSortOrder: (value) =>
 					this.settings.setFileSortOrder(value),
-				setShowNoteProperties: (value) =>
-					this.settings.setShowNoteProperties(value),
+				setShowNoteProperties: (value, path) =>
+					this.settings.setShowNoteProperties(value, path),
 				setImagePreviews: (value) =>
 					this.settings.setImagePreviews(value),
 				setSplitOnOpen: (value) => this.settings.setSplitOnOpen(value),
@@ -343,6 +339,7 @@ export class GridBoardView extends ItemView {
 					summaries,
 					pathChanges,
 					recoveredDeadlines,
+					this.settings,
 				);
 				if (pathChanges.length) {
 					this.splitFile?.refresh();

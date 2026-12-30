@@ -56,6 +56,7 @@ function mountControl(definition) {
 		},
 	};
 	definition.render({
+		settingEl: {},
 		descEl: { id: "" },
 		setName() {},
 		setDesc() {},
@@ -91,6 +92,7 @@ function fixture(
 		grid: { enabled: false, exceptions: [], rootCollapsed: false },
 		imagePreviews: false,
 		showNoteProperties: false,
+		notePropertyExceptions: ["A"],
 		splitOnOpen: false,
 		dismissedReleaseNotesVersion: null,
 		shared: true,
@@ -164,6 +166,13 @@ function fixture(
 		async read() {
 			return { ...saved, ...(await read()) };
 		}
+		async setShowNoteProperties(enabled, path) {
+			assert.equal(path, undefined);
+			return this.write({
+				showNoteProperties: enabled,
+				notePropertyExceptions: [],
+			});
+		}
 		async write(patch) {
 			writes.push(structuredClone(patch));
 			const pending = nextWrite;
@@ -180,6 +189,8 @@ function fixture(
 		module,
 		indexedDB: profile ?? new IDBFactory(),
 		BroadcastChannel,
+		AbortController,
+		window: new EventTarget(),
 		require(id) {
 			if (id === "../renderer") {
 				return { GraphRenderer: class {} };
@@ -237,6 +248,8 @@ function fixture(
 function mountSlider(tab, key, document) {
 	const sliderEl = new EventTarget();
 	sliderEl.ownerDocument = document;
+	sliderEl.style = { setProperty() {} };
+	sliderEl.classList = { add() {} };
 	sliderEl.setAttribute = () => {};
 	const slider = {
 		sliderEl,
@@ -259,6 +272,7 @@ function mountSlider(tab, key, document) {
 		},
 	};
 	settingRow(tab, key).render({
+		settingEl: {},
 		setName() {},
 		setDesc() {},
 		controlEl: { createEl: () => ({}) },
@@ -318,6 +332,7 @@ test("AI edits keep the active slider usable, serialize writes and preserve the 
 	const { plugin } = fixture(t, "system", { profile: new IDBFactory() });
 	await plugin.onload();
 	const configure = t.mock.method(plugin.searchSource, "configure");
+	t.mock.method(plugin.tab, "aiEnabled", () => true);
 	const slider = mountSlider(plugin.tab, "aiWeight", {});
 	const input = slider.sliderEl;
 	input.valueAsNumber = 65;
@@ -325,10 +340,10 @@ test("AI edits keep the active slider usable, serialize writes and preserve the 
 	input.dispatchEvent(new Event("change"));
 	assert.equal(plugin.settings.settingsBusy, false);
 	await plugin.settings.setAiSearchPreferences(
-		{ aiSearchMode: "rerank" },
+		{ aiSearchMode: "semantic" },
 		plugin.settings.settingsScopeRevision,
 	);
-	assert.equal(plugin.settings.aiSearch.aiSearchMode, "rerank");
+	assert.equal(plugin.settings.aiSearch.aiSearchMode, "semantic");
 	await plugin.settings.refreshSettings();
 	assert.equal(plugin.settings.aiSearch.aiSearchWeight, 65);
 	const scope = plugin.settings.settingsScopeRevision;
@@ -344,6 +359,7 @@ test("the first exclusion edit after a scope switch during an AI drag persists",
 	await plugin.onload();
 	plugin.tab.show();
 	await flush();
+	t.mock.method(plugin.tab, "aiEnabled", () => true);
 	const prefs = {
 		aiSearchMode: "hybrid",
 		aiSearchWeight: 50,
@@ -382,19 +398,69 @@ test("native AI options follow language changes while exclusions stay editable",
 	const exclusions = plugin.tab.exclusions;
 	exclusions.value = "Draft";
 	exclusions.inputEl.dispatchEvent(new Event("input"));
+	let enabled = true;
+	t.mock.method(plugin.tab, "aiEnabled", () => enabled);
 	const mode = mountControl(settingRow(plugin.tab, "aiMode"));
 	const options = [...mode.selectEl.options];
-	assert.ok(options.some((option) => option.value === "hybrid"));
+	const weight = mountSlider(plugin.tab, "aiWeight", {}).sliderEl;
+	const strictness = mountSlider(plugin.tab, "aiStrictness", {}).sliderEl;
+	const exact = mountControl(settingRow(plugin.tab, "aiExact"));
+	setRead(() => ({ aiSearchMode: "textOnly", aiSearchWeight: 65 }));
+	await plugin.settings.refreshSettings();
+	assert.ok(weight.disabled && strictness.disabled && exact.disabled);
+	assert.ok(weight.title && strictness.title && exact.toggleEl.title);
+	assert.equal(
+		mode.selectEl.title,
+		getTranslator("en", "en")("textOnlyHint"),
+	);
 	for (const language of Object.keys(LANGUAGE_NAMES)) {
-		setRead(() => ({ language, aiSearchMode: "hybrid" }));
+		setRead(() => ({
+			language,
+			aiSearchMode: "hybrid",
+			aiSearchWeight: 65,
+		}));
 		await plugin.settings.refreshSettings();
 		const t = getTranslator(language, "en");
 		for (const option of options) {
 			assert.equal(option.textContent, t(option.value));
 		}
 		assert.equal(mode.value, "hybrid");
+		assert.equal(mode.selectEl.title, t("hybridHint"));
+		assert.ok(!weight.disabled && !strictness.disabled && !exact.disabled);
 		assert.equal(plugin.tab.exclusions.value, "Draft");
 	}
+	weight.valueAsNumber = 85;
+	weight.dispatchEvent(new Event("input"));
+	enabled = false;
+	plugin.tab.syncAi();
+	weight.dispatchEvent(new Event("change"));
+	assert.ok(
+		mode.disabled &&
+			weight.disabled &&
+			strictness.disabled &&
+			exact.disabled,
+	);
+	assert.equal(weight.valueAsNumber, 65);
+	enabled = true;
+	plugin.tab.syncAi();
+	assert.ok(
+		!mode.disabled &&
+			!weight.disabled &&
+			!strictness.disabled &&
+			!exact.disabled,
+	);
+	setRead(() => ({
+		aiSearchMode: "semantic",
+		aiSearchWeight: 65,
+		aiSearchPreferExact: true,
+	}));
+	await plugin.settings.refreshSettings();
+	assert.ok(
+		weight.disabled &&
+			!strictness.disabled &&
+			exact.disabled &&
+			exact.value,
+	);
 	assert.deepEqual(writes, []);
 });
 test("reopening settings retries a failed initial read", async (t) => {
@@ -556,6 +622,10 @@ test("the native note-properties switch shows committed state and ignores replac
 	assert.equal(writes.length, 1);
 	await render().change(true);
 	assert.equal(render().value, true);
+	assert.deepEqual(writes.at(-1), {
+		showNoteProperties: true,
+		notePropertyExceptions: [],
+	});
 });
 
 test("native slider input stays in its document and change saves the layout once", async (t) => {

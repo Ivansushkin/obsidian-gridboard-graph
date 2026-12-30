@@ -21,11 +21,12 @@ import {
 	type SearchHit,
 	type SearchMatch,
 	type SearchSource,
+	type SearchUpdate,
 	type VerifiedResult,
 } from "../search/types";
 
 const IDLE_TIMEOUT = 60_000;
-const INDEX_VERSION = 2;
+const INDEX_VERSION = 3;
 const BATCH_SIZE = 32;
 const UPDATE_DEBOUNCE = 100;
 const CHECKPOINT_DELAY = 30_000;
@@ -56,6 +57,7 @@ type ReadResult = { doc: SearchDocument; failed: boolean } | undefined;
 /** One active vault session. Replacing the session invalidates all pending reads. */
 class IndexSession {
 	readonly client = new SearchClient();
+	readonly lifetime = new AbortController();
 	readonly reads = new Map<
 		TAbstractFile,
 		{
@@ -69,6 +71,14 @@ class IndexSession {
 	readonly buffer = new Map<string, SearchDocument>();
 	stamps = new Map<string, string>();
 	readonly dirty = new Set<string>();
+	readonly revisions = new Map<string, number>();
+	readonly removed = new Set<string>();
+	readonly deleted = new Set<string>();
+	scan = false;
+	readonly tickets = new WeakMap<
+		SearchHit | SemanticHit,
+		{ version: number; generation: number }
+	>();
 	readonly journal = new Set<string>();
 	readonly failures = new Set<string>();
 	readonly detailFailures = new Set<string>();
@@ -80,6 +90,7 @@ class IndexSession {
 	stop?: () => void;
 
 	dispose(): void {
+		this.lifetime.abort();
 		this.stop?.();
 		window.clearTimeout(this.timer);
 		window.clearTimeout(this.saveTimer);
@@ -100,7 +111,7 @@ export class VaultSearchSource implements SearchSource {
 	private semanticGeneration = 0;
 	private vectorCleanup = Promise.resolve(true);
 	private modelAbsent = false;
-	private readonly listeners = new Set<() => void>();
+	private readonly listeners = new Set<(update?: SearchUpdate) => void>();
 	private enabled = false;
 	private excluded: readonly string[] = [];
 	private requestedPolicy?: string;
@@ -140,8 +151,14 @@ export class VaultSearchSource implements SearchSource {
 			this.semanticGeneration++;
 			if (!enabled) {
 				this.session?.buffer.clear();
+				const session = this.session;
+				if (session?.semantic?.pendingFor(session.version)) {
+					session.semantic.dispose();
+					session.semantic = undefined;
+					this.ai?.progress("idle");
+				}
 			}
-			this.notify();
+			this.notify({ kind: "reset" });
 		}
 	}
 	private resetSemantic() {
@@ -153,7 +170,16 @@ export class VaultSearchSource implements SearchSource {
 		}
 		this.semanticFailed = false;
 		this.ai?.progress(this.enabled ? "idle" : "off");
-		this.notify();
+		this.notify({ kind: "reset" });
+	}
+	semanticPending() {
+		const session = this.session;
+		return (
+			!!session &&
+			this.semanticAvailable() &&
+			(session.pending ||
+				(session.semantic?.pendingFor(session.version) ?? true))
+		);
 	}
 	semanticReady() {
 		const session = this.session;
@@ -193,26 +219,19 @@ export class VaultSearchSource implements SearchSource {
 		this.ai?.progress("failed", () => this.resetSemantic());
 		this.notify();
 	}
-	async semantic(query: string, signal: AbortSignal) {
+	async semantic(query: string, signal: AbortSignal, refresh = false) {
 		const session = this.session,
 			id = this.installation,
 			manager = this.ai;
-		if (
-			!session?.ready ||
-			session.pending ||
-			!manager ||
-			!id ||
-			!this.semanticAvailable()
-		) {
+		if (!session || !manager || !id || !this.semanticAvailable()) {
 			throw new Error("Semantic search unavailable");
 		}
-		const version = session.version;
+		if (!session.ready) {
+			return [];
+		}
 		const generation = this.semanticGeneration;
 		const current = () =>
-			generation === this.semanticGeneration &&
-			session === this.session &&
-			session.version === version &&
-			!session.pending;
+			generation === this.semanticGeneration && session === this.session;
 		let index = session.semantic;
 		try {
 			const clean = await this.vectorCleanup;
@@ -226,36 +245,53 @@ export class VaultSearchSource implements SearchSource {
 				clean && !this.cacheFailed ? this.vectorCache : undefined,
 				this.vectorPolicy ?? "",
 				(failed) => this.failSemantic(session, failed),
-			);
-			await index.sync(
-				version,
-				session.stamps,
-				session.buffer,
-				async (path, revision) => {
-					const file = this.app.vault.getAbstractFileByPath(path);
-					if (!file || session.dirty.has(path)) {
-						return;
+				() => {
+					if (
+						session === this.session &&
+						session.semantic === index &&
+						this.semanticAvailable()
+					) {
+						this.notify({ kind: "semantic" });
 					}
-					const data = await this.read(session, file, revision, true);
-					return data && !data.failed ? data.doc : undefined;
 				},
-				current,
-				signal,
 			);
+			if (!refresh || index.pendingFor(session.version)) {
+				await index.sync(
+					session.version,
+					session.stamps,
+					session.buffer,
+					async (path, revision) => {
+						const file = this.app.vault.getAbstractFileByPath(path);
+						if (
+							!file ||
+							session.dirty.has(path) ||
+							session.stamps.get(path) !== revision
+						) {
+							return;
+						}
+						const data = await this.read(
+							session,
+							file,
+							revision,
+							true,
+						);
+						return data && !data.failed ? data.doc : undefined;
+					},
+					current,
+					signal,
+				);
+			}
 			signal.throwIfAborted();
 			if (!current() || index !== session.semantic) {
 				throw new Error("Stale search");
 			}
+			const version = session.version;
 			const results = await index.client.search(query);
 			signal.throwIfAborted();
 			if (!current() || index !== session.semantic) {
 				throw new Error("Stale search");
 			}
-			return results.filter(
-				(h) =>
-					this.allowed(h.path) &&
-					session.stamps.get(h.path) === h.stamp,
-			);
+			return results.filter((hit) => this.track(session, hit, version));
 		} catch (error) {
 			if (current() && !signal.aborted) {
 				this.failSemantic(session, index);
@@ -270,35 +306,29 @@ export class VaultSearchSource implements SearchSource {
 	): Promise<SearchMatch | undefined> {
 		const session = this.session;
 		const index = session?.semantic;
-		if (
-			!session ||
-			!index ||
-			signal.aborted ||
-			session.dirty.has(item.path) ||
-			session.stamps.get(item.path) !== item.stamp
-		) {
+		if (!session || !index || signal.aborted || !this.isCurrent(item)) {
 			return;
 		}
 		const file = this.app.vault.getAbstractFileByPath(item.path);
 		if (!file) {
 			return;
 		}
-		const version = session.version;
 		const data = await this.read(session, file, item.stamp);
 		if (
 			!data ||
 			data.failed ||
 			signal.aborted ||
+			!this.isCurrent(item) ||
 			session.semantic !== index
 		) {
 			return;
 		}
-		const text = await index.client.excerpt(query, data.doc);
+		const text = await index.client.excerpt(query, data.doc, item.passage);
 		if (
 			signal.aborted ||
 			this.session !== session ||
 			session.semantic !== index ||
-			version !== session.version
+			!this.isCurrent(item)
 		) {
 			return;
 		}
@@ -309,6 +339,52 @@ export class VaultSearchSource implements SearchSource {
 			ranges: [],
 		};
 	}
+	/** A query spans multiple worker turns. Only edited paths lose their tickets. */
+	private track(
+		session: IndexSession,
+		hit: SearchHit | SemanticHit,
+		version: number,
+	) {
+		session.tickets.set(hit, {
+			version,
+			generation: this.semanticGeneration,
+		});
+		return this.isCurrent(hit);
+	}
+
+	isNameCurrent(hit: SearchHit): boolean {
+		if (!this.allowed(hit.path) || this.session?.dirty.has(hit.path)) {
+			return false;
+		}
+		const file = this.app.vault.getAbstractFileByPath(hit.path);
+		return hit.kind === "folder"
+			? file instanceof TFolder
+			: file instanceof TFile;
+	}
+
+	isCurrent(hit: SearchHit | SemanticHit): boolean {
+		const session = this.session;
+		if (!session || !this.allowed(hit.path)) {
+			return false;
+		}
+		const ticket = session.tickets.get(hit);
+		if (
+			!ticket ||
+			session.dirty.has(hit.path) ||
+			(session.revisions.get(hit.path) ?? 0) > ticket.version
+		) {
+			return false;
+		}
+		const revision = session.stamps.get(hit.path);
+		return (
+			revision !== undefined &&
+			(!("stamp" in hit) ||
+				(ticket.generation === this.semanticGeneration &&
+					this.semanticAvailable() &&
+					revision === hit.stamp))
+		);
+	}
+
 	get pending(): boolean {
 		return this.session?.pending ?? false;
 	}
@@ -441,10 +517,10 @@ export class VaultSearchSource implements SearchSource {
 			this.start();
 			this.releaseWhenIdle();
 		}
-		this.notify();
+		this.notify({ kind: "reset" });
 	}
 
-	subscribe(listener: () => void): () => void {
+	subscribe(listener: (update?: SearchUpdate) => void): () => void {
 		if (this.disposed) {
 			return () => {};
 		}
@@ -473,9 +549,9 @@ export class VaultSearchSource implements SearchSource {
 		}
 	}
 
-	private notify(): void {
+	private notify(update?: SearchUpdate): void {
 		for (const listener of this.listeners) {
-			listener();
+			listener(update);
 		}
 	}
 
@@ -547,10 +623,23 @@ export class VaultSearchSource implements SearchSource {
 		this.session = session;
 
 		const { vault, metadataCache } = this.app;
-		const changed = (file: TAbstractFile, oldPath?: string) => {
+		const changed = (
+			file: TAbstractFile,
+			oldPath?: string,
+			deleted = false,
+		) => {
 			const paths = [file.path];
 			if (oldPath !== undefined) {
 				paths.push(oldPath);
+			}
+			if (file instanceof TFolder) {
+				session.scan = true;
+				const prefixes = paths.map((path) => path + "/");
+				for (const path of session.stamps.keys()) {
+					if (prefixes.some((prefix) => path.startsWith(prefix))) {
+						paths.push(path);
+					}
+				}
 			}
 			const affected = paths.filter((path) => this.allowed(path));
 			if (!affected.length || this.session !== session) {
@@ -560,19 +649,38 @@ export class VaultSearchSource implements SearchSource {
 				queueMicrotask(() => {
 					const paths = [...session.journal];
 					session.journal.clear();
+					if (session !== this.session) {
+						return;
+					}
+					const removed = new Set(session.deleted);
+					session.deleted.clear();
+					this.notify({ kind: "invalidate", removed });
 					this.invalidateVectors(paths);
 					void this.persist(session, (cache, policy) =>
 						cache.mark(policy, paths),
 					);
 				});
 			}
+			session.version++;
 			for (const path of affected) {
+				if (
+					deleted ||
+					oldPath !== undefined ||
+					!vault.getAbstractFileByPath(path)
+				) {
+					session.deleted.add(path);
+					session.failures.delete(path);
+				}
+				session.detailFailures.delete(path);
+				if (session.stamps.delete(path)) {
+					session.removed.add(path);
+				}
+				session.revisions.set(path, session.version);
 				session.dirty.add(path);
 				session.journal.add(path);
 				session.buffer.delete(path);
 			}
 			session.semantic?.invalidate(affected);
-			session.version++;
 			window.clearTimeout(session.saveTimer);
 			if (!session.pending) {
 				session.pending = true;
@@ -583,12 +691,11 @@ export class VaultSearchSource implements SearchSource {
 					() => this.run(session),
 					UPDATE_DEBOUNCE,
 				);
-				this.notify();
 			}
 		};
 		const refs = [
 			vault.on("create", changed),
-			vault.on("delete", changed),
+			vault.on("delete", (file) => changed(file, undefined, true)),
 			vault.on("modify", changed),
 			vault.on("rename", changed),
 		];
@@ -644,6 +751,7 @@ export class VaultSearchSource implements SearchSource {
 		const dirty = session.dirty;
 		const scan =
 			!session.ready ||
+			session.scan ||
 			[...dirty].some(
 				(path) =>
 					session.stamps.get(path) === "folder" ||
@@ -667,7 +775,16 @@ export class VaultSearchSource implements SearchSource {
 				}
 			}
 		}
-		const removed: string[] = [];
+		// Once a path has gone, stale replies are fenced by its missing stamp.
+		// Re-creation gets a new revision only after the worker acknowledges it.
+		for (const path of dirty) {
+			if (!files.has(path)) {
+				session.revisions.delete(path);
+			}
+		}
+		const removed: string[] = [...session.removed];
+		session.removed.clear();
+		session.scan = false;
 		for (const path of scan ? session.stamps.keys() : dirty) {
 			const file = files.get(path);
 			if (
@@ -688,6 +805,10 @@ export class VaultSearchSource implements SearchSource {
 		// The event handler and restored journal have already invalidated dirty paths.
 		const discovered = removed.filter((path) => !dirty.has(path));
 		if (discovered.length) {
+			session.version++;
+			for (const path of discovered) {
+				session.revisions.set(path, session.version);
+			}
 			session.semantic?.invalidate(discovered);
 			this.invalidateVectors(discovered);
 		}
@@ -705,9 +826,17 @@ export class VaultSearchSource implements SearchSource {
 		session: IndexSession,
 		files: TAbstractFile[],
 	): Promise<void> {
-		let progress = Date.now();
+		let progress = 0;
 		for (let i = 0; i < files.length; i += BATCH_SIZE) {
-			const batch: SearchDocument[] = [];
+			if (this.ai) {
+				await this.ai.scheduler.background(session.lifetime.signal);
+			}
+			const batch: {
+				file: TAbstractFile;
+				doc: SearchDocument;
+				revision: string;
+				failed: boolean;
+			}[] = [];
 			const end = Math.min(files.length, i + BATCH_SIZE);
 			for (let j = i; j < end; j += MAX_READS) {
 				const docs = await Promise.all(
@@ -723,15 +852,10 @@ export class VaultSearchSource implements SearchSource {
 								session,
 								file,
 								revision,
+								true,
 							);
 							if (result && !session.dirty.has(path)) {
-								recordRead(
-									session.failures,
-									path,
-									result.failed,
-								);
-								session.stamps.set(path, revision);
-								return result.doc;
+								return { ...result, file, revision };
 							}
 							return undefined;
 						}),
@@ -746,25 +870,39 @@ export class VaultSearchSource implements SearchSource {
 				}
 			}
 			if (batch.length) {
-				if (this.semanticAvailable()) {
-					for (const doc of batch) {
-						if (session.buffer.size >= 64) {
-							break;
-						}
-						if (
-							isSemanticFile(doc.path, doc.kind === "file") &&
-							!session.failures.has(doc.path)
-						) {
-							session.buffer.set(doc.path, doc);
-						}
+				await session.client.upsert(batch.map(({ doc }) => doc));
+				if (this.session !== session) {
+					return;
+				}
+				session.version++;
+				for (const { doc, file, revision, failed } of batch) {
+					// A folder can move while this upsert is in flight, before its
+					// children have ever had a published stamp.
+					if (
+						session.dirty.has(doc.path) ||
+						file.path !== doc.path ||
+						this.app.vault.getAbstractFileByPath(doc.path) !==
+							file ||
+						stamp(file) !== revision
+					) {
+						session.dirty.add(doc.path);
+						session.removed.add(doc.path);
+						continue;
+					}
+					session.revisions.set(doc.path, session.version);
+					session.stamps.set(doc.path, revision);
+					recordRead(session.failures, doc.path, failed);
+					if (
+						this.semanticAvailable() &&
+						session.buffer.size < 64 &&
+						isSemanticFile(doc.path, doc.kind === "file") &&
+						!failed
+					) {
+						session.buffer.set(doc.path, doc);
 					}
 				}
-				await session.client.upsert(batch);
 			}
-			if (this.session !== session) {
-				return;
-			}
-			if (Date.now() - progress > 350) {
+			if (end < files.length && Date.now() - progress > 350) {
 				progress = Date.now();
 				this.notify();
 			}
@@ -789,7 +927,12 @@ export class VaultSearchSource implements SearchSource {
 			if (this.session !== session) {
 				return;
 			}
-			session.ready = true;
+			if (!session.ready) {
+				session.ready = true;
+				if (session.stamps.size && added.length) {
+					this.notify();
+				}
+			}
 			await this.add(session, added);
 		} while (session.dirty.size);
 
@@ -838,7 +981,7 @@ export class VaultSearchSource implements SearchSource {
 		background = false,
 	) {
 		const path = file.path;
-		const version = session.version;
+		const version = session.revisions.get(path) ?? 0;
 		const pending = session.reads.get(file);
 		if (
 			pending &&
@@ -853,6 +996,7 @@ export class VaultSearchSource implements SearchSource {
 			file,
 			path,
 			revision,
+			version,
 			background,
 		).finally(() => {
 			if (session.reads.get(file)?.result === result) {
@@ -868,6 +1012,7 @@ export class VaultSearchSource implements SearchSource {
 		file: TAbstractFile,
 		path: string,
 		revision: string,
+		version: number,
 		background: boolean,
 	): Promise<ReadResult> {
 		if (this.activeReads >= MAX_READS) {
@@ -877,7 +1022,13 @@ export class VaultSearchSource implements SearchSource {
 			this.activeReads++;
 		}
 		try {
-			return await this.readDocument(session, file, path, revision);
+			return await this.readDocument(
+				session,
+				file,
+				path,
+				revision,
+				version,
+			);
 		} finally {
 			// Hand the slot directly to a waiter before accepting new requests.
 			const next = this.foreground.shift() ?? this.background.shift();
@@ -895,12 +1046,14 @@ export class VaultSearchSource implements SearchSource {
 		file: TAbstractFile,
 		path: string,
 		revision: string,
+		version: number,
 	): Promise<ReadResult> {
 		const { vault, metadataCache } = this.app;
 		const current = () =>
 			this.session === session &&
 			this.allowed(path) &&
 			!session.dirty.has(path) &&
+			(session.revisions.get(path) ?? 0) === version &&
 			file.path === path &&
 			vault.getAbstractFileByPath(path) === file &&
 			stamp(file) === revision;
@@ -974,20 +1127,15 @@ export class VaultSearchSource implements SearchSource {
 			return [];
 		}
 		const version = session.version;
+		const finish = this.ai?.scheduler.foreground();
 		try {
 			const hits = await session.client.search(query);
-			if (session !== this.session || version !== session.version) {
-				return [];
-			}
-			return hits.filter(
-				(hit) =>
-					this.allowed(hit.path) &&
-					session.stamps.has(hit.path) &&
-					!session.dirty.has(hit.path),
-			);
+			return hits.filter((hit) => this.track(session, hit, version));
 		} catch {
 			this.fail(session);
 			return [];
+		} finally {
+			finish?.();
 		}
 	}
 
@@ -999,10 +1147,19 @@ export class VaultSearchSource implements SearchSource {
 		);
 	}
 
-	verify(query: string, hit: SearchHit): Promise<VerifiedResult | undefined> {
-		return this.withDocument(hit, (client, doc) =>
+	async verify(
+		query: string,
+		hit: SearchHit,
+	): Promise<VerifiedResult | undefined> {
+		const session = this.session;
+		const result = await this.withDocument(hit, (client, doc) =>
 			client.verify(query, doc),
 		);
+		if (result && session && this.isCurrent(hit)) {
+			this.track(session, result.hit, session.version);
+			return result;
+		}
+		return undefined;
 	}
 
 	/** Read a current document without changing indexing failures or triggering a new query. */
@@ -1017,17 +1174,12 @@ export class VaultSearchSource implements SearchSource {
 		const session = this.session;
 		const revision = session?.stamps.get(hit.path);
 		const file = this.app.vault.getAbstractFileByPath(hit.path);
-		if (
-			!session?.ready ||
-			!revision ||
-			!file ||
-			session.dirty.has(hit.path)
-		) {
+		if (!session?.ready || !revision || !file || !this.isCurrent(hit)) {
 			return;
 		}
-		const version = session.version;
 		const current = () =>
-			this.session === session && session.version === version;
+			this.isCurrent(hit) &&
+			this.app.vault.getAbstractFileByPath(hit.path) === file;
 		const result = await this.read(session, file, revision);
 		if (!result || !current()) {
 			return;

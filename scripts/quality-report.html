@@ -1,0 +1,791 @@
+<!doctype html>
+<html lang="ru">
+	<head>
+		<meta charset="UTF-8" />
+		<meta name="viewport" content="width=device-width, initial-scale=1" />
+		<meta
+			http-equiv="Content-Security-Policy"
+			content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'"
+		/>
+		<title>Grid Board · Проверка качества</title>
+		<style>
+			* {
+				box-sizing: border-box;
+			}
+			:root {
+				color-scheme: light;
+				--text: #1b293d;
+				--muted: #516580;
+				--page: #f1f4f8;
+				--line: #dde4ee;
+				--accent: #4342af;
+				--selected: #eeedff;
+				--panel: white;
+				--ok: #106749;
+				--bad: #b43233;
+				--warn: #865209;
+			}
+			body {
+				margin: auto;
+				max-width: 1320px;
+				padding: 24px clamp(12px, 3vw, 40px);
+				background: var(--page);
+				color: var(--text);
+				font:
+					15px/1.5 system-ui,
+					sans-serif;
+			}
+			header,
+			nav,
+			.filters,
+			summary,
+			.line {
+				display: flex;
+				align-items: center;
+				gap: 10px;
+				flex-wrap: wrap;
+			}
+			header,
+			.line {
+				justify-content: space-between;
+			}
+			h1 {
+				font-size: 24px;
+				letter-spacing: -0.7px;
+				margin: 0;
+			}
+			h2 {
+				font-size: 23px;
+				margin: 6px 0 14px;
+				letter-spacing: -0.45px;
+			}
+			h3 {
+				font-size: 16px;
+				margin: 22px 0 8px;
+			}
+			small,
+			.muted,
+			th {
+				font-size: 13px;
+				color: var(--muted);
+				font-weight: 500;
+			}
+			button,
+			input,
+			select {
+				font: inherit;
+				color: inherit;
+				background: var(--panel);
+				border: 1px solid var(--line);
+				border-radius: 9px;
+				padding: 8px 12px;
+				min-width: 0;
+			}
+			button,
+			select,
+			summary {
+				cursor: pointer;
+			}
+			button:hover,
+			select:hover {
+				border-color: var(--accent);
+			}
+			nav {
+				gap: 4px;
+				padding: 4px;
+				background: var(--panel);
+				border-radius: 11px;
+			}
+			nav button {
+				border: 0;
+				font-weight: 600;
+			}
+			nav [aria-pressed="true"] {
+				color: white;
+				background: var(--accent);
+			}
+			.filters {
+				margin: 18px 0 12px;
+			}
+			.filters input {
+				flex: 1;
+				min-width: 145px;
+			}
+			#stats {
+				display: grid;
+				grid-template-columns: repeat(4, 1fr);
+				gap: 12px;
+				margin: 14px 0;
+			}
+			#stats div,
+			aside,
+			article {
+				background: var(--panel);
+				border: 1px solid var(--line);
+				border-radius: 14px;
+			}
+			#stats div {
+				padding: 10px 16px;
+			}
+			strong {
+				font-variant-numeric: tabular-nums;
+			}
+			#stats strong {
+				display: block;
+				font-size: 23px;
+			}
+			main {
+				display: grid;
+				grid-template-columns: minmax(240px, 30%) minmax(0, 1fr);
+				gap: 14px;
+				align-items: start;
+			}
+			aside,
+			article {
+				padding: 12px;
+				max-height: calc(100vh - 274px);
+				min-height: 320px;
+				overflow: auto;
+				overflow-wrap: anywhere;
+			}
+			article {
+				padding: 20px 24px;
+			}
+			aside button {
+				display: block;
+				width: 100%;
+				text-align: left;
+				border: 1px solid transparent;
+				margin: 3px 0;
+			}
+			aside button[aria-current="true"] {
+				background: var(--selected);
+				color: var(--accent);
+			}
+			aside span {
+				display: block;
+				font-weight: 600;
+			}
+			#count {
+				padding-left: 12px;
+			}
+			p {
+				margin: 9px 0;
+			}
+			.source {
+				white-space: pre-line;
+				background: var(--page);
+				border-radius: 9px;
+				padding: 12px 15px;
+			}
+			.chip {
+				display: inline-block;
+				padding: 2px 7px;
+				border-radius: 6px;
+				background: var(--page);
+				margin: 2px;
+				font-size: 14px;
+				font-weight: 550;
+			}
+			.bad {
+				color: var(--bad);
+			}
+			.ok {
+				color: var(--ok);
+			}
+			.warn {
+				color: var(--warn);
+			}
+			summary {
+				display: list-item;
+				color: var(--accent);
+				font-weight: 600;
+				margin: 12px 0;
+			}
+			table {
+				width: 100%;
+				font-size: 14px;
+				border-collapse: collapse;
+				font-variant-numeric: tabular-nums;
+			}
+			td,
+			th {
+				padding: 7px 5px;
+				text-align: left;
+				border-bottom: 1px solid var(--line);
+			}
+			.hit {
+				border-top: 1px solid var(--line);
+				padding: 10px 0;
+			}
+			.hit p {
+				margin: 5px 0;
+			}
+			@media (max-width: 760px) {
+				main {
+					grid-template-columns: 1fr;
+				}
+				#stats {
+					grid-template-columns: repeat(2, 1fr);
+				}
+				aside {
+					max-height: 200px;
+					min-height: 0;
+				}
+				article {
+					max-height: none;
+					padding: 14px;
+				}
+				table {
+					font-size: 12px;
+				}
+			}
+			@media (prefers-color-scheme: dark) {
+				:root {
+					color-scheme: dark;
+					--text: #e9ecf4;
+					--muted: #a8b7cc;
+					--page: #151b27;
+					--line: #35435a;
+					--accent: #9694ff;
+					--selected: #33335b;
+					--panel: #202939;
+					--ok: #6bd3aa;
+					--bad: #ff938e;
+					--warn: #ffd28a;
+				}
+				nav [aria-pressed="true"] {
+					color: #11182b;
+				}
+			}
+		</style>
+	</head>
+	<body>
+		<header>
+			<div>
+				<h1>Grid Board · Проверка качества</h1>
+				<small id="meta"></small>
+			</div>
+			<nav>
+				<button id="props">Свойства</button
+				><button id="search">Поиск</button>
+			</nav>
+		</header>
+		<div class="filters">
+			<select aria-label="Выборка" id="suite"></select
+			><select id="mode" aria-label="Режим"></select>
+			<select id="filter" aria-label="Результат">
+				<option value="all">Все случаи</option>
+				<option value="issues">Требуют разбора</option>
+				<option value="changed">Изменились</option>
+				<option value="bad">Запрещённые</option>
+			</select>
+			<input
+				type="search"
+				id="query"
+				placeholder="Найти пример…"
+				aria-label="Найти пример"
+			/>
+		</div>
+		<div id="stats"></div>
+		<main>
+			<aside>
+				<small id="count"></small>
+				<div id="list"></div>
+			</aside>
+			<article id="detail"></article>
+		</main>
+		<script type="application/json" id="data">
+			<!--SNAPSHOTS-->
+		</script>
+		<script>
+			const $ = (id) => document.getElementById(id);
+			const { p, s } = JSON.parse($("data").textContent);
+			$("meta").textContent =
+				p.profile.model +
+				" · " +
+				s.revision.slice(0, 8) +
+				" · Синтетические данные";
+			const esc = (v) =>
+				String(v ?? "")
+					.replaceAll("&", "&amp;")
+					.replaceAll("<", "&lt;")
+					.replaceAll(">", "&gt;")
+					.replaceAll('"', "&quot;");
+			const num = (x) => (x == null ? "—" : x.toFixed(3));
+			const modes = {
+				auto: "Автоматически",
+				cold: "Без примеров",
+				existing: "Из хранилища",
+				only: "Только из списка",
+				more: "Включая список",
+				hybrid: "По тексту и смыслу",
+				text: "Только по тексту",
+				semantic: "Только по смыслу",
+			};
+			const labels = {
+				development: "Настройка",
+				control: "Контроль",
+				validation: "Новый контроль",
+			};
+			const stages = {
+				name: "Нет упоминания имени",
+				context: "Контекст не подтвердил",
+				incidental: "Второстепенная тема",
+				bundle: "Слабая связь с отдельным тегом",
+				label: "Тег и примеры",
+				candidate: "Кандидат",
+				weak: "Низкий балл",
+				selected: "Выбран",
+				conflicting: "Противоречие",
+			};
+			const sources = { text: "Текст", semantic: "Смысл", both: "Оба" };
+			const chips = (values, kind = "") =>
+				values?.length
+					? values
+							.map(
+								(v) =>
+									'<span class="chip ' +
+									kind +
+									'">' +
+									esc(v) +
+									"</span>",
+							)
+							.join("")
+					: "—";
+			const show = (a) =>
+				a ? chips(a.tags) + " · type " + esc(a.type ?? "—") : "—";
+			const opts = (items, names) =>
+				items
+					.map(
+						(k) =>
+							'<option value="' +
+							esc(k) +
+							'">' +
+							esc(names[k] ?? k) +
+							"</option>",
+					)
+					.join("");
+			const sum = (list, f) => list.reduce((v, r) => v + Number(f(r)), 0);
+			let properties = true,
+				selected,
+				rows = [];
+			const mode = () => $("mode").value;
+			function describe(c, i, suite) {
+				const r = properties
+					? p.runs[suite][mode()][i]
+					: c.results[mode()];
+				if (properties) {
+					const bad = r.forbidden.length || r.violations;
+					return {
+						c,
+						r,
+						title: c.title,
+						bad,
+						issues:
+							bad ||
+							r.typeError ||
+							r.missing.length ||
+							r.unknown.length,
+						changed:
+							r.previous && show(r.previous) !== show(r.actual),
+					};
+				}
+				const hits = r.hits.slice(0, 8);
+				const bad =
+					hits.some((h) => c.forbidden.includes(h.path)) ||
+					(!c.targets.length && hits.length);
+				const issues =
+					bad ||
+					hits.some(
+						(h) => ![...c.targets, ...c.related].includes(h.path),
+					) ||
+					r.diagnostics.some(
+						(d) =>
+							c.targets.includes(d.path) && d.stage !== "найден",
+					) ||
+					(c.targets.length && !c.targets.includes(hits[0]?.path));
+				return {
+					c,
+					r,
+					title: c.query,
+					bad,
+					issues,
+					changed:
+						r.before &&
+						JSON.stringify(hits) !== JSON.stringify(r.before),
+				};
+			}
+			function stats(data) {
+				const n = (f) => sum(data, ({ r }) => f(r));
+				const pos = data.filter((d) => d.c.targets?.length);
+				const targets = pos.flatMap(({ r, c }) =>
+					r.diagnostics.filter((d) => c.targets.includes(d.path)),
+				);
+				const top = (d) => d.position && d.position <= 8;
+				const fragments = targets.filter(
+					(d) => top(d) && d.first !== undefined,
+				);
+				const counts = properties
+					? [
+							[
+								"Обязательных тегов",
+								n((r) => r.correct.length) +
+									" / " +
+									n((r) => r.expected.length),
+							],
+							["Запрещённых тегов", n((r) => r.forbidden.length)],
+							["Без оценки", n((r) => r.unknown.length)],
+							[
+								"Верных типов",
+								n((r) => !!r.expectedType && !r.typeError) +
+									" / " +
+									n((r) => !!r.expectedType),
+							],
+						]
+					: [
+							[
+								"Цель на первом месте",
+								sum(pos, ({ c, r }) =>
+									c.targets.includes(r.hits[0]?.path),
+								) +
+									" / " +
+									pos.length,
+							],
+							[
+								"Найдено в восьмёрке",
+								targets.filter(top).length +
+									" / " +
+									targets.length,
+							],
+							[
+								"Лишних в восьмёрке",
+								sum(
+									pos,
+									({ r, c }) =>
+										r.hits
+											.slice(0, 8)
+											.filter(
+												(h) =>
+													![
+														...c.targets,
+														...c.related,
+													].includes(h.path),
+											).length,
+								),
+							],
+							[
+								"Сразу виден фрагмент",
+								fragments.filter((d) => d.first).length +
+									" / " +
+									fragments.length,
+							],
+						];
+				$("stats").innerHTML = counts
+					.map(
+						([name, v]) =>
+							"<div><small>" +
+							name +
+							"</small><strong>" +
+							v +
+							"</strong></div>",
+					)
+					.join("");
+			}
+			function propertyDetail(c, r) {
+				const trace = r.evidence
+					.map(
+						(t) =>
+							"<tr><td>" +
+							esc(
+								t.property === "tags"
+									? "#" + t.value
+									: "type · " + t.value,
+							) +
+							"</td><td>" +
+							esc(stages[t.status] ?? t.status) +
+							"</td><td>" +
+							num(t.score) +
+							"</td><td>" +
+							num(t.labelScore) +
+							"</td><td>" +
+							num(t.exampleScore) +
+							"</td><td>" +
+							num(t.contextScore) +
+							"</td></tr>",
+					)
+					.join("");
+				return (
+					'<p class="source">' +
+					esc(c.body || "Нет текста") +
+					"</p>" +
+					(c.old || c.oldType
+						? "<p>Уже есть " +
+							show({ tags: c.old, type: c.oldType }) +
+							"</p>"
+						: "") +
+					"<h3>Разметка</h3><p>Обязательные " +
+					chips(r.expected, "ok") +
+					" · type " +
+					esc(r.expectedType ?? "—") +
+					"</p><p>Допустимые " +
+					chips(c.allowed) +
+					"</p><p>Запрещённые " +
+					chips(c.forbidden, "bad") +
+					"</p>" +
+					"<h3>Предложение</h3>" +
+					(r.previous ? "<p>До " + show(r.previous) + "</p>" : "") +
+					"<p>Сейчас " +
+					show(r.actual) +
+					"</p>" +
+					(r.missing.length
+						? "<p>Пропущено " + chips(r.missing, "warn") + "</p>"
+						: "") +
+					(r.forbidden.length
+						? "<p>Запрещено " + chips(r.forbidden, "bad") + "</p>"
+						: "") +
+					(r.unknown.length
+						? "<p>Оценить вручную " +
+							chips(r.unknown, "warn") +
+							"</p>"
+						: "") +
+					(r.typeError ? '<p class="bad">Ошибка в type</p>' : "") +
+					(r.violations
+						? '<p class="bad">Нарушений настроек · ' +
+							r.violations +
+							"</p>"
+						: "") +
+					(r.regressions.length
+						? "<p>Потери " + chips(r.regressions, "bad") + "</p>"
+						: "") +
+					(trace
+						? "<h3>Как выбирались значения</h3><small>У одного значения может быть несколько источников. Баллы не являются вероятностями. Прочерк означает, что измерения нет.</small><table><thead><tr><th>Значение</th><th>Этап</th><th>Балл</th><th>Слово</th><th>Примеры</th><th>Контекст</th></tr></thead><tbody>" +
+							trace +
+							"</tbody></table>"
+						: "") +
+					(mode() === "cold"
+						? ""
+						: "<details><summary>Размеченные примеры</summary>" +
+							p.profile.suites[$("suite").value].examples
+								.map(
+									(e) =>
+										"<p><b>" +
+										esc(e.title) +
+										"</b> " +
+										show(e) +
+										'</p><p class="muted">' +
+										esc(e.body) +
+										"</p>",
+								)
+								.join("") +
+							"</details>")
+				);
+			}
+			function searchDetail(c, r) {
+				const docs = s.suites.find(
+					(t) => t.name === $("suite").value,
+				).docs;
+				return (
+					"<p>Цель " +
+					(c.targets.length
+						? chips(c.targets, "ok")
+						: "Пустая выдача") +
+					"</p>" +
+					(c.excerpt
+						? "<p>Условие " + chips([c.excerpt]) + "</p>"
+						: "") +
+					(c.related.length
+						? "<p>Связанные " + chips(c.related) + "</p>"
+						: "") +
+					(c.forbidden.length
+						? "<p>Ловушки " + chips(c.forbidden, "bad") + "</p>"
+						: "") +
+					(r.fallback
+						? "<p>Сработала текстовая проверка без модели.</p>"
+						: "") +
+					r.diagnostics
+						.map(
+							(d) =>
+								"<p><b>" +
+								esc(d.path) +
+								"</b> · " +
+								esc(d.stage) +
+								"<br><small>Позиция " +
+								(d.position ?? "—") +
+								" · текст " +
+								(d.lexicalRank ?? "—") +
+								" · кандидат модели " +
+								(d.candidateRank ?? "—") +
+								" · сходство " +
+								num(d.similarity) +
+								"</small></p>",
+						)
+						.join("") +
+					"<h3>Первые восемь результатов</h3>" +
+					(r.hits
+						.slice(0, 8)
+						.map((h, i) => {
+							const grade = c.targets.includes(h.path)
+								? "Цель"
+								: c.related.includes(h.path)
+									? "Связанный"
+									: c.forbidden.includes(h.path)
+										? "Ловушка"
+										: "Лишний";
+							const old = r.before?.[i];
+							return (
+								'<div class="hit"><div class="line"><strong>' +
+								(i + 1) +
+								". " +
+								esc(h.path) +
+								"</strong>" +
+								chips(
+									[grade],
+									["Лишний", "Ловушка"].includes(grade)
+										? "bad"
+										: "ok",
+								) +
+								"</div><small>" +
+								esc(sources[h.source]) +
+								" · " +
+								num(h.similarity) +
+								"</small><p>" +
+								esc(h.excerpt || "Без отрывка") +
+								"</p>" +
+								(old &&
+								(old.excerpt !== h.excerpt ||
+									old.path !== h.path)
+									? '<p class="muted">До · ' +
+										esc(old.path) +
+										" · " +
+										esc(old.excerpt) +
+										"</p>"
+									: "") +
+								"</div>"
+							);
+						})
+						.join("") || "Пусто") +
+					docs
+						.filter((d) => c.targets.includes(d.path))
+						.map(
+							(d) =>
+								"<details><summary>" +
+								esc(d.path) +
+								'</summary><div class="source">' +
+								esc(d.fields.map((f) => f.text).join("\n")) +
+								"</div></details>",
+						)
+						.join("")
+				);
+			}
+			function pick(id) {
+				selected = id;
+				const item = rows.find((row) => row.c.id === id);
+				for (const el of $("list").children) {
+					el.setAttribute(
+						"aria-current",
+						String(el.dataset.id === id),
+					);
+				}
+				$("detail").innerHTML = item
+					? '<div class="line"><small>' +
+						esc(item.c.group) +
+						" · " +
+						esc(id) +
+						"</small><small>" +
+						esc(modes[mode()]) +
+						"</small></div><h2>" +
+						esc(item.title) +
+						"</h2>" +
+						(properties
+							? propertyDetail(item.c, item.r)
+							: searchDetail(item.c, item.r))
+					: "Подходящих случаев нет";
+				$("detail").scrollTop = 0;
+			}
+			function render() {
+				const suite = $("suite").value;
+				const items = properties
+					? p.profile.suites[suite].cases
+					: s.suites.find((t) => t.name === suite).cases;
+				const data = items.map((c, i) => describe(c, i, suite));
+				stats(data);
+				const filter = $("filter").value,
+					needle = $("query").value.trim().toLowerCase();
+				rows = data.filter(
+					(row) =>
+						(filter === "all" || row[filter]) &&
+						[
+							row.title,
+							row.c.id,
+							row.c.group,
+							...(row.c.tags ?? []),
+							...(row.c.forbidden ?? []),
+							...(row.c.targets ?? []),
+							...(row.r.actual?.tags ?? []),
+						]
+							.join(" ")
+							.toLowerCase()
+							.includes(needle),
+				);
+				$("count").textContent =
+					"Показано " +
+					rows.length +
+					" из " +
+					data.length +
+					" · итоги по всей выборке";
+				$("list").innerHTML = rows
+					.map(
+						({ title, c, bad, issues, changed }) =>
+							'<button data-id="' +
+							esc(c.id) +
+							'"><span>' +
+							esc(title) +
+							'</span><small class="' +
+							(bad ? "bad" : issues ? "warn" : "ok") +
+							'">' +
+							(bad
+								? "Запрещено"
+								: issues
+									? "На разбор"
+									: "Пройдено") +
+							(changed ? " · изменилось" : "") +
+							"</small></button>",
+					)
+					.join("");
+				pick(
+					rows.find((r) => r.c.id === selected)?.c.id ??
+						rows[0]?.c.id,
+				);
+			}
+			function changeTab(value) {
+				properties = value;
+				$("props").setAttribute("aria-pressed", String(value));
+				$("search").setAttribute("aria-pressed", String(!value));
+				$("suite").innerHTML = opts(
+					value ? Object.keys(p.runs) : s.suites.map((t) => t.name),
+					labels,
+				);
+				$("mode").innerHTML = opts(
+					value ? p.profile.modes : ["hybrid", "text", "semantic"],
+					modes,
+				);
+				$("filter").value = "all";
+				$("query").value = "";
+				render();
+			}
+			$("list").onclick = (e) => {
+				const el = e.target.closest("button");
+				if (el) {
+					pick(el.dataset.id);
+				}
+			};
+			$("props").onclick = () => changeTab(true);
+			$("search").onclick = () => changeTab(false);
+			for (const id of ["mode", "suite", "filter", "query"]) {
+				$(id).oninput = render;
+			}
+			changeTab(true);
+		</script>
+	</body>
+</html>

@@ -5,6 +5,7 @@ import {
 	updateCollapsedFolders,
 	updateFolderDisplay,
 	updateGridMode,
+	updatePropertyMode,
 	validatePreferencesPatch,
 	type GraphPreferences,
 	type FolderDisplayMode,
@@ -171,6 +172,16 @@ export class SettingsStore {
 	): Promise<SettingsSnapshot> {
 		return this.transact(expectedScopeRevision, (current) =>
 			updateFolderDisplay(current, paths, mode, updateRoot),
+		);
+	}
+
+	async setShowNoteProperties(
+		enabled: boolean,
+		path: string | undefined,
+		expectedScopeRevision: number,
+	): Promise<SettingsSnapshot> {
+		return this.transact(expectedScopeRevision, (current) =>
+			updatePropertyMode(current, enabled, path),
 		);
 	}
 

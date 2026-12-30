@@ -35,6 +35,10 @@
 					throw new Error(message);
 				}
 			}
+			const hint = (control) =>
+				control.ownerDocument.getElementById(
+					control.getAttribute("aria-describedby"),
+				)?.textContent;
 			let translate = getTranslator("en", "en");
 			const t = (...args) => translate(...args);
 			const graph = new GraphRenderer(
@@ -115,6 +119,18 @@
 				for (const language of Object.keys(LANGUAGE_NAMES)) {
 					translate = getTranslator(language, "en");
 					graph.localize();
+					const props = host.querySelector(
+						".gg-folder-properties-toggle",
+					);
+					assert(
+						props.title === t("hideProperties") &&
+							props.getAttribute("aria-label") ===
+								t("showNoteProperties") +
+									" — " +
+									props.closest("[data-folder]").dataset
+										.folder,
+						language + " folder property controls",
+					);
 					const display = host.querySelector(".gg-folder-display");
 					const bulk = host.querySelector(".gg-density-panel");
 					const folder =
@@ -173,27 +189,80 @@
 								t("aiPrivacy"),
 						language + ": AI panel language",
 					);
+					const properties = host.querySelector(".gg-ai-properties");
+					const languageHelp = properties.querySelector(
+						".gg-prop-form .gg-ai-field-help",
+					);
+					for (const button of host.querySelectorAll(
+						".gg-ai-field-help, .gg-ai-help",
+					)) {
+						assert(
+							!button.matches("[aria-label], [title]") &&
+								document.getElementById(
+									button.getAttribute("aria-labelledby"),
+								)?.textContent,
+							language +
+								": help needs an accessible name without a second tooltip",
+						);
+					}
 					assert(
-						host.querySelector(".gg-aiProfile").selectedOptions[0]
-							.textContent === t("balanced") &&
-							host.querySelector(".gg-ai-profile-summary")
-								.textContent === t("balanced") &&
+						properties.querySelector(".gg-prop-intro")
+							.textContent === t("aiPropIntro") &&
+							hint(
+								properties.querySelector(
+									".gg-prop-form select",
+								),
+							) === t("aiPropDetectHint") &&
+							document.getElementById(
+								languageHelp.getAttribute("aria-labelledby"),
+							)?.textContent ===
+								t("aiSettingHelp", {
+									setting: t("aiPropLanguage"),
+								}) &&
+							properties.querySelector(".gg-prop-form select")
+								.selectedOptions[0].textContent ===
+								t("aiPropDetect") &&
+							properties.querySelector(
+								".gg-prop-footer .gg-prop-primary",
+							).textContent === t("aiPropGenerate") &&
+							properties.querySelector(".gg-ai-badge")
+								.textContent ===
+								host.querySelector(".gg-ai-search .gg-ai-badge")
+									.textContent,
+						language + " AI property demo and model badges",
+					);
+					assert(
+						host.querySelectorAll(".gg-ai-settings select")
+							.length === 1 &&
+							hint(host.querySelector(".gg-aiMode")) ===
+								t("hybridHint") &&
+							hint(host.querySelector(".gg-ai-exact")) ===
+								t("aiExactHint") &&
+							[...host.querySelectorAll(".gg-ai-tab")]
+								.map((tab) => tab.textContent)
+								.join("|") ===
+								[
+									t("settingsSearch"),
+									t("aiProperties"),
+									t("aiModels"),
+								].join("|") &&
+							host.querySelector(
+								".gg-ai-features .gg-ai-feature:last-child strong",
+							).textContent === t("aiNoteProperties") &&
 							[
 								...host.querySelectorAll(
 									".gg-ai-settings option",
 								),
 							].every(
 								(option) =>
-									option.textContent === t(option.value),
+									option.textContent === t(option.value) &&
+									option.title === t(option.value + "Hint"),
 							) &&
 							host.querySelector(".gg-aiMode").selectedOptions[0]
 								.textContent === t("hybrid") &&
 							host
 								.querySelector(".gg-aiStrictness")
-								.getAttribute("aria-valuetext") ===
-								t("medium") &&
-							host.querySelector(".gg-ai-reset").textContent ===
-								t("aiReset"),
+								.getAttribute("aria-valuetext") === t("medium"),
 						language + " AI search settings",
 					);
 					assert(
@@ -333,7 +402,7 @@
 					{
 						language: "ja",
 						aiEnabledInstallId: "first-install",
-						aiSearchMode: "rerank",
+						aiSearchMode: "semantic",
 						aiSearchWeight: 25,
 						aiSearchStrictness: "high",
 						aiSearchPreferExact: true,
@@ -375,7 +444,7 @@
 
 				assert(
 					committed.aiEnabledInstallId === "first-install" &&
-						committed.aiSearchMode === "rerank" &&
+						committed.aiSearchMode === "semantic" &&
 						committed.aiSearchWeight === 25 &&
 						committed.aiSearchStrictness === "high" &&
 						committed.aiSearchPreferExact,
@@ -515,67 +584,78 @@
 				];
 				assert(
 					!previewDoc.querySelector(
-						".gg-settings-panel :is(select, input[type=checkbox]):not(.gg-ai-settings *)",
+						".gg-settings-panel :is(select, input[type=checkbox])",
 					),
 					"preview panel excludes plugin preferences",
 				);
-				const aiSettings = previewDoc.querySelector(".gg-ai-settings");
-				const preset = aiSettings.querySelector(".gg-aiProfile"),
-					mode = aiSettings.querySelector(".gg-aiMode"),
+				const aiSettings = previewDoc.querySelector(
+					".gg-ai-panel .gg-ai-search .gg-ai-settings",
+				);
+				const mode = aiSettings.querySelector(".gg-aiMode"),
 					weight = aiSettings.querySelector(".gg-aiWeight"),
 					threshold = aiSettings.querySelector(".gg-aiStrictness"),
 					exact = aiSettings.querySelector(".gg-ai-exact");
+				previewDoc.querySelector(".gg-ai-primary").click();
+				const installDeadline = Date.now() + 15000;
+				while (mode.disabled) {
+					if (Date.now() > installDeadline) {
+						throw new Error("Preview model did not enable search");
+					}
+					await new Promise((resolve) => setTimeout(resolve, 50));
+				}
 				const update = (el, value) => {
 					el.value = value;
 					el.dispatchEvent(new Event("input"));
 					el.dispatchEvent(new Event("change"));
 				};
 				assert(
-					preset.value === "balanced" &&
+					Array.from(mode.options, (option) => option.value).join(
+						",",
+					) === "hybrid,textOnly,semantic" &&
+						mode.value === "hybrid" &&
 						weight.value === "50" &&
-						threshold.value === "1",
-					"default AI profile",
+						threshold.value === "1" &&
+						exact.getAttribute("aria-checked") === "true",
+					"default AI settings",
 				);
-				update(preset, "explore");
-				assert(
-					mode.value === "hybrid" &&
-						weight.value === "75" &&
-						threshold.value === "0" &&
-						exact.getAttribute("aria-checked") === "false",
-					"explore profile applied together",
-				);
-				update(mode, "fallback");
+				update(weight, "75");
+				update(threshold, "0");
+				exact.click();
+				update(mode, "textOnly");
 				assert(
 					weight.disabled &&
 						exact.disabled &&
-						!threshold.disabled &&
-						preset.value === "custom" &&
-						preset.selectedOptions[0].disabled &&
-						aiSettings.querySelector(".gg-ai-profile-summary")
-							.textContent ===
-							preset.selectedOptions[0].textContent,
-					"fallback uses only threshold",
+						threshold.disabled &&
+						!mode.disabled &&
+						[weight, exact, threshold].every(
+							(el) =>
+								hint(el) &&
+								!el.parentElement.querySelector(
+									".gg-ai-field-help",
+								).disabled,
+						) &&
+						hint(mode) === mode.selectedOptions[0].title,
+					"text-only mode locks AI settings and preserves help",
 				);
-				update(mode, "rerank");
+				update(mode, "semantic");
+				assert(
+					weight.disabled && !threshold.disabled && exact.disabled,
+					"semantic mode ignores influence and exact priority",
+				);
+				update(mode, "hybrid");
+				assert(
+					!weight.disabled &&
+						!threshold.disabled &&
+						!exact.disabled &&
+						weight.value === "75" &&
+						threshold.value === "0" &&
+						exact.getAttribute("aria-checked") === "false",
+					"switching modes preserves tuning",
+				);
 				update(weight, "0");
 				assert(
-					threshold.disabled && exact.disabled,
+					!weight.disabled && threshold.disabled && exact.disabled,
 					"zero weight bypass",
-				);
-				update(preset, "precise");
-				update(threshold, "1");
-				assert(
-					weight.value === "25" &&
-						mode.value === "rerank" &&
-						preset.value === "custom",
-					"manual tuning preserved other fields",
-				);
-				aiSettings.querySelector(".gg-ai-reset").click();
-				assert(
-					preset.value === "balanced" &&
-						weight.value === "50" &&
-						mode.value === "hybrid",
-					"reset AI only",
 				);
 				const automatic = getTranslator(
 					"system",

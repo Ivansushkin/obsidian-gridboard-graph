@@ -1,6 +1,6 @@
-import { allowSemantic, mergeHits } from "../search/hybrid";
+import { allowSemantic, mergeHits, mergeExcerpts } from "../search/hybrid";
 import {
-	profiles,
+	defaultAiSearch,
 	sameAiOptions,
 	type AiSearchPreferences,
 } from "../settings/ai-search";
@@ -13,6 +13,8 @@ import {
 import {
 	isSearchExcluded,
 	type SearchSource,
+	type SearchUpdate,
+	type SemanticHit,
 	type SearchHit,
 	type SearchMatch,
 	type SearchResults,
@@ -31,6 +33,27 @@ import type { GraphViewport } from "./viewport";
 export interface SearchOpenContext {
 	isCurrent: () => boolean;
 	cardUnavailable: boolean;
+}
+
+/** Independent snapshots share a lifetime, but neither channel cancels the other. */
+class LiveQuery {
+	readonly controller = new AbortController();
+	text?: SearchResults;
+	model?: SemanticHit[];
+	textRunning = false;
+	modelRunning = false;
+	textQueued = false;
+	modelQueued = false;
+	modelFailed = false;
+	frame?: number;
+	invalidated = false;
+
+	cancel() {
+		this.controller.abort();
+		if (this.frame !== undefined) {
+			window.cancelAnimationFrame(this.frame);
+		}
+	}
 }
 
 interface OpenRequest {
@@ -67,12 +90,11 @@ export class GraphSearch {
 	private order: readonly SearchHit[] = [];
 	private selected?: SearchHit;
 	private unsubscribe?: () => void;
-	private generation = 0;
-	private options: AiSearchPreferences = profiles.balanced;
-	private semantic?: AbortController;
+	private active?: LiveQuery;
+	private readonly nameHits = new WeakSet<SearchHit>();
+	private readonly modelHits = new WeakMap<SearchHit, SemanticHit>();
+	private options: AiSearchPreferences = defaultAiSearch;
 	private timer?: number;
-	private running = false;
-	private queued?: number;
 	private position = -1;
 	private revision = 0;
 	private pendingFocus?: AbortController;
@@ -97,10 +119,10 @@ export class GraphSearch {
 	}
 
 	private stop(): void {
-		this.semantic?.abort();
-		this.generation++;
-		this.queued = undefined;
+		this.active?.cancel();
+		this.active = undefined;
 		window.clearTimeout(this.timer);
+		this.timer = undefined;
 		this.unsubscribe?.();
 		this.unsubscribe = undefined;
 	}
@@ -116,8 +138,8 @@ export class GraphSearch {
 			this.indexed === enabled &&
 			sameFolderPaths(this.excluded, excluded)
 		) {
-			if (changed) {
-				this.scheduleSearch();
+			if (changed && this.query) {
+				this.updateMatches();
 			}
 			return;
 		}
@@ -138,15 +160,15 @@ export class GraphSearch {
 		}
 		if (snapshot !== this.snapshot) {
 			this.snapshot = snapshot;
-			this.refreshTargets();
+			this.refreshTargets(true);
 		}
 	}
 
-	private refreshTargets(): void {
+	private refreshTargets(refresh = false): void {
 		this.targets = undefined;
 		this.keys.clear();
 		if (this.query) {
-			this.updateMatches();
+			this.updateMatches(refresh);
 		}
 	}
 
@@ -274,73 +296,149 @@ export class GraphSearch {
 		}
 	}
 
-	private updateMatches(): void {
+	private updateMatches(refresh = false): void {
 		const query = this.query;
 		const source = this.indexed && query ? this.source : undefined;
 		if (!source) {
 			this.stop();
 		} else if (!this.unsubscribe) {
-			this.unsubscribe = source.subscribe(() => this.scheduleSearch());
+			this.unsubscribe = source.subscribe((update) =>
+				this.refresh(source, update),
+			);
 		}
 		if (query) {
 			this.prepareTargets();
 		}
 		const terms = this.terms;
 		this.names = rankTargets(terms, this.targets ?? []);
-		this.publish({
-			query,
-			hits:
-				this.options.aiSearchMode === "semantic" &&
-				source?.semanticReady?.() &&
-				allowSemantic(query, terms, this.names, this.options)
-					? []
-					: this.names,
-			pending: !!source,
-			details: (hit) => Promise.resolve(nameDetails(terms, hit)),
-		});
-		if (source) {
-			this.scheduleSearch();
+		for (const hit of this.names) {
+			this.nameHits.add(hit);
 		}
-	}
-
-	private scheduleSearch(): void {
-		const source = this.source;
-		if (!source || !this.indexed || !this.query || this.signal.aborted) {
+		if (source?.isCurrent && refresh && this.active) {
+			if (this.active.text?.pending) {
+				this.active.text.hits = this.names;
+			}
+			this.refresh(source);
+			this.display(source, this.active);
 			return;
 		}
-		this.semantic?.abort();
-		const id = ++this.generation;
+		this.active?.cancel();
+		const live = (this.active = new LiveQuery());
+		live.text = {
+			query,
+			hits: this.names,
+			pending: !!source,
+			details: (hit) => Promise.resolve(nameDetails(terms, hit)),
+		};
+		if (!source) {
+			this.publish(live.text);
+			return;
+		}
+		this.display(source, live);
 		window.clearTimeout(this.timer);
-		this.timer = window.setTimeout(
-			() => void this.requestSearch(source, id),
-			55,
+		this.timer = window.setTimeout(() => {
+			this.timer = undefined;
+			void this.requestSearch(source, live, false);
+		}, 55);
+	}
+
+	/** Debounce input only. Coalesce index updates without restarting a live query. */
+	private refresh(source: SearchSource, update?: SearchUpdate): void {
+		const live = this.active;
+		if (!live || !this.query || !this.indexed || this.signal.aborted) {
+			return;
+		}
+		if (update?.kind === "reset") {
+			this.updateMatches();
+			return;
+		}
+		if (update?.kind === "invalidate") {
+			if (update.removed.size) {
+				this.invalidateSelection((hit) => update.removed.has(hit.path));
+			}
+			// Hide the first dirty row immediately. During bulk writes, prune
+			// subsequent changes together before paint. Activation rechecks
+			// the source synchronously even between frames.
+			if (live.frame === undefined) {
+				this.display(source, live);
+				live.frame = window.requestAnimationFrame(() => {
+					live.frame = undefined;
+					if (live.invalidated) {
+						this.display(source, live);
+					}
+				});
+			} else {
+				live.invalidated = true;
+			}
+			return;
+		}
+		if (this.timer !== undefined) {
+			this.display(source, live);
+			return;
+		}
+		if (update?.kind === "semantic") {
+			if (this.usesModel(source)) {
+				void this.requestModel(source, live, true);
+			}
+			return;
+		}
+		void this.requestSearch(source, live, true);
+	}
+
+	private usesModel(source: SearchSource) {
+		return (
+			!!source.semantic &&
+			!source.semanticFailure?.() &&
+			source.semanticAvailable?.() !== false &&
+			allowSemantic(this.query, this.terms, this.options)
 		);
 	}
 
-	/** Keep one active query and only the latest waiting input per view. */
+	private current(source: SearchSource, hit: SearchHit): boolean {
+		if (!this.keys.has(key(hit))) {
+			return false;
+		}
+		if (this.nameHits.has(hit)) {
+			return source.isNameCurrent?.(hit) !== false;
+		}
+		return source.isCurrent?.(this.modelHits.get(hit) ?? hit) !== false;
+	}
+
 	private async requestSearch(
 		source: SearchSource,
-		id: number,
+		live: LiveQuery,
+		refresh: boolean,
 	): Promise<void> {
-		if (this.running) {
-			this.queued = id;
+		if (live.textRunning) {
+			live.textQueued = true;
 			return;
 		}
-		this.running = true;
+		live.textRunning = true;
 		try {
-			await this.runQuery(source, id);
+			const text = await this.runQuery(source, live);
+			if (this.active !== live || !text) {
+				return;
+			}
+			live.text = text;
+			live.textRunning = false;
+			if (this.usesModel(source)) {
+				void this.requestModel(source, live, refresh);
+			}
+			this.display(source, live);
 		} finally {
-			this.running = false;
-			const queued = this.queued;
-			this.queued = undefined;
-			if (queued === this.generation) {
-				void this.requestSearch(source, queued);
+			live.textRunning = false;
+			if (this.active === live && live.textQueued) {
+				live.textQueued = false;
+				void this.requestSearch(source, live, true);
 			}
 		}
 	}
 
-	/** Only verify literal phrases against source fragments when the index cannot prove them. */
-	private async runQuery(source: SearchSource, id: number): Promise<void> {
+	/** Verify literal phrases only against the exact source revision that matched. */
+	private async runQuery(
+		source: SearchSource,
+		live: LiveQuery,
+	): Promise<SearchResults | undefined> {
 		const query = this.query;
 		const terms = this.terms;
 		// Retain the first page of verified snippets only for this result generation.
@@ -348,7 +446,7 @@ export class GraphSearch {
 		const excerpts = new Map<SearchHit, Promise<SearchMatch[]>>();
 		const details = (hit: SearchHit) => {
 			const cached = verified.get(hit);
-			if (cached && id === this.generation) {
+			if (cached && this.active === live) {
 				return Promise.resolve(cached);
 			}
 			const read = excerpts.get(hit);
@@ -373,7 +471,7 @@ export class GraphSearch {
 		};
 		try {
 			const indexed = await source.search(query);
-			if (this.generation !== id) {
+			if (this.active !== live) {
 				return;
 			}
 			const hits: SearchHit[] = [];
@@ -386,7 +484,7 @@ export class GraphSearch {
 				}
 				if (hit.needsVerification && source.verify) {
 					const result = await source.verify(query, hit);
-					if (this.generation !== id) {
+					if (this.active !== live) {
 						return;
 					}
 					if (!result) {
@@ -402,126 +500,162 @@ export class GraphSearch {
 				}
 				seen.add(identity);
 			}
-			if (source.pending || source.error) {
-				for (const hit of this.names) {
-					if (!seen.has(key(hit))) {
-						seen.add(key(hit));
-						hits.push(hit);
-						changed = true;
-					}
-				}
-			}
 			if (changed) {
 				hits.sort(compareHits);
 			}
-			const base: SearchResults = {
+			return {
 				query,
 				hits,
-				pending: source.pending,
+				pending: false,
 				error: source.error,
 				storageError: source.storageError,
 				details,
 				clearDetails: () => excerpts.clear(),
 			};
-			const options = this.options;
-			const failed = source.semanticFailure?.();
-			if (
-				!source.semantic ||
-				(!failed && source.semanticAvailable?.() === false) ||
-				source.pending ||
-				(source.error && options.aiSearchMode === "fallback") ||
-				!allowSemantic(query, terms, hits, options)
-			) {
-				this.publish(base);
-				return;
-			}
-			// A shared failure notifies every view and supersedes the rejecting query.
-			if (failed) {
-				this.publish({ ...base, error: true });
-				return;
-			}
-			const controller = (this.semantic = new AbortController());
-			const signal = controller.signal;
-			this.publish({
-				...base,
-				hits:
-					options.aiSearchMode === "semantic" &&
-					source.semanticReady?.()
-						? []
-						: hits,
-				pending: true,
-			});
-			// Do not block the next text search on startup, indexing or a superseded query.
-			void source
-				.semantic(query, signal)
-				.then((items) => {
-					if (id !== this.generation) {
-						return;
-					}
-					const { hits: merged, reasons } = mergeHits(
-						hits,
-						items.filter((item) =>
-							this.keys.has(
-								key({ kind: "file", path: item.path }),
-							),
-						),
-						options,
-					);
-
-					this.publish({
-						...base,
-						hits: merged,
-						error: base.error || source.semanticReady?.() === false,
-						details: (hit) => {
-							const item = reasons.get(hit);
-							if (!item || !source.semanticDetails) {
-								return details(hit);
-							}
-							return Promise.all([
-								seen.has(key(hit))
-									? details(hit)
-									: Promise.resolve<SearchMatch[]>([]),
-								source
-									.semanticDetails(query, item, signal)
-									.catch(() => undefined),
-							]).then(([matches, reason]) => {
-								if (!reason || signal.aborted) {
-									return matches;
-								}
-								return matches.some(
-									(m) => m.text === reason.text,
-								)
-									? matches.map((m) =>
-											m.text === reason.text
-												? {
-														...m,
-														reason: reason.reason,
-														semantic:
-															reason.semantic,
-													}
-												: m,
-										)
-									: [...matches, reason];
-							});
-						},
-					});
-				})
-				.catch(() => {
-					if (this.generation === id) {
-						this.publish({ ...base, error: true });
-					}
-				});
 		} catch {
-			if (id === this.generation) {
-				this.publish({
-					query,
-					hits: this.names,
-					pending: false,
-					error: true,
-					details: (hit) => Promise.resolve(nameDetails(terms, hit)),
-				});
+			return {
+				query,
+				hits: this.names,
+				pending: false,
+				error: true,
+				details: (hit) => Promise.resolve(nameDetails(terms, hit)),
+			};
+		}
+	}
+
+	private async requestModel(
+		source: SearchSource,
+		live: LiveQuery,
+		refresh: boolean,
+	) {
+		if (!source.semantic || !this.usesModel(source)) {
+			return;
+		}
+		if (live.modelRunning) {
+			live.modelQueued = true;
+			return;
+		}
+		live.modelRunning = true;
+		try {
+			live.model = await source.semantic(
+				this.query,
+				live.controller.signal,
+				refresh,
+			);
+			live.modelFailed = false;
+		} catch {
+			live.model = undefined;
+			live.modelFailed = true;
+		} finally {
+			live.modelRunning = false;
+			if (this.active === live) {
+				this.display(source, live);
+				if (live.modelQueued) {
+					live.modelQueued = false;
+					void this.requestModel(source, live, true);
+				}
 			}
 		}
+	}
+
+	/** Filter both snapshots before scoring, so a stale row cannot consume a result slot. */
+	private display(source: SearchSource, live: LiveQuery) {
+		const base = live.text;
+		if (!base || this.active !== live) {
+			return;
+		}
+		live.invalidated = false;
+		const text = base.hits.filter((hit) => this.current(source, hit));
+		if (
+			this.names.length &&
+			(source.pending || source.error) &&
+			base.hits !== this.names
+		) {
+			const paths = new Set(text.map(key));
+			for (const hit of this.names) {
+				if (!paths.has(key(hit)) && this.current(source, hit)) {
+					text.push(hit);
+				}
+			}
+			if (text.length > paths.size) {
+				text.sort(compareHits);
+			}
+		}
+		const model = this.usesModel(source) && !live.modelFailed;
+		const waiting =
+			model &&
+			(live.modelRunning ||
+				live.modelQueued ||
+				!live.model ||
+				source.semanticPending?.());
+		const common = {
+			...base,
+			pending: !!(
+				source.pending ||
+				base.pending ||
+				live.textRunning ||
+				live.textQueued ||
+				waiting
+			),
+			error:
+				base.error ||
+				source.error ||
+				(allowSemantic(this.query, this.terms, this.options) &&
+					(source.semanticFailure?.() ||
+						live.modelFailed ||
+						(model &&
+							!waiting &&
+							source.semanticReady?.() === false))),
+		};
+		if (!model) {
+			this.publish({ ...common, hits: text });
+			return;
+		}
+		const items = (live.model ?? []).filter(
+			(item) =>
+				this.keys.has(key({ kind: "file", path: item.path })) &&
+				source.isCurrent?.(item) !== false,
+		);
+		const { hits, reasons } = mergeHits(
+			base.query,
+			text,
+			items,
+			this.options,
+		);
+		const seen = new Set(text);
+		for (const [hit, item] of reasons) {
+			if (!seen.has(hit)) {
+				this.modelHits.set(hit, item);
+			}
+		}
+		const signal = live.controller.signal;
+		this.publish({
+			...common,
+			hits,
+			details: (hit) => {
+				const item = reasons.get(hit);
+				if (!item || !source.semanticDetails) {
+					return base.details(hit);
+				}
+				return Promise.all([
+					seen.has(hit)
+						? base.details(hit)
+						: Promise.resolve<SearchMatch[]>([]),
+					source
+						.semanticDetails(base.query, item, signal)
+						.catch(() => undefined),
+				]).then(([matches, reason]) => {
+					if (
+						!reason ||
+						signal.aborted ||
+						source.isCurrent?.(item) === false
+					) {
+						return matches;
+					}
+					return mergeExcerpts(base.query, matches, reason);
+				});
+			},
+		});
 	}
 
 	private publish(results: SearchResults): void {
@@ -544,6 +678,9 @@ export class GraphSearch {
 
 	private activate(index: number, request?: OpenRequest): void {
 		const target = this.order[index]!;
+		if (this.indexed && this.source && !this.current(this.source, target)) {
+			return;
+		}
 		const folded = new Set(this.layout.foldedFolders);
 		const next = foldedAncestors(target.path, folded);
 		if (target.kind === "folder" && folded.has(target.path)) {
@@ -582,6 +719,9 @@ export class GraphSearch {
 		fit: boolean,
 		request?: OpenRequest,
 	): void {
+		if (this.indexed && this.source && !this.current(this.source, target)) {
+			return;
+		}
 		const focused =
 			this.layout.status === "ready" &&
 			this.viewport.focusSearchMatch(target, fit);
@@ -611,6 +751,9 @@ export class GraphSearch {
 			isCurrent: () =>
 				!this.signal.aborted &&
 				this.revision === revision &&
+				(!this.indexed ||
+					!this.source ||
+					this.current(this.source, target)) &&
 				this.scene.svg.ownerDocument === document &&
 				document.activeElement === origin &&
 				!this.menuOpen?.(),

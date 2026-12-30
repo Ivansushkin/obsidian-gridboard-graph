@@ -83,6 +83,53 @@ test("the embedded worker applies preferences without resending the snapshot unt
 	);
 });
 
+test("the worker switches properties for one folder on the same snapshot", async (t) => {
+	const { client, instances } = openClient(t);
+	const select = (paths) =>
+		client.layoutSnapshot(
+			0,
+			112,
+			false,
+			[],
+			false,
+			"name-asc",
+			false,
+			undefined,
+			3,
+			[],
+			paths,
+		);
+	await select([]);
+	const stale = assert.rejects(select(["B"]), (e) => e.name === "AbortError");
+	const graph = await select(["A"]);
+	await stale;
+	assert.equal(graph.notes.find((n) => n.id === "A/one.md").width, 260);
+	assert.equal(instances[0].messages.at(-1).data, undefined);
+});
+
+test("the worker repacks folded titles when font metrics change", async (t) => {
+	const { client } = openClient(t);
+	const run = async (wrapped) =>
+		(
+			await client.layoutSnapshot(
+				0,
+				112,
+				false,
+				[],
+				false,
+				"name-asc",
+				false,
+				undefined,
+				3,
+				["A"],
+				[],
+				wrapped,
+			)
+		).folders.find((f) => f.id === "A").height;
+	assert.equal(await run([]), 73);
+	assert.equal(await run(["A"]), 89);
+});
+
 test("only the newest request survives supersession, including an obsolete response failure or crash", async (t) => {
 	for (const failure of ["none", "response", "transport"]) {
 		const { client, expectCancellation, instances } = openClient(t);

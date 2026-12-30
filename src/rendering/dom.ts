@@ -60,6 +60,22 @@ export class GraphDom {
 		return cross;
 	}
 
+	/** Share the properties glyph on the toolbar and folder buttons. */
+	addPropertiesIcon(button: HTMLButtonElement, size: number): void {
+		const fields = this.strokeIcon(1.8, {
+			width: String(size),
+			height: String(size),
+		});
+		fields.append(
+			this.vector("path", { d: "M10 5h10 M10 12h7 M10 19h10" }),
+			this.vector("path", {
+				class: "gg-properties-markers",
+				d: "M3 3.5h3v3H3z M3 10.5h3v3H3z M3 17.5h3v3H3z",
+				"stroke-width": "1.45",
+			}),
+		);
+		button.append(fields);
+	}
 	/** Draw the glyphs for the two actions available on a layout toggle. */
 	addGridIcon(button: HTMLButtonElement, size: number): void {
 		const icon = this.strokeIcon(2, {

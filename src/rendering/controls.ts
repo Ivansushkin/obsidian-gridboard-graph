@@ -1,4 +1,3 @@
-import { createAiSettings } from "./ai-settings";
 import type { ChangeAiSearch } from "../settings/ai-search";
 import { FILE_TYPES } from "../file-types";
 import type { Messages, Translate } from "../i18n";
@@ -54,7 +53,9 @@ export interface GraphDisplayStatus {
 /** Render the toolbar, panel and accessible labels without replacing focused controls. */
 export class GraphControls {
 	readonly viewport: HTMLElement;
-	readonly aiSettings?: ReturnType<typeof createAiSettings>;
+	get aiSettings() {
+		return this.panels.aiSearch;
+	}
 	readonly overlay: HTMLElement;
 	readonly searchPanel: HTMLElement;
 	readonly zoomLabel: HTMLElement;
@@ -75,6 +76,7 @@ export class GraphControls {
 	private readonly fileSortMenu: FileSortMenu;
 	private readonly displayControls: FolderDisplayControls;
 	private readonly gridToggle: HTMLButtonElement;
+	private hasPropertyOverrides = false;
 	private readonly propertiesButton: HTMLButtonElement;
 	private readonly clearPins: HTMLButtonElement;
 	private readonly fit: HTMLButtonElement;
@@ -129,16 +131,7 @@ export class GraphControls {
 		);
 		this.propertiesButton.classList.add("gg-properties-button");
 		this.label(this.propertiesButton, "showNoteProperties", "aria-label");
-		const fields = this.dom.strokeIcon(1.8);
-		fields.append(
-			this.dom.vector("path", { d: "M10 5h10 M10 12h7 M10 19h10" }),
-			this.dom.vector("path", {
-				class: "gg-properties-markers",
-				d: "M3 3.5h3v3H3z M3 10.5h3v3H3z M3 17.5h3v3H3z",
-				"stroke-width": "1.45",
-			}),
-		);
-		this.propertiesButton.append(fields);
+		this.dom.addPropertiesIcon(this.propertiesButton, 18);
 		this.displayControls = new FolderDisplayControls(
 			this.dom,
 			quickActionsPanel,
@@ -212,6 +205,7 @@ export class GraphControls {
 			},
 			actions.dismissReleaseNotes,
 			actions.ai,
+			actions.changeAiSearch,
 		);
 		const scale = this.dom.html("div", "gg-zoom-level", zoom);
 		this.button(scale, "+", "zoomIn", () => this.actions.zoom(1.2));
@@ -223,13 +217,6 @@ export class GraphControls {
 		this.fitPins.classList.add("gg-fit-pins");
 		this.addFitIcon(this.fitPins, true);
 		this.setPinAvailability(false);
-		if (actions.changeAiSearch) {
-			this.aiSettings = createAiSettings(
-				this.panels.settings.body,
-				t,
-				actions.changeAiSearch,
-			);
-		}
 		const layoutSettings = this.addSettingsSection("settingsLayout");
 		this.addSlider(layoutSettings, "layoutBalance");
 		this.addSlider(layoutSettings, "blockSpacing");
@@ -624,7 +611,8 @@ export class GraphControls {
 		this.imagePreviewsToggle.setAttribute("aria-checked", String(enabled));
 	}
 
-	setShowNoteProperties(enabled: boolean): void {
+	setShowNoteProperties(enabled: boolean, hasOverrides: boolean): void {
+		this.hasPropertyOverrides = hasOverrides;
 		this.notePropertiesToggle.setAttribute("aria-checked", String(enabled));
 		this.propertiesButton.setAttribute("aria-pressed", String(enabled));
 		this.labelPropertiesButton();
@@ -668,6 +656,10 @@ export class GraphControls {
 				? "hideProperties"
 				: "showProperties",
 		);
+		if (this.hasPropertyOverrides) {
+			this.propertiesButton.title +=
+				". " + this.t("resetFolderProperties");
+		}
 	}
 
 	private labelGridToggle(): void {

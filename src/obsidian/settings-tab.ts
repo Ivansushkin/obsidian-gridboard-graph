@@ -6,16 +6,12 @@ import {
 	type Setting,
 } from "obsidian";
 import {
-	selectionPatch,
-	profiles,
+	searchMode,
+	blendsResults,
+	usesModel,
 	type ChangeAiSearch,
 } from "../settings/ai-search";
-import {
-	bindAiRange,
-	bindAiOptions,
-	profileOf,
-	disabledField,
-} from "../rendering/ai-settings";
+import { bindAiRange, bindAiMode, setAiHint } from "../rendering/ai-settings";
 import { FILE_TYPES } from "../file-types";
 import {
 	isLanguagePreference,
@@ -43,9 +39,11 @@ export class GridBoardSettingsTab extends PluginSettingTab {
 	private renderedScope?: number;
 	private aiEditing = false;
 	private aiWrites = 0;
-	private aiRefresh?: () => void;
+	private readonly aiControls = new Set<() => void>();
 	syncAi() {
-		this.aiRefresh?.();
+		for (const refresh of this.aiControls) {
+			refresh();
+		}
 	}
 
 	private renderRevision = 0;
@@ -70,7 +68,7 @@ export class GridBoardSettingsTab extends PluginSettingTab {
 		this.renderRevision++;
 		this.controls.clear();
 		this.aiEditing = false;
-		this.aiRefresh = undefined;
+		this.aiControls.clear();
 		this.disposePalette();
 		super.hide();
 	}
@@ -98,7 +96,7 @@ export class GridBoardSettingsTab extends PluginSettingTab {
 		this.renderRevision++;
 		this.controls.clear();
 		this.disposePalette();
-		this.aiRefresh = undefined;
+		this.aiControls.clear();
 		super.update();
 	}
 
@@ -381,9 +379,19 @@ export class GridBoardSettingsTab extends PluginSettingTab {
 		const t = this.t;
 		const state = this.state;
 		const revision = this.renderRevision;
-		const locked = () => !state.settingsReady || state.settingsBusy;
+		const locked = () =>
+			!state.settingsReady || state.settingsBusy || !this.aiEnabled();
+		const track = (
+			setting: Setting,
+			key: keyof Messages,
+			description: keyof Messages | undefined,
+			refresh: () => void,
+		) => {
+			this.aiControls.add(refresh);
+			this.trackControl(setting, key, description, refresh);
+		};
 		const change: ChangeAiSearch = (patch, scope) => {
-			if (revision !== this.renderRevision) {
+			if (revision !== this.renderRevision || locked()) {
 				return;
 			}
 			this.aiWrites++;
@@ -391,47 +399,41 @@ export class GridBoardSettingsTab extends PluginSettingTab {
 				this.aiWrites--;
 			});
 		};
-		const select = (
-			key: "aiProfile" | "aiMode",
-		): SettingDefinitionRender => ({
-			name: t(key),
+		const mode: SettingDefinitionRender = {
+			name: t("aiMode"),
 			render: (setting) => {
 				setting.addDropdown((dropdown) => {
-					const profile = key === "aiProfile";
-					const localize = bindAiOptions(dropdown.selectEl, key, t);
-					this.trackControl(setting, key, undefined, () => {
-						localize();
+					const localize = bindAiMode(
+						dropdown.selectEl,
+						setting.settingEl,
+						t,
+					);
+					track(setting, "aiMode", undefined, () => {
+						localize(state.aiSearch.aiSearchMode);
 						dropdown
 							.setDisabled(locked())
-							.setValue(
-								profile
-									? profileOf(state.aiSearch)
-									: state.aiSearch.aiSearchMode,
-							);
-					});
-					if (profile) {
-						const refresh = () => {
-							setting.setDesc(
-								!state.fullTextSearch
+							.setValue(state.aiSearch.aiSearchMode);
+						setting.setDesc(
+							!this.aiEnabled()
+								? t("aiNeedModel")
+								: !state.fullTextSearch &&
+									  usesModel(state.aiSearch)
 									? t("aiNeedText")
-									: !this.aiEnabled()
-										? t("aiNeedModel")
-										: "",
-							);
-						};
-						this.aiRefresh = refresh;
-						this.controls.add(refresh);
-						refresh();
-					}
+									: "",
+						);
+					});
 					dropdown.onChange((value) => {
-						const patch = selectionPatch(key, value);
-						if (patch) {
-							change(patch, state.settingsScopeRevision);
+						const selected = searchMode(value);
+						if (selected) {
+							change(
+								{ aiSearchMode: selected },
+								state.settingsScopeRevision,
+							);
 						}
 					});
 				});
 			},
-		});
+		};
 		const range = (
 			key: "aiWeight" | "aiStrictness",
 		): SettingDefinitionRender => ({
@@ -444,6 +446,7 @@ export class GridBoardSettingsTab extends PluginSettingTab {
 					});
 					const bind = bindAiRange(
 						input,
+						setting.settingEl,
 						output,
 						key,
 						t,
@@ -454,51 +457,38 @@ export class GridBoardSettingsTab extends PluginSettingTab {
 							}
 						},
 					);
-					this.trackControl(
-						setting,
-						key,
-						key === "aiWeight" ? "aiWeightHint" : "aiStrictHint",
-						() =>
-							bind(
-								state.aiSearch,
-								state.settingsScopeRevision,
-								locked(),
-							),
-					);
+					track(setting, key, undefined, () => {
+						bind(
+							state.aiSearch,
+							state.settingsScopeRevision,
+							locked(),
+						);
+						setting.setDesc(input.title);
+					});
 				});
 			},
 		});
 		return [
-			select("aiProfile"),
-			select("aiMode"),
-			range("aiWeight"),
-			range("aiStrictness"),
 			{
 				name: t("aiExact"),
 				render: (setting) => {
 					setting.addToggle((toggle) => {
-						this.trackControl(
-							setting,
-							"aiExact",
-							"aiExactHint",
-							() => {
-								toggle
-									.setValue(
-										state.aiSearch.aiSearchPreferExact,
-									)
-									.setDisabled(
-										locked() ||
-											disabledField(
-												state.aiSearch,
-												"aiExact",
-											),
-									);
-								toggle.toggleEl.setAttribute(
-									"aria-label",
-									t("aiExact"),
+						track(setting, "aiExact", "aiExactHint", () => {
+							toggle
+								.setValue(state.aiSearch.aiSearchPreferExact)
+								.setDisabled(
+									locked() || !blendsResults(state.aiSearch),
 								);
-							},
-						);
+							setAiHint(
+								toggle.toggleEl,
+								setting.settingEl,
+								t("aiExactHint"),
+							);
+							toggle.toggleEl.setAttribute(
+								"aria-label",
+								t("aiExact"),
+							);
+						});
 						toggle.onChange((value) =>
 							change(
 								{ aiSearchPreferExact: value },
@@ -508,24 +498,9 @@ export class GridBoardSettingsTab extends PluginSettingTab {
 					});
 				},
 			},
-			{
-				name: t("aiReset"),
-				render: (setting) => {
-					setting.addButton((button) => {
-						this.trackControl(setting, "aiReset", undefined, () => {
-							button
-								.setDisabled(locked())
-								.setButtonText(t("aiReset"));
-						});
-						button.onClick(() =>
-							change(
-								profiles.balanced,
-								state.settingsScopeRevision,
-							),
-						);
-					});
-				},
-			},
+			mode,
+			range("aiWeight"),
+			range("aiStrictness"),
 		];
 	}
 	private toggleSetting(

@@ -271,6 +271,8 @@ async function measureIndex() {
 				);
 				for (const entry of entries) {
 					bytes += entry.vector?.byteLength ?? 0;
+					bytes += entry.passages?.byteLength ?? 0;
+					bytes += entry.scales?.byteLength ?? 0;
 				}
 			}
 			result.aiIndexMs = performance.now() - indexed;

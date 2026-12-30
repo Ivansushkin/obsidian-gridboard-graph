@@ -1,4 +1,9 @@
+export type PropertyNames = Partial<
+	Record<"status" | "type" | "deadline" | "tags", string>
+>;
+
 export interface NotePropertySummary {
+	names?: PropertyNames;
 	status?: string;
 	type?: string;
 	deadline?: string;
@@ -49,6 +54,7 @@ export function summarizeNoteProperties(
 	readOriginalDeadline?: () => string | undefined,
 ): NotePropertySummary {
 	const values: Record<string, unknown> = {};
+	let names: PropertyNames | undefined;
 	for (const key of Object.keys(fields)) {
 		const name = key.toLowerCase();
 		if (
@@ -59,6 +65,9 @@ export function summarizeNoteProperties(
 			!Object.hasOwn(values, name)
 		) {
 			values[name] = fields[key];
+			if (name !== key) {
+				(names ??= {})[name] = key;
+			}
 		}
 	}
 	// The vault and a pop-out can use different Date constructors.
@@ -67,6 +76,7 @@ export function summarizeNoteProperties(
 			? readOriginalDeadline?.()
 			: summaryLabel(values.deadline);
 	return {
+		...(names && { names }),
 		status: summaryLabel(values.status),
 		type: summaryLabel(values.type),
 		deadline,

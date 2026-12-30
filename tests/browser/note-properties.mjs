@@ -84,6 +84,93 @@ function checkTags(card, tags) {
 
 export async function runNoteProperties({ checkGraph }) {
 	await checkGraph(
+		"local properties work against either default without changing descendants or folding",
+		async ({ host, graph }) => {
+			await graph.setData(data, map(compact));
+			const folder = host.querySelector('[data-folder="A"]');
+			const local = folder.querySelector(".gg-folder-properties-toggle");
+			const global = host.querySelector(".gg-properties-button");
+			const settings = host.querySelector(".gg-note-properties-toggle");
+			const click = async (button) => {
+				button.click();
+				await settle(host);
+			};
+			const mode = (key) =>
+				folder.querySelector('[data-display-mode="' + key + '"]');
+			const child = () => file(host, "A/B/Child.md");
+			await click(global);
+			local.click();
+			local.click();
+			await settle(host);
+			assert(
+				local.getAttribute("aria-pressed") === "false" &&
+					width(file(host)) === 204,
+				"second toggle lost during layout",
+			);
+			local.focus();
+			await click(local);
+			assert(
+				document.activeElement === local &&
+					local.tabIndex === 0 &&
+					local.getAttribute("aria-pressed") === "true" &&
+					global.getAttribute("aria-pressed") === "false" &&
+					settings.getAttribute("aria-checked") === "false",
+				"local button did not stay independent",
+			);
+			assert(
+				width(file(host)) === 260 && global.title.includes("сбросятся"),
+				"missing local fields or reset hint",
+			);
+			checkTitleLines(child(), 2);
+			await click(mode("folded"));
+			local.focus();
+			const stage = host.querySelector(".gg-stage");
+			const camera = stage.getAttribute("transform");
+			const changes = await sceneChanges(host, async () => {
+				await click(local);
+				await graph.setData(data, map(crowded));
+				await click(local);
+			});
+			assert(
+				!file(host) &&
+					stage.getAttribute("transform") === camera &&
+					mode("folded").getAttribute("aria-pressed") === "true" &&
+					document.activeElement === local &&
+					!changes.some((r) =>
+						Array.from(r.addedNodes).some((el) =>
+							el.classList?.contains("gg-property-measure"),
+						),
+					),
+				"changing folded properties expanded or measured hidden notes",
+			);
+			await click(mode("compact"));
+			assert(
+				!file(host).querySelector(".gg-note-properties-summary") &&
+					local.getAttribute("aria-pressed") === "true",
+				"compact lost the stored setting",
+			);
+			await click(mode("full"));
+			checkTags(file(host), crowded.tags);
+			await click(settings);
+			await click(local);
+			assert(
+				width(file(host)) === 204 &&
+					global.getAttribute("aria-pressed") === "true",
+				"global on overrode local off",
+			);
+			checkTitleLines(file(host), 2);
+			checkTitleLines(child(), 3);
+			await click(global);
+			assert(
+				local.getAttribute("aria-pressed") === "false" &&
+					!global.title.includes("сбросятся"),
+				"bulk action did not clear overrides",
+			);
+		},
+		null,
+	);
+
+	await checkGraph(
 		"full list shows only card fields, keeps focus and restores the original folder width",
 		async ({ host, graph, opened }) => {
 			await graph.setData(data, map(compact));
@@ -128,6 +215,12 @@ export async function runNoteProperties({ checkGraph }) {
 				"a larger card lost focus or failed to grow",
 			);
 			checkTags(card, crowded.tags);
+			assert(
+				card.querySelector(".gg-note-properties-tags").title ===
+					"tags" &&
+					link.getAttribute("aria-description").includes("status · "),
+				"card translated a property name",
+			);
 			const deadline = card.querySelector(".gg-note-property-deadline");
 			assert(
 				deadline.textContent.includes("23:30") &&

@@ -1,8 +1,8 @@
 import {
 	weightLimits,
-	modes,
+	searchMode,
 	levels,
-	profiles,
+	defaultAiSearch,
 	type AiSearchPreferences,
 } from "./ai-search";
 import {
@@ -51,6 +51,7 @@ export interface GraphPreferences extends AiSearchPreferences {
 	foldedFolders: string[];
 	imagePreviews: boolean;
 	showNoteProperties: boolean;
+	notePropertyExceptions: string[];
 	splitOnOpen: boolean;
 	dismissedReleaseNotesVersion: string | null;
 }
@@ -64,6 +65,7 @@ export type LayoutOptions = Pick<
 	GraphPreferences,
 	"imagePreviews" | "fileSortOrder" | "showNoteProperties" | "grid"
 > & {
+	notePropertyExceptions: readonly string[];
 	collapsedFolders: readonly string[];
 	foldedFolders: readonly string[];
 };
@@ -169,6 +171,37 @@ export function updateGridMode(
 			};
 }
 
+export type PropertyOptions = Pick<
+	LayoutOptions,
+	"showNoteProperties" | "notePropertyExceptions"
+>;
+
+/** Resolve only the immediate folder, keeping root notes on the global default. */
+export function propertyModeFor({
+	showNoteProperties,
+	notePropertyExceptions,
+}: PropertyOptions): (path: string) => boolean {
+	const exceptions = new Set(notePropertyExceptions);
+	return (path) => showNoteProperties !== exceptions.has(path);
+}
+
+/** Global changes clear all overrides. Local changes merge with the current snapshot. */
+export function updatePropertyMode(
+	current: PropertyOptions,
+	enabled: boolean,
+	path?: string,
+) {
+	return path === undefined
+		? { showNoteProperties: enabled, notePropertyExceptions: [] }
+		: {
+				notePropertyExceptions: updateCollapsedFolders(
+					current.notePropertyExceptions,
+					[path],
+					enabled !== current.showNoteProperties,
+				),
+			};
+}
+
 /** Compare canonical path selections across settings and worker snapshots. */
 export function sameFolderPaths(
 	a: readonly string[],
@@ -266,12 +299,17 @@ const preferenceDefinitions: {
 	};
 } = {
 	aiSearchMode: {
-		defaultValue: profiles.balanced.aiSearchMode,
+		defaultValue: defaultAiSearch.aiSearchMode,
 		isValid: (v): v is AiSearchPreferences["aiSearchMode"] =>
-			modes.some((m) => m === v),
+			searchMode(v) !== undefined,
+		// Neither retired mode added semantic results to a nonempty text list.
+		normalize: (value) =>
+			value === "fallback" || value === "rerank"
+				? "textOnly"
+				: (searchMode(value) ?? defaultAiSearch.aiSearchMode),
 	},
 	aiSearchWeight: {
-		defaultValue: profiles.balanced.aiSearchWeight,
+		defaultValue: defaultAiSearch.aiSearchWeight,
 		isValid: (v): v is number =>
 			typeof v === "number" &&
 			v >= weightLimits.min &&
@@ -279,12 +317,12 @@ const preferenceDefinitions: {
 			v % weightLimits.step === 0,
 	},
 	aiSearchStrictness: {
-		defaultValue: profiles.balanced.aiSearchStrictness,
+		defaultValue: defaultAiSearch.aiSearchStrictness,
 		isValid: (v): v is AiSearchPreferences["aiSearchStrictness"] =>
 			levels.some((m) => m === v),
 	},
 	aiSearchPreferExact: {
-		defaultValue: profiles.balanced.aiSearchPreferExact,
+		defaultValue: defaultAiSearch.aiSearchPreferExact,
 		isValid: (v): v is boolean => typeof v === "boolean",
 	},
 	aiEnabledInstallId: {
@@ -327,6 +365,12 @@ const preferenceDefinitions: {
 	imagePreviews: {
 		defaultValue: DEFAULT_IMAGE_PREVIEWS,
 		isValid: (value): value is boolean => typeof value === "boolean",
+	},
+	notePropertyExceptions: {
+		get defaultValue() {
+			return [];
+		},
+		isValid: isFolderPathSet,
 	},
 	showNoteProperties: {
 		defaultValue: DEFAULT_SHOW_NOTE_PROPERTIES,

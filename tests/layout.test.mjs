@@ -218,6 +218,22 @@ test("only direct files lose their previews when a folder or the root is compact
 	assert.deepEqual(structuredClone(compact.links), source.links);
 });
 
+test("only folded titles that wrap add a line to the frame and move the next sibling", () => {
+	const source = data(["A/B/a.md", "A/C/b.md"]);
+	const foldedFolders = ["A/B", "A/C"];
+	const first = byId(layoutGraph(source, { foldedFolders }).folders);
+	const changed = byId(
+		layoutGraph(source, { foldedFolders, wrappedFolders: ["A/B"] }).folders,
+	);
+	const b = changed.get("A/B"),
+		c = changed.get("A/C");
+	assert.equal(b.height, 89);
+	assert.equal(c.height, 73);
+	assert.equal(c.y - first.get("A/C").y, 16);
+	assert.equal(c.y - b.y - b.height, 8);
+	assert.equal(changed.get("A").height - first.get("A").height, 16);
+});
+
 test("folded folders share a size and omit their descendants and incident links", () => {
 	const rootLink = ["root.md", "Visible/note.md"];
 	const source = data(
@@ -391,6 +407,38 @@ test("the largest direct Markdown card sizes its grid and releases space when it
 	assert.equal(side(), 180);
 	second.hasNoteProperties = false;
 	assert.equal(side(), 120);
+});
+
+test("property overrides size only direct files and survive folding", () => {
+	const source = data(["a.md", "A/a.md", "A/B/a.md", "B/a.md", "C/file.pdf"]);
+	for (const n of source.notes) {
+		n.hasNoteProperties = true;
+	}
+	for (const enabled of [false, true]) {
+		const options = {
+			showNoteProperties: enabled,
+			notePropertyExceptions: ["A"],
+		};
+		const graph = layoutGraph(source, options);
+		for (const n of graph.notes) {
+			const show = enabled !== (n.folder === "A") && n.id.endsWith(".md");
+			assert.equal(n.width, show ? 260 : 204, n.id);
+			assert.equal(!!n.showsNoteProperties, show);
+		}
+		const item = byId(graph.folders).get("A");
+		assert.equal(byId(graph.notes).get("A/a.md").y - item.y, 73);
+		const folded = layoutGraph(source, {
+			...options,
+			foldedFolders: ["A", "C"],
+		});
+		const parent = byId(folded.folders).get("A");
+		assert.equal(parent.hasDirectMarkdown, true);
+		assert.equal(parent.propertiesEnabled, !enabled);
+		assert.equal(byId(folded.folders).get("C").hasDirectMarkdown, false);
+		assert.equal(parent.height, 73);
+		assert.equal(parent.width, 276);
+		assert.ok(!folded.notes.some((n) => n.id.startsWith("A/")));
+	}
 });
 
 test("grids wrap sorted files at the column limit while exceptions stay in list mode", () => {

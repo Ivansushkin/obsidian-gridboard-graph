@@ -49,6 +49,8 @@ export class LayoutEngine {
 		grid = DEFAULT_GRID_PREFERENCES,
 		gridColumns = DEFAULT_GRID_COLUMNS,
 		foldedFolders: readonly string[] = [],
+		notePropertyExceptions: readonly string[] = [],
+		wrappedFolders: readonly string[] = [],
 	): GridLayout {
 		return this.layoutSnapshot(
 			normalizeGraphData(data),
@@ -61,6 +63,8 @@ export class LayoutEngine {
 			grid,
 			gridColumns,
 			foldedFolders,
+			notePropertyExceptions,
+			wrappedFolders,
 		);
 	}
 
@@ -76,6 +80,8 @@ export class LayoutEngine {
 		grid = DEFAULT_GRID_PREFERENCES,
 		gridColumns = DEFAULT_GRID_COLUMNS,
 		foldedFolders: readonly string[] = [],
+		notePropertyExceptions: readonly string[] = [],
+		wrappedFolders: readonly string[] = [],
 	): GridLayout {
 		const distance = isBlockSpacing(blockSpacing)
 			? blockSpacing
@@ -100,6 +106,8 @@ export class LayoutEngine {
 			grid,
 			isGridColumns(gridColumns) ? gridColumns : DEFAULT_GRID_COLUMNS,
 			new Set(foldedFolders),
+			notePropertyExceptions,
+			new Set(wrappedFolders),
 		);
 	}
 }
@@ -112,6 +120,8 @@ export function layoutGraph(
 		blockSpacing?: number;
 		collapsedFolders?: readonly string[];
 		foldedFolders?: readonly string[];
+		notePropertyExceptions?: readonly string[];
+		wrappedFolders?: readonly string[];
 		imagePreviews?: boolean;
 		fileSortOrder?: FileSortOrder;
 		showNoteProperties?: boolean;
@@ -130,5 +140,7 @@ export function layoutGraph(
 		options.grid,
 		options.gridColumns,
 		options.foldedFolders,
+		options.notePropertyExceptions,
+		options.wrappedFolders,
 	);
 }

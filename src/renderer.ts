@@ -1,5 +1,5 @@
 import {
-	profiles,
+	defaultAiSearch,
 	type AiSearchPreferences,
 	type ChangeAiSearch,
 } from "./settings/ai-search";
@@ -23,9 +23,12 @@ import {
 	isBlockSpacing,
 	updateFolderDisplay,
 	updateGridMode,
+	updatePropertyMode,
+	propertyModeFor,
 	isGridEnabled,
 	type FolderDisplayMode,
 	type LayoutOptions,
+	type PropertyOptions,
 	type LayoutPreferences,
 	type LayoutPreferenceInput,
 } from "./settings/model";
@@ -79,7 +82,10 @@ interface GraphActions extends FileDropActions {
 	searchSource?: SearchSource;
 	ai?: AiActions;
 	setFileSortOrder?: (value: FileSortOrder) => Promise<void> | void;
-	setShowNoteProperties?: (value: boolean) => Promise<void> | void;
+	setShowNoteProperties?: (
+		value: boolean,
+		path?: string,
+	) => Promise<void> | void;
 	setImagePreviews?: (value: boolean) => Promise<void> | void;
 	setSplitOnOpen?: (value: boolean) => Promise<void> | void;
 	setFoldersDisplay?: (
@@ -144,6 +150,12 @@ export class GraphRenderer {
 			{
 				...actions,
 				isCurrentFile: (path) => this.layout.isCurrentFile(path),
+				toggleFolderProperties: (path) => {
+					void this.changeNoteProperties(
+						!propertyModeFor(this.layout)(path),
+						path,
+					);
+				},
 				setGridMode: (enabled, path) => {
 					void this.changeGrid(enabled, path);
 				},
@@ -277,7 +289,10 @@ export class GraphRenderer {
 			{ capture: true, signal: this.abort.signal },
 		);
 		this.controls.setImagePreviews(this.layout.imagePreviews);
-		this.controls.setShowNoteProperties(this.layout.showNoteProperties);
+		this.controls.setShowNoteProperties(
+			this.layout.showNoteProperties,
+			this.layout.notePropertyExceptions.length > 0,
+		);
 		this.controls.palette.sync(
 			this.colorOverrides,
 			this.editable,
@@ -390,7 +405,13 @@ export class GraphRenderer {
 		);
 		const showNoteProperties =
 			options.showNoteProperties ?? this.layout.showNoteProperties;
-		this.controls.setShowNoteProperties(showNoteProperties);
+		this.controls.setShowNoteProperties(
+			showNoteProperties,
+			(
+				options.notePropertyExceptions ??
+				this.layout.notePropertyExceptions
+			).length > 0,
+		);
 		this.controls.setFileSortOrder(
 			options.fileSortOrder ?? this.layout.fileSortOrder,
 		);
@@ -584,20 +605,15 @@ export class GraphRenderer {
 		return this.controls.focusSearch();
 	}
 
-	setAiActive(active: boolean) {
-		this.controls.aiSettings?.setActive(active);
-	}
-
 	setSearchOptions(
 		enabled: boolean,
 		excluded: readonly string[],
-		options: AiSearchPreferences = profiles.balanced,
+		options: AiSearchPreferences = defaultAiSearch,
 		scope = 0,
-		active = false,
 	): void {
 		if (!this.disposed) {
 			this.search.configure(enabled, excluded, options);
-			this.controls.aiSettings?.sync(options, scope, enabled, active);
+			this.controls.aiSettings?.sync(options, scope, enabled);
 		}
 	}
 
@@ -628,15 +644,26 @@ export class GraphRenderer {
 	}
 
 	/** Apply the confirmed preference in Obsidian and keep demo changes in memory. */
-	private async changeNoteProperties(enabled: boolean): Promise<void> {
-		if (!this.editable || enabled === this.layout.showNoteProperties) {
+	private async changeNoteProperties(
+		enabled: boolean,
+		path?: string,
+	): Promise<void> {
+		if (!this.editable) {
 			return;
 		}
 		const { setShowNoteProperties } = this.actions;
 		await this.changeLayout(
-			{ showNoteProperties: enabled },
-			setShowNoteProperties && (() => setShowNoteProperties(enabled)),
-			(options) => options.showNoteProperties === enabled,
+			updatePropertyMode(this.layout, enabled, path),
+			setShowNoteProperties &&
+				(() => setShowNoteProperties(enabled, path)),
+			(options) =>
+				path !== undefined
+					? propertyModeFor(options)(path) === enabled
+					: options.showNoteProperties === enabled &&
+						options.notePropertyExceptions.length === 0,
+			path !== undefined
+				? { kind: "folder", path, control: "properties" }
+				: undefined,
 		);
 	}
 
@@ -792,6 +819,7 @@ export class GraphRenderer {
 		> = emptyPropertySummaries,
 		pathChanges: readonly GraphPathChange[] = [],
 		recoveredDeadlines = false,
+		properties?: PropertyOptions,
 	): Promise<void> {
 		if (this.disposed) {
 			return Promise.resolve();
@@ -802,6 +830,7 @@ export class GraphRenderer {
 			pathChanges,
 			summaries,
 			recoveredDeadlines,
+			properties,
 		);
 	}
 
@@ -899,10 +928,7 @@ export class GraphRenderer {
 		this.syncDocument();
 		this.controls.palette.refreshTheme();
 		this.scene.schedulePointerCheck();
-		if (
-			this.scene.cardMeasurer.needsMeasure &&
-			this.root.getClientRects().length
-		) {
+		if (this.scene.needsMeasure && this.root.getClientRects().length) {
 			void this.layout.refreshCardSizes();
 		}
 		// A pending layout owns the first fit, even across repeated resize events.

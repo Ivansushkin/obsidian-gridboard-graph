@@ -108,16 +108,17 @@ function propertyFields(content: string, meta: MarkdownInfo): SearchField[] {
 				fields.push({
 					kind,
 					text: prefix + date.value,
+					propertyKey: key,
 					offset: at - prefix.length,
 				});
 			} else {
 				// Keep the full property path searchable and the timestamp selectable.
-				fields.push({ kind, text: key });
+				fields.push({ kind, text: key, propertyKey: key });
 				if (date) {
 					fields.push({
 						kind,
 						text: date.value,
-						label: key,
+						propertyKey: key,
 						offset: at,
 					});
 				}
@@ -156,7 +157,7 @@ function propertyFields(content: string, meta: MarkdownInfo): SearchField[] {
 		fields.push({
 			kind,
 			text,
-			label: kind === "property" ? key : undefined,
+			propertyKey: key,
 			offset:
 				index >= 0 && yaml.lastIndexOf(text) === index
 					? index

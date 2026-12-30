@@ -1,4 +1,16 @@
+import { defaultModels, type AiFeature } from "../ai/features";
 import type { Messages, Translate } from "../i18n";
+import type { ChangeAiSearch } from "../settings/ai-search";
+import { createAiHelp } from "./ai-help";
+import { createAiSettings } from "./ai-settings";
+import { createProperties } from "./ai-properties";
+import {
+	createAiTabs,
+	modelIcon,
+	propertiesIcon,
+	searchIcon,
+	lockIcon,
+} from "./ai-tabs";
 import type { GraphDom } from "./dom";
 
 import type { AiActions, AiActivity, AiState } from "../ai/manager";
@@ -131,77 +143,6 @@ function constellation(dom: GraphDom) {
 	return svg;
 }
 
-/** Keep the model link reachable when the pointer or focus leaves the help button. */
-function bindHelp(
-	button: HTMLButtonElement,
-	tip: HTMLElement,
-	signal: AbortSignal,
-) {
-	let pinned = false;
-	const show = () => {
-		tip.hidden = false;
-		button.setAttribute("aria-expanded", "true");
-	};
-	const hide = () => {
-		pinned = false;
-		tip.hidden = true;
-		button.setAttribute("aria-expanded", "false");
-	};
-	hide();
-	for (const element of [button, tip]) {
-		element.addEventListener(
-			"pointerenter",
-			(event) => {
-				if (event.pointerType !== "touch") {
-					show();
-				}
-			},
-			{ signal },
-		);
-	}
-	const group = button.parentElement!;
-	group.addEventListener(
-		"pointerleave",
-		() => {
-			if (!pinned && !group.matches(":focus-within")) {
-				hide();
-			}
-		},
-		{ signal },
-	);
-	group.addEventListener(
-		"focusout",
-		(event) => {
-			if (!group.contains(event.relatedTarget as Node | null)) {
-				hide();
-			}
-		},
-		{ signal },
-	);
-	button.addEventListener(
-		"focus",
-		() => {
-			if (button.matches(":focus-visible")) {
-				show();
-			}
-		},
-		{ signal },
-	);
-	button.addEventListener(
-		"click",
-		() => {
-			if (pinned) {
-				hide();
-			} else {
-				pinned = true;
-				show();
-			}
-		},
-		{ signal },
-	);
-	return hide;
-}
-
 /** Render the search-anchored panel. GraphPanels owns focus and visibility. */
 export function createAiPanel(
 	dom: GraphDom,
@@ -214,9 +155,11 @@ export function createAiPanel(
 	t: Translate,
 	signal: AbortSignal,
 	ai?: AiActions,
+	changeAiSearch?: ChangeAiSearch,
+	finishSession: () => void = () => {},
 ) {
 	const { element, body, heading, toggle: trigger } = panel;
-	body.tabIndex = 0;
+	body.tabIndex = -1;
 	body.setAttribute("aria-labelledby", heading.id);
 	const header = heading.parentElement!;
 	const emblem = dom.html("div", "gg-ai-emblem", header);
@@ -237,31 +180,85 @@ export function createAiPanel(
 		}
 		return el;
 	};
-	const privacy = dom.html("p", "gg-ai-privacy", body);
-	labels.set(privacy, "aiPrivacy");
-	const feature = dom.html("div", "gg-ai-feature", body);
-	dom.html("div", "gg-ai-icon", feature).append(
-		glyph("M18 10.5a7.5 7.5 0 1 1-15 0 7.5 7.5 0 0 1 15 0M16 16l5 5"),
+	const tabs = createAiTabs(dom, body, heading, t, signal, () => reset());
+	const badges = new Map<HTMLElement, AiFeature>();
+	function modelBadge(parent: HTMLElement, feature: AiFeature) {
+		const badge = dom.html("span", "gg-ai-badge", parent);
+		badge.append(glyph(modelIcon));
+		badges.set(dom.html("span", "", badge), feature);
+	}
+	modelBadge(tabs.search, "search");
+	const propertyModel = dom.html("div", "gg-prop-model", tabs.properties);
+	modelBadge(propertyModel, "properties");
+	const betaHelp = dom.html("div", "gg-prop-help", propertyModel);
+	const beta = button(betaHelp, "gg-prop-beta");
+	beta.textContent = "Beta";
+	const betaTip = dom.html("div", "gg-prop-tip", betaHelp);
+	betaTip.id = tabs.properties.id + "-beta";
+	betaTip.setAttribute("role", "tooltip");
+	beta.setAttribute("aria-describedby", betaTip.id);
+	labels.set(betaTip, "aiPropBeta");
+	const hints = createAiHelp(dom, body, t, glyph, signal);
+	hints.bind(beta, betaTip);
+	const search = changeAiSearch
+		? createAiSettings(tabs.search, t, changeAiSearch, hints.field)
+		: undefined;
+	const properties = createProperties(
+		dom,
+		tabs.properties,
+		t,
+		glyph,
+		hints.field,
+		signal,
+		ai,
+		finishSession,
+		(locked) => {
+			const close =
+				header.querySelector<HTMLButtonElement>(".gg-panel-close");
+			if (close) {
+				close.disabled = locked;
+			}
+		},
 	);
-	const text = dom.html("div", "", feature);
-	const featureTitle = dom.html("strong", "", text);
-	labels.set(dom.html("span", "", featureTitle), "aiSearch");
+	const privacy = dom.html("div", "gg-ai-privacy", tabs.models);
+	privacy.append(glyph(lockIcon));
+	labels.set(dom.html("p", "", privacy), "aiPrivacy");
+	const features = dom.html("div", "gg-ai-features", tabs.models);
+	labels.set(dom.html("strong", "", features), "aiFeatures");
+	function feature(
+		title: keyof Messages,
+		description: keyof Messages,
+		icon: string,
+	) {
+		const row = dom.html("div", "gg-ai-feature", features);
+		dom.html("div", "gg-ai-icon", row).append(glyph(icon));
+		const copy = dom.html("div", "gg-ai-copy", row);
+		const line = dom.html("div", "gg-ai-feature-title", copy);
+		labels.set(dom.html("strong", "", line), title);
+		modelBadge(line, title === "aiSearch" ? "search" : "properties");
+		labels.set(dom.html("p", "", copy), description);
+	}
+	feature("aiSearch", "aiSearchDescription", searchIcon);
+	feature("aiNoteProperties", "aiPropertiesDescription", propertiesIcon);
 
-	labels.set(dom.html("p", "", text), "aiSearchDescription");
-	const warning = dom.html("div", "gg-ai-warning", body);
-	labels.set(dom.html("strong", "", warning), "aiRemove");
-	const removeDescription = dom.html("p", "", warning);
-
-	const footer = dom.html("div", "gg-ai-footer", body);
-	const summary = dom.html("div", "gg-ai-summary", footer);
-	const status = dom.html("strong", "gg-ai-status", summary);
-	status.setAttribute("role", "status");
+	const footer = dom.html("div", "gg-ai-footer", tabs.models);
+	const caption = dom.html("div", "gg-ai-caption", footer);
+	const listTitle = dom.html("strong", "", caption);
+	const count = dom.html("span", "gg-ai-count", caption);
+	count.setAttribute("aria-live", "polite");
+	const entry = dom.html("div", "gg-ai-entry", footer);
+	const summary = dom.html("div", "gg-ai-summary", entry);
 	const group = dom.html("div", "gg-ai-model", summary);
-	const model = dom.html("span", "", group);
-	const help = button(
+	const choice = dom.html("label", "gg-ai-choice", group);
+	const pick = dom.html("input", "gg-ai-pick", choice);
+	pick.type = "checkbox";
+	pick.checked = true;
+	pick.disabled = !ai;
+	choice.append(MODEL);
+	const { button: help, name: helpName } = hints.question(
 		group,
 		"gg-ai-help",
-		"M21.5 12a9.5 9.5 0 1 1-19 0 9.5 9.5 0 0 1 19 0M9.3 9a2.8 2.8 0 1 1 4.2 2.5c-1 .6-1.5 1-1.5 2.1M12 17h.01",
+		element.id + "-info",
 	);
 	const tip = dom.html("div", "gg-ai-tip", group);
 	tip.id = element.id + "-info";
@@ -274,13 +271,20 @@ export function createAiPanel(
 	link.rel = "noopener noreferrer";
 	labels.set(dom.html("span", "", link), "aiLink");
 	link.append(glyph("M14 4h6v6M20 4 10 14M10 5H5v15h14v-6"));
-	const hideHelp = bindHelp(help, tip, signal);
+	const hideHelp = hints.bind(help, tip);
 	const size = dom.html("span", "gg-ai-size", summary);
-	const progress = dom.html("progress", "gg-ai-progress", footer);
+	const meta = dom.html("div", "gg-ai-meta", entry);
+	const status = dom.html("strong", "gg-ai-status", meta);
+	status.setAttribute("role", "status");
+	const progress = dom.html("progress", "gg-ai-progress", entry);
 	progress.max = 100;
+	const warning = dom.html("div", "gg-ai-warning", entry);
+	labels.set(dom.html("strong", "", warning), "aiRemove");
+	labels.set(dom.html("p", "", warning), "aiRemoveDescription");
+	const controls = dom.html("div", "gg-ai-actions gg-ai-manage", meta);
 	const actions = dom.html("div", "gg-ai-actions", footer);
-	const action = (key: keyof Messages, cls: string, path?: string) => {
-		const el = button(actions, cls, path);
+	const action = (key: keyof Messages, cls: string) => {
+		const el = button(actions, cls);
 		labels.set(dom.html("span", "", el), key);
 		return el;
 	};
@@ -290,18 +294,18 @@ export function createAiPanel(
 		"M12 3v12m-5-5 5 5 5-5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4",
 	);
 	const installLabel = dom.html("span", "", install);
-	install.disabled = !ai;
-	const remove = action(
-		"deleteGraphItem",
-		"gg-ai-remove",
-		"M3 6h18M9 6V3h6v3m-10 0 1 15h12l1-15M10 10v7m4-7v7",
-	);
 	const toggle = button(
-		actions,
+		controls,
 		"gg-ai-disable",
 		"M12 2v10M6 5a9 9 0 1 0 12 0",
 	);
 	const toggleLabel = dom.html("span", "", toggle);
+	const remove = button(
+		controls,
+		"gg-ai-remove",
+		"M3 6h18M9 6V3h6v3m-10 0 1 15h12l1-15M10 10v7m4-7v7",
+	);
+	labels.set(dom.html("span", "", remove), "deleteGraphItem");
 
 	const cancel = action("cancelFolderAction", "gg-ai-cancel");
 	const confirm = action("deleteGraphItem", "gg-ai-danger");
@@ -317,6 +321,25 @@ export function createAiPanel(
 	const formatSize = (bytes: number) => {
 		const value = (bytes / 1e6).toFixed(2).replace(".", t("aiDecimal"));
 		return t("aiSize", { value });
+	};
+	const choices = [{ pick, bytes: MODEL_SIZE }];
+	const updateSelection = () => {
+		const available = choices.filter((item) => !item.pick.hidden);
+		const selected = available.filter((item) => item.pick.checked);
+		const bytes = selected.reduce((sum, item) => sum + item.bytes, 0);
+		count.hidden = available.length === 0;
+		count.textContent = t("aiSelected", {
+			count: selected.length,
+			total: available.length,
+		});
+		const repair = state.phase === "damaged";
+		install.disabled = !ai || (!repair && !selected.length);
+		const label = t(
+			repair ? "aiReinstall" : state.error ? "aiRetry" : "aiInstall",
+		);
+		installLabel.textContent = bytes
+			? label + " · " + formatSize(bytes)
+			: label;
 	};
 	const render = () => {
 		const {
@@ -339,9 +362,37 @@ export function createAiPanel(
 			"is-uninstalled",
 			!!ai && initial && error !== "aiStorage",
 		);
-		privacy.hidden = feature.hidden = summary.hidden = warningOpen;
+		if (!enabled && !disabled) {
+			hints.close();
+		}
+		tabs.installed(enabled || disabled);
+		search?.setModelEnabled(enabled);
+		for (const [badge, feature] of badges) {
+			const name = (ai?.models ?? defaultModels)[feature].name;
+			if (badge.textContent !== name) {
+				badge.textContent = name;
+			}
+		}
+		properties.setModelEnabled(enabled, id);
+		pick.hidden = !initial;
+		help.hidden = busy || warningOpen;
+		if (help.hidden) {
+			hideHelp();
+		}
+		listTitle.textContent = t(
+			initial
+				? "aiAvailable"
+				: enabled || disabled
+					? "aiInstalled"
+					: "aiModels",
+		);
+		if (initial || damaged) {
+			updateSelection();
+		} else {
+			count.hidden = true;
+		}
 		warning.hidden = !warningOpen;
-		status.hidden = initial;
+		status.hidden = initial || warningOpen;
 		const names = {
 			initial: "aiInstall",
 			installing: "aiInstalling",
@@ -376,8 +427,7 @@ export function createAiPanel(
 				: enabled && index === "ready"
 					? t("aiReady")
 					: t(names[phase]);
-		group.hidden = busy;
-		model.textContent = initial ? t("aiModel", { model: MODEL }) : MODEL;
+		pick.setAttribute("aria-label", t("aiModel", { model: MODEL }));
 		const total = formatSize(MODEL_SIZE);
 		size.textContent =
 			downloading && received > 0
@@ -395,10 +445,7 @@ export function createAiPanel(
 			progress.removeAttribute("value");
 		}
 		install.hidden = (!initial && !damaged) || warningOpen;
-		installLabel.textContent = t(
-			damaged ? "aiReinstall" : error ? "aiRetry" : "aiInstall",
-		);
-		remove.hidden = !id || warningOpen;
+		remove.hidden = !id || busy || warningOpen;
 		remove.disabled = switching;
 		toggle.hidden = (!enabled && !disabled) || warningOpen;
 		toggle.setAttribute("aria-disabled", String(switching));
@@ -408,6 +455,10 @@ export function createAiPanel(
 		cancel.hidden =
 			!warningOpen && (remote || (!downloading && phase !== "verifying"));
 		confirm.hidden = !warningOpen;
+		controls.hidden = remove.hidden && toggle.hidden;
+		meta.hidden = status.hidden && controls.hidden;
+		actions.hidden =
+			install.hidden && cancel.hidden && confirm.hidden && retry.hidden;
 		problem.hidden = !error || warningOpen;
 		problem.textContent = error ? t(error) : "";
 	};
@@ -415,13 +466,14 @@ export function createAiPanel(
 		for (const [el, key] of labels) {
 			el.textContent = t(key);
 		}
-		removeDescription.textContent = t("aiRemoveDescription");
-		help.setAttribute("aria-label", t("aiHelp", { model: MODEL }));
+		tabs.localize();
+		properties.localize();
+		helpName.textContent = t("aiHelp", { model: MODEL });
 		progress.setAttribute("aria-label", t("aiInstalling"));
 		render();
 	};
 	const reset = () => {
-		hideHelp();
+		hints.close();
 		if (confirming) {
 			confirming = undefined;
 			render();
@@ -439,11 +491,12 @@ export function createAiPanel(
 			}
 			if (!tip.hidden) {
 				help.focus({ preventScroll: true });
-				hideHelp();
-			} else if (confirming) {
+			}
+			if (!hints.close()) {
+				if (!confirming) {
+					return;
+				}
 				closeWarning();
-			} else {
-				return;
 			}
 			event.preventDefault();
 			event.stopPropagation();
@@ -451,6 +504,9 @@ export function createAiPanel(
 		{ signal },
 	);
 
+	for (const item of choices) {
+		item.pick.addEventListener("change", updateSelection, { signal });
+	}
 	const brain = ai?.subscribeActivity
 		? bindBrain(trigger, ai, signal)
 		: undefined;
@@ -464,26 +520,51 @@ export function createAiPanel(
 				brain?.stop();
 			}
 			const focused = element.ownerDocument.activeElement;
-			if (next.id !== confirming || next.switching) {
+			if (
+				next.id !== confirming ||
+				next.switching ||
+				next.phase === "removing"
+			) {
 				confirming = undefined;
+			}
+			if (
+				next.phase === "initial" &&
+				(state.phase === "removing" ||
+					state.phase === "enabled" ||
+					state.phase === "disabled") &&
+				!next.error
+			) {
+				pick.checked = false;
 			}
 			state = next;
 			render();
 			if (
 				!element.hidden &&
 				focused &&
-				actions.contains(focused) &&
+				footer.contains(focused) &&
 				focused.closest("[hidden]")
 			) {
-				(
-					actions.querySelector<HTMLElement>(
-						"button:not([hidden])",
-					) ?? body
-				).focus({ preventScroll: true });
+				const target = [
+					cancel,
+					toggle,
+					pick,
+					install,
+					remove,
+					retry,
+				].find((item) => !item.disabled && !item.closest("[hidden]"));
+				(target ?? tabs.currentTab()).focus({ preventScroll: true });
 			}
 		});
 		signal.addEventListener("abort", unsubscribe, { once: true });
-		install.addEventListener("click", () => ai.install(), { signal });
+		install.addEventListener(
+			"click",
+			() => {
+				if (!install.disabled && !install.hidden) {
+					ai.install();
+				}
+			},
+			{ signal },
+		);
 		toggle.addEventListener(
 			"click",
 			() => {
@@ -530,15 +611,20 @@ export function createAiPanel(
 	const close = () => {
 		release?.();
 		release = undefined;
+		properties.reset();
 		reset();
 	};
 	signal.addEventListener("abort", close, { once: true });
 	return {
+		search,
+		currentTab: tabs.currentTab,
 		syncDocument: brain?.syncDocument,
 		localize,
 		reset: close,
+		locked: properties.locked,
 		refresh: () => {
 			release ??= ai?.refresh();
+			tabs.open();
 		},
 	};
 }

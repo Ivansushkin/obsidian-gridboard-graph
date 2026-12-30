@@ -6,7 +6,6 @@ import {
 	clearVectors,
 	PREFIX,
 } from "./store";
-import { BLINK } from "./manifest";
 
 /** Vector keys share the installation transaction so removal also covers unopened vaults. */
 export class SemanticCache {
@@ -37,34 +36,54 @@ export class SemanticCache {
 		});
 	}
 	/** Only the last session to claim a vault may publish vectors for it. */
-	open(id: string, policy: string, owner: string) {
+	open(id: string, policy: string, owner: string, revision: string) {
 		const key = [PREFIX, this.root];
 		// Bump the encoder version whenever tokenization or passage extraction changes.
-		const version = JSON.stringify([id, BLINK.revision, 1, policy]);
-		return this.transact<VectorEntry[]>((store, done) => {
+		const version = JSON.stringify([id, revision, 2, policy]);
+		return this.transact<boolean>((store, done) => {
 			const meta = store.get(META);
 			meta.onsuccess = () => {
 				if ((meta.result as { id: string } | undefined)?.id !== id) {
-					done([]);
+					done(false);
 					return;
 				}
 				const request = store.get(key);
 				request.onsuccess = () => {
-					if (
+					const available =
 						(request.result as { version: string } | undefined)
-							?.version !== version
-					) {
+							?.version === version;
+					if (!available) {
 						clearVectors(store, this.root);
-						done([]);
-					} else {
-						const entries = store.getAll(
-							IDBKeyRange.bound(key, [...key, []], true),
-						);
-						entries.onsuccess = () =>
-							done(entries.result as VectorEntry[]);
 					}
 					store.put({ version, owner }, key);
+					done(available);
 				};
+			};
+		});
+	}
+	/** Fetch only confirmed paths and never materialize a vault-sized array on the main thread. */
+	read(owner: string, paths: string[]) {
+		const key = [PREFIX, this.root];
+		return this.transact<VectorEntry[]>((store, done) => {
+			const header = store.get(key);
+			header.onsuccess = () => {
+				const rows: VectorEntry[] = [];
+				done(rows);
+				if (
+					(header.result as { owner: string } | undefined)?.owner !==
+					owner
+				) {
+					return;
+				}
+				for (const path of paths) {
+					const req = store.get([...key, path]);
+					req.onsuccess = () => {
+						const entry = req.result as VectorEntry | undefined;
+						if (entry?.path === path) {
+							rows.push(entry);
+						}
+					};
+				}
 			};
 		});
 	}

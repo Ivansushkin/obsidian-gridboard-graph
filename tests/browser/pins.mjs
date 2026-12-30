@@ -376,13 +376,15 @@ export async function runPins({ checkGraph }) {
 				...host.querySelectorAll('.gg-canvas [tabindex="0"]'),
 			];
 			assert(
-				stops.length === 5 &&
+				stops.length === 6 &&
 					stops[0] ===
 						folder.querySelector(".gg-folder-grid-toggle") &&
-					stops[1] === heading &&
-					stops[2].dataset.displayMode === "compact" &&
-					stops[3].dataset.displayMode === "folded" &&
-					stops[4] === pin &&
+					stops[1] ===
+						folder.querySelector(".gg-folder-properties-toggle") &&
+					stops[2] === heading &&
+					stops[3].dataset.displayMode === "compact" &&
+					stops[4].dataset.displayMode === "folded" &&
+					stops[5] === pin &&
 					visible(),
 				"Tab order or focus visibility is wrong",
 			);

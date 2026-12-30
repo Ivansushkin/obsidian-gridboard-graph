@@ -1,3 +1,4 @@
+import { createPropertySession } from "./obsidian/property-vault";
 import { usesModel } from "./settings/ai-search";
 import { AiManager } from "./ai/manager";
 import { createDownload } from "./obsidian/model-download";
@@ -76,7 +77,11 @@ export default class GridBoardPlugin extends Plugin {
 	private ai?: AiManager;
 	private getAi() {
 		if (!this.ai) {
-			this.ai = new AiManager(this.settings, createDownload(requestUrl));
+			this.ai = new AiManager(
+				this.settings,
+				createDownload(requestUrl),
+				() => createPropertySession(this.app),
+			);
 			this.searchSource.bindAi(this.ai);
 			let active = false;
 			this.register(
@@ -84,7 +89,6 @@ export default class GridBoardPlugin extends Plugin {
 					const enabled = state.phase === "enabled";
 					if (active !== enabled) {
 						active = enabled;
-						this.forEachGraph((view) => view.setAiActive(enabled));
 						this.settingsTab?.syncAi();
 					}
 				}),
@@ -170,14 +174,12 @@ export default class GridBoardPlugin extends Plugin {
 	private updateSettings(): void {
 		this.ai?.settingsChanged();
 		this.searchSource.enableSemantic(usesModel(this.settings.aiSearch));
-		const enabled = this.settings.showNoteProperties;
-		if (enabled) {
-			this.graphSource.setNotePropertiesEnabled(true);
-		}
+		const { showNoteProperties, notePropertyExceptions } = this.settings;
+		this.graphSource.setNotePropertiesEnabled(
+			showNoteProperties,
+			notePropertyExceptions,
+		);
 		this.forEachGraph((view) => view.updateSettings());
-		if (!enabled) {
-			this.graphSource.setNotePropertiesEnabled(false);
-		}
 		this.settingsTab?.update();
 	}
 

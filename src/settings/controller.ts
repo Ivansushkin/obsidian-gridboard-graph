@@ -1,4 +1,4 @@
-import { profiles, type AiSearchPreferences } from "./ai-search";
+import { defaultAiSearch, type AiSearchPreferences } from "./ai-search";
 import type { LanguagePreference, Translate } from "../i18n";
 import type { SettingsStore } from "./store";
 import {
@@ -51,7 +51,7 @@ export class SettingsController {
 	gridColumns = DEFAULT_GRID_COLUMNS;
 	colorOverrides = EMPTY_COLOR_OVERRIDES;
 	aiEnabledInstallId: string | null = null;
-	aiSearch: AiSearchPreferences = profiles.balanced;
+	aiSearch: AiSearchPreferences = defaultAiSearch;
 	async setAiSearchPreferences(
 		patch: Partial<AiSearchPreferences>,
 		scope: number,
@@ -72,6 +72,7 @@ export class SettingsController {
 	grid = DEFAULT_GRID_PREFERENCES;
 	imagePreviews = DEFAULT_IMAGE_PREVIEWS;
 	showNoteProperties = DEFAULT_SHOW_NOTE_PROPERTIES;
+	notePropertyExceptions: readonly string[] = [];
 	splitOnOpen = DEFAULT_SPLIT_ON_OPEN;
 	dismissedReleaseNotesVersion?: string | null;
 	shared = true;
@@ -325,8 +326,13 @@ export class SettingsController {
 		await this.saveSettings({ imagePreviews });
 	}
 
-	async setShowNoteProperties(showNoteProperties: boolean): Promise<void> {
-		await this.saveSettings({ showNoteProperties });
+	async setShowNoteProperties(
+		enabled: boolean,
+		path?: string,
+	): Promise<void> {
+		await this.persist((store, revision) =>
+			store.setShowNoteProperties(enabled, path, revision),
+		);
 	}
 
 	async setSplitOnOpen(splitOnOpen: boolean): Promise<void> {
@@ -543,6 +549,7 @@ export class SettingsController {
 		this.fileSortOrder = snapshot.fileSortOrder;
 		this.imagePreviews = snapshot.imagePreviews;
 		this.showNoteProperties = snapshot.showNoteProperties;
+		this.notePropertyExceptions = snapshot.notePropertyExceptions;
 		this.splitOnOpen = snapshot.splitOnOpen;
 		this.dismissedReleaseNotesVersion =
 			snapshot.dismissedReleaseNotesVersion;

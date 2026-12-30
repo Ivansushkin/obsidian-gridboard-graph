@@ -14,9 +14,11 @@ import {
 	DEFAULT_GRID_PREFERENCES,
 	sameGridPreferences,
 	DEFAULT_SHOW_NOTE_PROPERTIES,
+	propertyModeFor,
 	sameFolderPaths,
 	type FolderDisplayMode,
 	type LayoutOptions,
+	type PropertyOptions,
 	type LayoutPreferences,
 } from "../settings/model";
 import type { GraphControls } from "./controls";
@@ -29,6 +31,7 @@ import type {
 import type { GraphViewport, LayoutCameraAnchor } from "./viewport";
 
 interface LayoutSelection extends LayoutOptions {
+	wrappedFolders: readonly string[];
 	snapshot: GraphData;
 	preferences: LayoutPreferences;
 	visibleCollapsed: readonly string[];
@@ -61,11 +64,13 @@ export class LayoutSession {
 	imagePreviews = DEFAULT_IMAGE_PREVIEWS;
 	fileSortOrder = DEFAULT_FILE_SORT_ORDER;
 	showNoteProperties = DEFAULT_SHOW_NOTE_PROPERTIES;
+	notePropertyExceptions: readonly string[] = [];
 	private folderPaths = new Set<string>();
 	private folderOwners = new Set<string>();
 	private hasRootFiles = false;
 	private visibleCollapsed: readonly string[] = [];
 	private visibleFolded: readonly string[] = [];
+	private wrappedFolders: readonly string[] = [];
 	private revealedFolders: readonly string[] = [];
 	private appliedReveals: readonly string[] = [];
 	private readonly dropReveals = new Set<string>();
@@ -74,6 +79,12 @@ export class LayoutSession {
 	private summaries: ReadonlyMap<string, NotePropertySummary> = new Map();
 	private workerSnapshot?: GraphData;
 	private readonly pathChanges: GraphPathChange[] = [];
+
+	private get hasProperties(): boolean {
+		return (
+			this.showNoteProperties || this.notePropertyExceptions.length > 0
+		);
+	}
 
 	/** Changes already published to this view but not yet reflected in its pins. */
 	get pendingPathChanges(): readonly GraphPathChange[] {
@@ -418,12 +429,31 @@ export class LayoutSession {
 				!revealed.has(path) &&
 				!this.dropReveals.has(path),
 		);
+		const foldedChanged = !sameFolderPaths(folded, this.visibleFolded);
+		if (foldedChanged) {
+			this.wrappedFolders = this.scene.measureFoldedTitles(folded);
+		}
 		const changed =
-			!sameFolderPaths(collapsed, this.visibleCollapsed) ||
-			!sameFolderPaths(folded, this.visibleFolded);
+			foldedChanged || !sameFolderPaths(collapsed, this.visibleCollapsed);
 		this.visibleCollapsed = collapsed;
 		this.visibleFolded = folded;
 		return changed;
+	}
+
+	/** Select the confirmed mode before measuring a snapshot published by the same settings change. */
+	private selectProperties({
+		showNoteProperties,
+		notePropertyExceptions,
+	}: PropertyOptions): boolean {
+		if (
+			this.showNoteProperties === showNoteProperties &&
+			sameFolderPaths(this.notePropertyExceptions, notePropertyExceptions)
+		) {
+			return false;
+		}
+		this.showNoteProperties = showNoteProperties;
+		this.notePropertyExceptions = notePropertyExceptions;
+		return true;
 	}
 
 	/** Apply saved layout options and report whether they change the visible selection. */
@@ -434,6 +464,7 @@ export class LayoutSession {
 		imagePreviews = this.imagePreviews,
 		fileSortOrder = this.fileSortOrder,
 		showNoteProperties = this.showNoteProperties,
+		notePropertyExceptions = this.notePropertyExceptions,
 	}: Partial<LayoutOptions> = {}): boolean {
 		const confirmed = this.layoutAnchor?.matches(this);
 		const pathsChanged =
@@ -448,18 +479,19 @@ export class LayoutSession {
 		}
 		const sortChanged = this.fileSortOrder !== fileSortOrder;
 		const imagesChanged = this.imagePreviews !== imagePreviews;
-		const propertiesChanged =
-			this.showNoteProperties !== showNoteProperties;
+		const propertiesChanged = this.selectProperties({
+			showNoteProperties,
+			notePropertyExceptions,
+		});
 		this.fileSortOrder = fileSortOrder;
 		this.imagePreviews = imagePreviews;
-		this.showNoteProperties = showNoteProperties;
 		if (confirmed && !this.layoutAnchor?.matches(this)) {
 			this.layoutAnchor = undefined;
 		}
 		if (
 			sortChanged ||
 			propertiesChanged ||
-			(this.showNoteProperties && (foldersChanged || gridChanged))
+			(this.hasProperties && (foldersChanged || gridChanged))
 		) {
 			this.syncWorkerSnapshot();
 		}
@@ -485,7 +517,7 @@ export class LayoutSession {
 		this.revealedFolders = this.appliedReveals;
 		if (
 			this.updateVisibleFolders() &&
-			this.showNoteProperties &&
+			this.hasProperties &&
 			this.summaries.size
 		) {
 			this.syncWorkerSnapshot();
@@ -532,7 +564,7 @@ export class LayoutSession {
 	}
 
 	private refreshReveals(foldersChanged: boolean): Promise<void> {
-		if (foldersChanged && this.showNoteProperties && this.summaries.size) {
+		if (foldersChanged && this.hasProperties && this.summaries.size) {
 			this.syncWorkerSnapshot();
 		}
 		const fit = this.queuedFit || Boolean(this.flight?.fit);
@@ -566,6 +598,7 @@ export class LayoutSession {
 		pathChanges: readonly GraphPathChange[],
 		summaries: ReadonlyMap<string, NotePropertySummary>,
 		recoveredDeadlines: boolean,
+		properties?: PropertyOptions,
 	): Promise<void> {
 		if (this.disposed) {
 			return Promise.resolve();
@@ -574,7 +607,13 @@ export class LayoutSession {
 			this.pathChanges.push(...pathChanges);
 			this.invalidateTransientTargets(pathChanges);
 		}
-		if (this.snapshot !== next || this.summaries !== summaries) {
+		const propertiesChanged =
+			properties && this.selectProperties(properties);
+		if (
+			propertiesChanged ||
+			this.snapshot !== next ||
+			this.summaries !== summaries
+		) {
 			this.summaries = summaries;
 			if (this.snapshot !== next) {
 				this.snapshot = next;
@@ -586,7 +625,7 @@ export class LayoutSession {
 			// A late deadline can grow a fitted folder after the toggle's anchor was consumed.
 			if (
 				recoveredDeadlines &&
-				this.showNoteProperties &&
+				this.hasProperties &&
 				previous !== this.workerSnapshot &&
 				this.fittedPins.length
 			) {
@@ -664,15 +703,17 @@ export class LayoutSession {
 
 	/** Repeat per-window measurements without resetting the camera or search. */
 	async refreshCardSizes(): Promise<void> {
-		if (
-			this.disposed ||
-			!this.showNoteProperties ||
-			!this.snapshot ||
-			!this.summaries.size
-		) {
+		if (this.disposed || !this.snapshot) {
 			return;
 		}
-		this.syncWorkerSnapshot();
+		const wrapped = this.scene.measureFoldedTitles(this.visibleFolded);
+		const changed = !sameFolderPaths(wrapped, this.wrappedFolders);
+		this.wrappedFolders = wrapped;
+		if (this.hasProperties && this.summaries.size) {
+			this.syncWorkerSnapshot();
+		} else if (!changed) {
+			return;
+		}
 		await this.requestLayout(
 			this.queuedFit || Boolean(this.flight?.fit),
 			false,
@@ -685,7 +726,7 @@ export class LayoutSession {
 		if (!next) {
 			return;
 		}
-		if (this.showNoteProperties && this.summaries.size) {
+		if (this.hasProperties && this.summaries.size) {
 			// Canonical folder paths put every parent before its descendants.
 			const hidden = new Set(this.visibleFolded);
 			if (hidden.size) {
@@ -699,7 +740,13 @@ export class LayoutSession {
 			for (const path of this.visibleCollapsed) {
 				hidden.add(path);
 			}
-			if (this.grid.rootCollapsed) {
+			const enabled = propertyModeFor(this);
+			for (const path of next.folders) {
+				if (!enabled(path)) {
+					hidden.add(path);
+				}
+			}
+			if (this.grid.rootCollapsed || !this.showNoteProperties) {
 				hidden.add("/");
 			}
 			next = this.scene.measureCards(next, this.summaries, hidden);
@@ -734,10 +781,15 @@ export class LayoutSession {
 			sameGridPreferences(selection.grid, this.grid) &&
 			selection.showNoteProperties === this.showNoteProperties &&
 			sameFolderPaths(
+				selection.notePropertyExceptions,
+				this.notePropertyExceptions,
+			) &&
+			sameFolderPaths(
 				selection.visibleCollapsed,
 				this.visibleCollapsed,
 			) &&
 			sameFolderPaths(selection.visibleFolded, this.visibleFolded) &&
+			sameFolderPaths(selection.wrappedFolders, this.wrappedFolders) &&
 			samePreferences(selection.preferences, this.desired)
 		);
 	}
@@ -782,10 +834,12 @@ export class LayoutSession {
 			foldedFolders: this.foldedFolders,
 			visibleCollapsed: this.visibleCollapsed,
 			visibleFolded: this.visibleFolded,
+			wrappedFolders: this.wrappedFolders,
 			grid: this.grid,
 			imagePreviews: this.imagePreviews,
 			fileSortOrder: this.fileSortOrder,
 			showNoteProperties: this.showNoteProperties,
+			notePropertyExceptions: this.notePropertyExceptions,
 			fit,
 			cameraRevision: this.cameraRevision,
 			settled: Promise.resolve(),
@@ -803,6 +857,8 @@ export class LayoutSession {
 				selection.grid,
 				selection.preferences.gridColumns,
 				selection.visibleFolded,
+				selection.notePropertyExceptions,
+				selection.wrappedFolders,
 			)
 			.then((layout) => {
 				if (this.flight !== selection) {

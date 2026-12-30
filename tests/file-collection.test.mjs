@@ -268,11 +268,17 @@ test("only adding or removing visible properties changes the layout snapshot", (
 	assert.equal(latest().data, initial.data);
 	assert.equal(initial.summaries.get(note.path).status, "Draft");
 	assert.deepEqual(structuredClone(latest().summaries.get(note.path)), {
+		names: { status: "Status", deadline: "Deadline" },
 		status: "false",
 		type: "0",
 		deadline: "До пятницы",
 		tags: ["#one", "#two"],
 	});
+
+	cache.frontmatter = { ...cache.frontmatter, Tags: cache.frontmatter.tags };
+	delete cache.frontmatter.tags;
+	emit("changed", note);
+	assert.equal(latest().summaries.get(note.path).names.tags, "Tags");
 
 	cache.frontmatter = {
 		status: ["Done"],
@@ -282,6 +288,41 @@ test("only adding or removing visible properties changes the layout snapshot", (
 	emit("changed", note);
 	assert.equal(latest().summaries.size, 0);
 	assert.ok(latest().data.notes.every((file) => !file.hasNoteProperties));
+});
+
+test("local properties filter cache reads and discard a late deadline after a move", async (t) => {
+	const a = new TFolder("A"),
+		b = new TFolder("A/B");
+	const file = new TFile("A/one.md", a);
+	const cache = {
+		frontmatter: {
+			status: "Draft",
+			deadline: new Date("2027-01-01T04:30:00Z"),
+		},
+	};
+	const { source, emit, reads, latest } = propertyFixture(
+		t,
+		[file, new TFile("A/B/two.md", b), new TFile("root.md")],
+		{ getFileCache: () => cache },
+	);
+	source.setNotePropertiesEnabled(false, ["A"]);
+	assert.deepEqual([...latest().summaries.keys()], ["A/one.md"]);
+	assert.equal(reads.length, 1);
+	file.parent = b;
+	file.path = "A/B/one.md";
+	emit("rename", file, "A/one.md");
+	reads[0].resolve("---\ndeadline: 2026-12-31T23:30:00-05:00\n---");
+	await nextTurn();
+	assert.equal(latest().summaries.size, 0);
+	assert.equal(latest().recovered, false);
+	cache.frontmatter = { status: "Done" };
+	emit("changed", file, "", cache);
+	source.setNotePropertiesEnabled(false, ["A/B"]);
+	assert.equal(latest().summaries.get(file.path).status, "Done");
+	source.setNotePropertiesEnabled(true, ["A/B"]);
+	assert.deepEqual([...latest().summaries.keys()], ["root.md"]);
+	source.setNotePropertiesEnabled(false);
+	assert.equal(latest().summaries.size, 0);
 });
 
 function deadlineFixture(t, count = 1) {

@@ -2,60 +2,55 @@ import type { Translate } from "../i18n";
 import {
 	levels,
 	modes,
-	selectionPatch,
+	searchMode,
 	weightLimits,
-	profileKeys,
-	profiles,
-	blends,
+	defaultAiSearch,
+	blendsResults,
 	usesModel,
-	sameAiOptions,
 	type AiSearchPreferences,
 	type ChangeAiSearch,
 } from "../settings/ai-search";
+import type { FieldHelp } from "./ai-help";
 import { GraphDom } from "./dom";
 
-export function profileOf(p: AiSearchPreferences) {
-	return (
-		profileKeys.find((key) => sameAiOptions(p, profiles[key])) ?? "custom"
-	);
-}
-export function disabledField(
-	p: AiSearchPreferences,
-	key: "aiWeight" | "aiStrictness" | "aiExact",
-) {
-	if (key === "aiWeight") {
-		return !blends(p);
+type HintTarget = HTMLElement | ((hint: string) => void);
+
+/** The panel has dedicated help buttons. Obsidian settings keep native titles. */
+export function setAiHint(control: HTMLElement, row: HintTarget, hint: string) {
+	if (typeof row === "function") {
+		row(hint);
+		return;
 	}
-	return (
-		!usesModel(p) || (key === "aiExact" && p.aiSearchMode === "fallback")
-	);
+	row.title = hint;
+	control.title = hint;
+	control.setAttribute("aria-description", hint);
 }
 
-/** Keep both forms' choices in place while translating an active settings draft. */
-export function bindAiOptions(
+/** Update option labels and the selected mode's explanation without replacing the select. */
+export function bindAiMode(
 	select: HTMLSelectElement,
-	key: "aiProfile" | "aiMode",
+	row: HintTarget,
 	t: Translate,
 ) {
-	const choices =
-		key === "aiProfile" ? [...profileKeys, "custom" as const] : modes;
-	const entries = choices.map((value) => {
+	const entries = modes.map((value) => {
 		const option = GraphDom.mount(select, "option", "");
 		option.value = value;
-		option.disabled = value === "custom";
 		return { option, value };
 	});
-	return () => {
-		select.setAttribute("aria-label", t(key));
+	return (mode: AiSearchPreferences["aiSearchMode"]) => {
+		select.setAttribute("aria-label", t("aiMode"));
 		for (const { option, value } of entries) {
 			option.textContent = t(value);
+			option.title = t(`${value}Hint`);
 		}
+		setAiHint(select, row, t(`${mode}Hint`));
 	};
 }
 
 /** A drag is a local draft. Never commit an event delivered after a scope or value change. */
 export function bindAiRange(
 	input: HTMLInputElement,
+	row: HintTarget,
 	output: HTMLOutputElement,
 	key: "aiWeight" | "aiStrictness",
 	t: Translate,
@@ -64,6 +59,7 @@ export function bindAiRange(
 ) {
 	const weight = key === "aiWeight";
 	input.type = "range";
+	input.classList.add("gg-ai-range");
 	input.min = String(weight ? weightLimits.min : 0);
 	input.max = String(weight ? weightLimits.max : levels.length - 1);
 	input.step = String(weight ? weightLimits.step : 1);
@@ -72,6 +68,10 @@ export function bindAiRange(
 	let draft: { scope: number; base: number; changed: boolean } | undefined;
 	let cancelled = false;
 	const show = () => {
+		const fraction =
+			(input.valueAsNumber - Number(input.min)) /
+			(Number(input.max) - Number(input.min));
+		input.style.setProperty("--gg-range-fill", fraction * 100 + "%");
 		output.value = weight
 			? input.value + "%"
 			: t(levels[input.valueAsNumber]!);
@@ -151,7 +151,8 @@ export function bindAiRange(
 			: levels.indexOf(p.aiSearchStrictness);
 		scope = revision;
 		base = value;
-		input.disabled = locked || disabledField(p, key);
+		input.disabled =
+			locked || (weight ? p.aiSearchMode !== "hybrid" : !usesModel(p));
 		if (
 			draft &&
 			(draft.scope !== scope || draft.base !== base || input.disabled)
@@ -162,7 +163,12 @@ export function bindAiRange(
 			input.valueAsNumber = value;
 		}
 		input.setAttribute("aria-label", t(key));
-		input.title = t(weight ? "aiWeightHint" : "aiStrictHint");
+		const hint = !weight
+			? "aiStrictHint"
+			: p.aiSearchMode === "hybrid"
+				? "aiWeightHint"
+				: "aiWeightUnavailable";
+		setAiHint(input, row, t(hint));
 		show();
 	};
 }
@@ -172,58 +178,19 @@ export function createAiSettings(
 	parent: HTMLElement,
 	t: Translate,
 	change: ChangeAiSearch,
+	field: FieldHelp,
 ) {
-	const section = GraphDom.mount(
-		parent,
-		"details",
-		"gg-settings-section gg-ai-settings",
-	);
-	const header = GraphDom.mount(section, "summary", "gg-settings-heading");
-	const title = GraphDom.mount(header, "span", "");
-	const summary = GraphDom.mount(header, "span", "gg-ai-profile-summary");
-	const body = GraphDom.mount(section, "div", "gg-ai-fields");
+	const body = GraphDom.mount(parent, "div", "gg-ai-settings gg-ai-fields");
 	const note = GraphDom.mount(body, "p", "gg-ai-hint");
-	let current: AiSearchPreferences = profiles.balanced,
+	let current: AiSearchPreferences = defaultAiSearch,
 		scope = 0,
-		locked = false,
-		fullText = true,
-		enabled = false;
-	const bindings: ((profile: ReturnType<typeof profileOf>) => void)[] = [];
-	function dropdown(key: "aiProfile" | "aiMode") {
-		const row = GraphDom.mount(body, "label", "gg-ai-field");
-		const label = GraphDom.mount(row, "span", "");
-		const select = GraphDom.mount(row, "select", "dropdown gg-" + key);
-		const localize = bindAiOptions(select, key, t);
-		bindings.push((profile) => {
-			label.textContent = t(key);
-			localize();
-			select.value = key === "aiProfile" ? profile : current.aiSearchMode;
-			select.disabled = locked;
-		});
-		select.addEventListener("change", () => {
-			const patch = selectionPatch(key, select.value);
-			if (patch) {
-				change(patch, scope);
-			}
-		});
-	}
-	dropdown("aiProfile");
-	dropdown("aiMode");
-	for (const key of ["aiWeight", "aiStrictness"] as const) {
-		const row = GraphDom.mount(body, "label", "gg-ai-field");
-		const label = GraphDom.mount(row, "span", "");
-		const output = GraphDom.mount(row, "output", "");
-		const input = GraphDom.mount(row, "input", "gg-" + key);
-		const bind = bindAiRange(input, output, key, t, change);
-		const hint = GraphDom.mount(row, "span", "gg-ai-hint");
-		bindings.push(() => {
-			label.textContent = t(key);
-			bind(current, scope, locked);
-			hint.textContent = input.title;
-		});
-	}
+		editable = true,
+		modelEnabled = false,
+		fullText = true;
+	const bindings: ((locked: boolean) => void)[] = [];
+	const exactRow = GraphDom.mount(body, "div", "gg-ai-exact-row");
 	const exact = GraphDom.mount(
-		body,
+		exactRow,
 		"button",
 		"gg-settings-switch gg-ai-exact",
 	);
@@ -232,49 +199,63 @@ export function createAiSettings(
 	exact.addEventListener("click", () =>
 		change({ aiSearchPreferExact: !current.aiSearchPreferExact }, scope),
 	);
-	const reset = GraphDom.mount(body, "button", "gg-ai-reset");
-	reset.type = "button";
-	reset.addEventListener("click", () => change(profiles.balanced, scope));
-	function refresh() {
-		const profile = profileOf(current);
-		title.textContent = t("aiSettings");
-		summary.textContent = t(profile);
-		note.hidden = fullText && enabled;
-		note.textContent = t(fullText ? "aiNeedModel" : "aiNeedText");
-		for (const bind of bindings) {
-			bind(profile);
+	const exactHint = field(exact, "aiExact");
+	const modeRow = GraphDom.mount(body, "div", "gg-ai-field");
+	const select = GraphDom.mount(modeRow, "select", "dropdown gg-aiMode");
+	const localize = bindAiMode(select, field(select, "aiMode"), t);
+	select.addEventListener("change", () => {
+		const mode = searchMode(select.value);
+		if (mode && !select.disabled) {
+			change({ aiSearchMode: mode }, scope);
 		}
-		exact.disabled = locked || disabledField(current, "aiExact");
+	});
+	for (const key of ["aiWeight", "aiStrictness"] as const) {
+		const row = GraphDom.mount(body, "div", "gg-ai-field");
+		const output = GraphDom.mount(row, "output", "");
+		const input = GraphDom.mount(row, "input", "gg-" + key);
+		const bind = bindAiRange(
+			input,
+			field(input, key),
+			output,
+			key,
+			t,
+			change,
+		);
+		bindings.push((locked) => bind(current, scope, locked));
+	}
+	function refresh() {
+		const locked = !editable || !modelEnabled;
+		localize(current.aiSearchMode);
+		select.value = current.aiSearchMode;
+		select.disabled = locked;
+		note.hidden = modelEnabled && (fullText || !usesModel(current));
+		note.textContent = t(modelEnabled ? "aiNeedText" : "aiDisabled");
+		for (const bind of bindings) {
+			bind(locked);
+		}
+		exact.disabled = locked || !blendsResults(current);
 		exact.setAttribute("aria-checked", String(current.aiSearchPreferExact));
-		exact.title = t("aiExactHint");
-		exact.textContent = t("aiExact");
-		reset.textContent = t("aiReset");
-		reset.disabled = locked;
+		exactHint(t("aiExactHint"));
 	}
 	return {
 		refresh,
-		setActive(active: boolean) {
-			enabled = active;
-			note.hidden = fullText && enabled;
-		},
-		sync(
-			p: AiSearchPreferences,
-			revision: number,
-			text: boolean,
-			active: boolean,
-		) {
+		sync(p: AiSearchPreferences, revision: number, text: boolean) {
 			current = p;
 			scope = revision;
 			fullText = text;
-			enabled = active;
 			refresh();
 		},
 		editable(value: boolean) {
-			if (locked === !value) {
-				return;
+			if (editable !== value) {
+				editable = value;
+				refresh();
 			}
-			locked = !value;
-			refresh();
+		},
+		setModelEnabled(value: boolean) {
+			if (modelEnabled !== value) {
+				modelEnabled = value;
+				refresh();
+			}
 		},
 	};
 }

@@ -47,7 +47,7 @@ export class GraphViewport {
 	}
 	resize(requestFit = false): void {
 		this.fitPending ||= requestFit;
-		if (this.fitPending && !this.scene.cardMeasurer.needsMeasure) {
+		if (this.fitPending && !this.scene.needsMeasure) {
 			this.fit();
 		}
 	}
@@ -629,7 +629,7 @@ export class GraphViewport {
 					event.defaultPrevented ||
 					event.button !== 0 ||
 					target.closest(
-						".gg-note, .gg-folder-toggle, .gg-folder-grid-toggle, .gg-folder-pin-box",
+						".gg-note, .gg-folder-toggle, .gg-folder-grid-toggle, .gg-folder-properties-toggle, .gg-folder-pin-box",
 					)
 				) {
 					return;

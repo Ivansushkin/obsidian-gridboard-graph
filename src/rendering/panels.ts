@@ -1,4 +1,5 @@
 import type { Translate } from "../i18n";
+import type { ChangeAiSearch } from "../settings/ai-search";
 import type { AiActions } from "../ai/manager";
 import { aiIcon, createAiPanel } from "./ai-panel";
 import type { GraphDom } from "./dom";
@@ -17,6 +18,9 @@ interface Panel {
 /** Keep panel visibility independent of whether the current release has been read. */
 export class GraphPanels {
 	readonly settings: Panel;
+	get aiSearch() {
+		return this.aiContent.search;
+	}
 	private readonly shortcuts: Panel;
 	private readonly ai: Panel;
 	private readonly aiContent: ReturnType<typeof createAiPanel>;
@@ -51,6 +55,7 @@ export class GraphPanels {
 		private readonly settingsChanged: (open: boolean) => void,
 		private readonly dismissRelease?: () => Promise<void> | void,
 		ai?: AiActions,
+		changeAiSearch?: ChangeAiSearch,
 	) {
 		const container = dom.html("div", "gg-right-panels", buttons);
 		const create = (
@@ -185,7 +190,15 @@ export class GraphPanels {
 			searchPanel,
 		);
 		this.ai.toggle.append("AI");
-		this.aiContent = createAiPanel(dom, this.ai, t, signal, ai);
+		this.aiContent = createAiPanel(
+			dom,
+			this.ai,
+			t,
+			signal,
+			ai,
+			changeAiSearch,
+			() => this.select(undefined),
+		);
 		searchPanel.addEventListener(
 			"focusin",
 			(event) => {
@@ -321,6 +334,9 @@ export class GraphPanels {
 		reason: "user" | "outside" | "sync" = "user",
 	): void {
 		const previous = this.active;
+		if (previous === this.ai && this.aiContent.locked()) {
+			return;
+		}
 		const dismiss =
 			previous === this.release && reason !== "sync"
 				? this.autoVersion
@@ -355,9 +371,12 @@ export class GraphPanels {
 		if (next && reason === "user") {
 			next.element.scrollTop = 0;
 			next.body.scrollTop = 0;
-			const focus = next.element.querySelector<HTMLElement>(
-				'input:enabled:not([aria-disabled="true"]), button:not(.gg-panel-close):enabled:not([aria-disabled="true"]), summary, [tabindex="0"]',
-			);
+			const focus =
+				next === this.ai
+					? this.aiContent.currentTab()
+					: next.element.querySelector<HTMLElement>(
+							'input:enabled:not([aria-disabled="true"]), button:not(.gg-panel-close):enabled:not([aria-disabled="true"]), summary, [tabindex="0"]',
+						);
 			focus?.focus({ preventScroll: focus.tagName !== "SUMMARY" });
 		} else if (!next && (reason === "user" || hadFocus)) {
 			previous?.toggle.focus({ preventScroll: true });

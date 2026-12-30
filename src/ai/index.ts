@@ -1,7 +1,7 @@
+import type { FeatureModel } from "./features";
 import { isSemanticFile } from "./documents";
-import { DIMENSIONS } from "./manifest";
 import type { SearchDocument } from "../search/types";
-import { SemanticClient, type VectorEntry } from "./client";
+import type { SemanticClient, VectorEntry } from "./client";
 import type { SemanticCache } from "./cache";
 import type { AiManager } from "./manager";
 
@@ -9,71 +9,112 @@ type Reader = (
 	path: string,
 	stamp: string,
 ) => Promise<SearchDocument | undefined>;
+interface Preparation {
+	version: number;
+	stamps: Map<string, string>;
+	buffer: Map<string, SearchDocument>;
+	read: Reader;
+	current: () => boolean;
+}
 
-/** Keep one worker per vault session. Only paths and file stamps survive a batch in the UI. */
+function compatible(entry: VectorEntry, dimensions: number) {
+	const { vector, passages, scales } = entry;
+	return (
+		Object.hasOwn(entry, "vector") &&
+		(vector === undefined ||
+			(vector instanceof Float32Array &&
+				vector.length === dimensions &&
+				vector.every(Number.isFinite))) &&
+		((passages === undefined && scales === undefined) ||
+			(passages instanceof Int8Array &&
+				scales instanceof Float32Array &&
+				scales.length > 1 &&
+				scales.length * dimensions === passages.length &&
+				scales.every((x) => Number.isFinite(x) && x >= 0)))
+	);
+}
+
+/** A session owns preparation. Views may query the confirmed portion while new data arrives. */
 export class SemanticIndex {
 	readonly client: SemanticClient;
+	private readonly model: FeatureModel;
 	private readonly owner = crypto.randomUUID();
 	private readonly indexed = new Map<string, string>();
-	private loaded = false;
-	private pending?: Promise<void>;
-	private stopped = false;
-	private timer?: number;
-	private showProgress = false;
-	private restored: VectorEntry[] = [];
+	private readonly lifetime = new AbortController();
+	private loading?: Promise<void>;
+	private canRestore = false;
+	private queued?: Preparation;
+	private active?: Preparation;
 	private version = -1;
 	private incomplete = false;
-	private invalid: Set<string> | undefined = new Set();
-	ready(version: number) {
-		return this.version === version && !this.incomplete && !this.stopped;
-	}
-
+	private readonly invalid = new Set<string>();
+	private readonly inFlight = new Set<string>();
+	private lastUpdate = -Infinity;
 	constructor(
 		private readonly manager: AiManager,
 		private readonly id: string,
 		private cache: SemanticCache | undefined,
 		private readonly policy: string,
 		private readonly failed: (index: SemanticIndex) => void,
+		private readonly notify: () => void = () => {},
 	) {
-		this.client = new SemanticClient(
-			() => failed(this),
-			(kind) =>
-				this.stopped ? undefined : manager.beginActivity(kind, id),
-		);
+		this.model = manager.models.search;
+		this.client = this.model.createClient(manager, id, () => failed(this));
 	}
 
-	/** Preparation is serialized. Only a successful load can be reused by the next version. */
+	ready(version: number) {
+		return (
+			!this.pendingFor(version) &&
+			!this.incomplete &&
+			!this.lifetime.signal.aborted
+		);
+	}
+	partial() {
+		return this.incomplete;
+	}
+	pendingFor(version: number) {
+		return !!this.active || version !== this.version;
+	}
+
 	private async load() {
-		const [, entries] = await Promise.all([
-			this.manager.loadVerified(this.id).then((bundle) => {
-				if (!this.stopped) {
+		const profile = JSON.stringify([
+			this.model.revision,
+			this.model.encoding,
+		]);
+		const [, restore] = await Promise.all([
+			this.model.load(this.manager, this.id).then((bundle) => {
+				if (!this.lifetime.signal.aborted) {
 					return this.client.load(bundle);
 				}
 				return undefined;
 			}),
-			this.cache?.open(this.id, this.policy, this.owner).catch(() => {
-				this.cache = undefined;
-				return [];
-			}),
+			this.cache
+				?.open(this.id, this.policy, this.owner, profile)
+				.catch(() => {
+					this.cache = undefined;
+					return false;
+				}),
 		]);
-		this.restored = entries ?? [];
-		this.loaded = true;
+		this.canRestore = !!restore;
 	}
 
 	invalidate(paths: string[]) {
-		void this.client.remove(paths).catch(() => {
-			this.version = -1;
-		});
 		for (const path of paths) {
-			this.invalid?.add(path);
+			if (this.cache) {
+				this.invalid.add(path);
+			}
+			this.inFlight.delete(path);
 			this.indexed.delete(path);
 		}
+		this.version = -1;
+		void this.client.remove(paths).catch(() => {
+			if (!this.lifetime.signal.aborted) {
+				this.failed(this);
+			}
+		});
 	}
-	private report(done: number, total: number) {
-		if (this.showProgress && !this.stopped) {
-			this.manager.progress({ done, total });
-		}
-	}
+
+	/** Wait only for model readiness. An update during a pass replaces the queued snapshot. */
 	async sync(
 		version: number,
 		stamps: Map<string, string>,
@@ -82,187 +123,192 @@ export class SemanticIndex {
 		current: () => boolean,
 		signal: AbortSignal,
 	) {
-		// A tab may stop waiting, but the running preparation belongs to the vault.
-		while (this.pending) {
-			await this.pending;
-			if (this.version === version || signal.aborted) {
-				return;
-			}
-		}
 		if (
 			signal.aborted ||
-			this.ready(version) ||
 			!current() ||
-			this.stopped
+			this.lifetime.signal.aborted ||
+			this.ready(version)
 		) {
 			return;
 		}
-		this.version = -1;
-		this.timer = window.setTimeout(() => {
-			if (this.stopped || !current()) {
-				return;
-			}
-			this.showProgress = true;
-			this.report(
-				0,
-				[...stamps].filter(([path, stamp]) =>
-					isSemanticFile(path, stamp !== "folder"),
-				).length,
-			);
-		}, 250);
-		this.pending = this.prepare(stamps, buffer, read, current)
-			.then(
-				() => {
-					if (!this.stopped && current()) {
-						this.version = version;
-						this.manager.progress(
-							this.incomplete ? "partial" : "ready",
-						);
-					}
-				},
-				() => {
-					if (!this.stopped && current()) {
-						this.failed(this);
-					}
-				},
-			)
-			.finally(() => {
-				window.clearTimeout(this.timer);
-				this.pending = undefined;
-				this.showProgress = false;
-				if (!current() && !this.stopped) {
-					this.manager.progress("idle");
-				}
-			});
-		await this.pending;
-	}
-	private async prepare(
-		stamps: Map<string, string>,
-		buffer: Map<string, SearchDocument>,
-		read: Reader,
-		current: () => boolean,
-	) {
-		if (!this.loaded) {
-			await this.load();
-		}
-		if (this.stopped || !current()) {
+		await (this.loading ??= this.load());
+		if (!current() || this.lifetime.signal.aborted || this.ready(version)) {
 			return;
 		}
-		const valid = (path: string, stamp: string) =>
-			isSemanticFile(path, stamp !== "folder") &&
-			stamps.get(path) === stamp;
-		const removed: string[] = [];
-		const restored = this.restored.filter((entry) => {
-			const { path, stamp, vector } = entry;
-			if (this.invalid?.has(path)) {
-				return false;
+		const next = { version, stamps, buffer, read, current };
+		if (this.active) {
+			if (this.active.version !== version) {
+				this.queued = next;
 			}
-			if (
-				!valid(path, stamp) ||
-				// A verified document with no encodable tokens has an explicit undefined vector.
-				!Object.hasOwn(entry, "vector") ||
-				(vector !== undefined &&
-					(!(vector instanceof Float32Array) ||
-						vector.length !== DIMENSIONS ||
-						!vector.every(Number.isFinite)))
-			) {
-				removed.push(path);
-				return false;
+			return;
+		}
+		void this.run(next).catch(() => {
+			if (!this.lifetime.signal.aborted && current()) {
+				this.failed(this);
 			}
-			return true;
 		});
-		this.restored = [];
-		this.invalid = undefined;
-		if (restored.length) {
-			await this.client.restore(restored);
-			if (this.stopped || !current()) {
+	}
+
+	private async run(first: Preparation) {
+		this.active = first;
+		while (this.active) {
+			const job: Preparation = this.active;
+			if (!job.current() || this.lifetime.signal.aborted) {
 				return;
 			}
-			for (const { path, stamp } of restored) {
-				this.indexed.set(path, stamp);
+			this.incomplete = false;
+			await this.prepare(job);
+			if (!job.current() || this.lifetime.signal.aborted) {
+				return;
 			}
+			this.version = job.version;
+			this.active = this.queued;
+			this.queued = undefined;
 		}
+		this.manager.progress(this.incomplete ? "partial" : "ready");
+		this.notify();
+	}
+
+	private publish(total: number) {
+		const now = performance.now();
+		if (now - this.lastUpdate >= 300) {
+			this.lastUpdate = now;
+			this.manager.progress({ done: this.indexed.size, total });
+			this.notify();
+		}
+	}
+
+	private async prepare({ stamps, buffer, read, current }: Preparation) {
+		const live = () => !this.lifetime.signal.aborted && current();
+		const missing: [string, string][] = [];
+		const removed: string[] = [];
 		for (const [path, stamp] of this.indexed) {
-			if (!valid(path, stamp)) {
-				this.indexed.delete(path);
+			if (stamps.get(path) !== stamp) {
 				removed.push(path);
 			}
 		}
 		if (removed.length) {
-			await this.client.remove(removed);
-			await this.cache?.invalidate(removed).catch(() => {
-				this.cache = undefined;
-			});
+			this.invalidate(removed);
 		}
-		const missing: [string, string][] = [];
-		let total = 0;
 		for (const [path, stamp] of stamps) {
-			if (!isSemanticFile(path, stamp !== "folder")) {
-				continue;
-			}
-			total++;
-			if (this.indexed.get(path) !== stamp) {
+			if (
+				isSemanticFile(path, stamp !== "folder") &&
+				stamp !== this.indexed.get(path)
+			) {
 				missing.push([path, stamp]);
 			}
 		}
-		for (let start = 0; start < missing.length; start += 32) {
-			const batch: { doc: SearchDocument; stamp: string }[] = [];
-			const end = Math.min(missing.length, start + 32);
-			for (let i = start; i < end; i += 4) {
-				if (this.stopped || !current()) {
+		const total = this.indexed.size + missing.length;
+		const valid = (path: string, stamp: string) =>
+			this.inFlight.has(path) && stamps.get(path) === stamp;
+		for (let start = 0; start < missing.length && live(); start += 128) {
+			const page = missing.slice(start, start + 128);
+			for (const [path] of page) {
+				this.inFlight.add(path);
+			}
+			if (this.canRestore && this.cache) {
+				const entries = await this.cache
+					.read(
+						this.owner,
+						page.map(([path]) => path),
+					)
+					.catch(() => {
+						this.cache = undefined;
+						return [];
+					});
+				if (!live()) {
 					return;
 				}
-				const rows = await Promise.all(
-					missing
-						.slice(i, Math.min(end, i + 4))
-						.map(async ([path, stamp]) => {
-							const doc =
-								buffer.get(path) ?? (await read(path, stamp));
-							buffer.delete(path);
-							return doc ? { doc, stamp } : undefined;
-						}),
+				const restore = entries.filter(
+					(entry) =>
+						!this.invalid.has(entry.path) &&
+						valid(entry.path, entry.stamp) &&
+						compatible(entry, this.model.encoding.dimensions),
 				);
-				for (const row of rows) {
-					if (row) {
-						batch.push(row);
+				if (restore.length) {
+					await this.client.restore(restore);
+					if (!live()) {
+						return;
 					}
+					for (const { path, stamp } of restore) {
+						if (valid(path, stamp)) {
+							this.indexed.set(path, stamp);
+							buffer.delete(path);
+						}
+					}
+					this.publish(total);
 				}
 			}
-			if (this.stopped || !current()) {
-				return;
-			}
-			if (!batch.length) {
-				continue;
-			}
-			const added = await this.client.add(batch);
-			if (this.stopped || !current()) {
-				return;
-			}
-			for (const { path, stamp } of added) {
-				this.indexed.set(path, stamp);
-			}
-			await this.cache?.save(this.owner, added).catch(() => {
-				this.cache = undefined;
-			});
-			if (this.stopped || !current()) {
-				return;
-			}
-			this.report(this.indexed.size, total);
-		}
-		buffer.clear();
-		if (!this.stopped && current()) {
-			// Missing stamps remain eligible for the next query, even without a vault event.
-			this.incomplete = this.indexed.size < total;
-			if (this.incomplete && !this.indexed.size) {
-				throw new Error(
-					"No documents could be read for semantic search",
+			const toSave: VectorEntry[] = [];
+			const needed = page.filter(
+				([path, stamp]) =>
+					valid(path, stamp) && this.indexed.get(path) !== stamp,
+			);
+			for (let i = 0; i < needed.length; i += 4) {
+				if (!live()) {
+					return;
+				}
+				await this.manager.scheduler.background(this.lifetime.signal);
+				const rows = await Promise.all(
+					needed.slice(i, i + 4).map(async ([path, stamp]) => {
+						if (!valid(path, stamp)) {
+							return;
+						}
+						const doc =
+							buffer.get(path) ?? (await read(path, stamp));
+						if (!valid(path, stamp)) {
+							return;
+						}
+						buffer.delete(path);
+						if (!doc) {
+							this.incomplete = true;
+							return;
+						}
+						return { doc, stamp };
+					}),
 				);
+				if (!live()) {
+					return;
+				}
+				const batch = rows
+					.filter((row) => row !== undefined)
+					.filter((row) => valid(row.doc.path, row.stamp));
+				if (!batch.length) {
+					continue;
+				}
+				const result = await this.client.add(batch);
+				if (!live()) {
+					return;
+				}
+				const added = result.filter(({ path, stamp }) =>
+					valid(path, stamp),
+				);
+				for (const { path, stamp } of added) {
+					this.indexed.set(path, stamp);
+					this.invalid.delete(path);
+				}
+				this.publish(total);
+				toSave.push(...added);
 			}
+			if (live() && this.cache && toSave.length) {
+				await this.cache
+					.save(
+						this.owner,
+						toSave.filter(({ path, stamp }) => valid(path, stamp)),
+					)
+					.catch(() => {
+						this.cache = undefined;
+					});
+			}
+			this.inFlight.clear();
+		}
+		if (this.incomplete && !this.indexed.size && !this.queued) {
+			throw new Error("No documents could be read for semantic search");
 		}
 	}
+
 	dispose() {
-		this.stopped = true;
-		window.clearTimeout(this.timer);
+		this.lifetime.abort();
 		this.client.dispose();
 	}
 }

@@ -128,6 +128,12 @@ const options = [
 		platform: "browser",
 		target: "es2022",
 		external: ["obsidian"],
+		banner: {
+			js:
+				"/*! yaml\n" +
+				readFileSync(resolve("node_modules/yaml/LICENSE"), "utf8") +
+				"\n*/",
+		},
 		logLevel: "info",
 		minify: !values.watch,
 		sourcemap: values.watch ? "inline" : false,

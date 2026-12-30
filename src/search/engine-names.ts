@@ -30,6 +30,7 @@ export function rankTargets(
 	terms: readonly SearchTerm[],
 	targets: Iterable<SearchTarget>,
 	content?: ReadonlyMap<string, number[]>,
+	proximity?: (path: string) => number,
 ): SearchHit[] {
 	if (!terms.length) {
 		return [];
@@ -44,6 +45,9 @@ export function rankTargets(
 			content?.get(target.path),
 		);
 		if (hit) {
+			if (proximity && !hit.partial && content?.has(hit.path)) {
+				hit.score += proximity(hit.path);
+			}
 			hits.push(hit);
 		}
 	}
@@ -60,6 +64,7 @@ function rankTarget(
 	const path = fold(target.path);
 	const label = fold(displayTitle(target));
 	let needsVerification = false;
+	let meaningful = false;
 	let covered = 0,
 		exact = 0,
 		weight = 0;
@@ -81,6 +86,13 @@ function rankTarget(
 		}
 		if (best) {
 			covered++;
+			// An isolated typo or a common connector cannot justify a partial result.
+			meaningful ||=
+				term.quoted ||
+				(best >= 150 &&
+					!/^(?:в|и|с|из|на|для|по|от|к|о|у|a|an|in|to|of|the|and|for)$/u.test(
+						term.text,
+					));
 			exact += Number(best >= EXACT * 100);
 			weight += best;
 		} else if (term.quoted) {
@@ -91,6 +103,9 @@ function rankTarget(
 		return undefined;
 	}
 	const partial = covered < terms.length;
+	if (partial && !meaningful) {
+		return undefined;
+	}
 	const titleBoost =
 		label === phrase || path === phrase
 			? 50
@@ -112,50 +127,57 @@ function rankTarget(
 	return hit;
 }
 
-type Range = [number, number];
+type Span = { start: number; end: number; term: number; precision: number };
+type Excerpt = { match: SearchMatch; score: number };
 
-/** Collapse overlaps from multiple matching rules into a single highlight. */
-function mergeRanges(ranges: Range[]): Range[] {
-	const merged: Range[] = [];
-	for (const pair of ranges.sort((a, b) => a[0] - b[0])) {
-		const last = merged.at(-1);
-		if (last && pair[0] < last[1]) {
-			last[1] = Math.max(last[1], pair[1]);
-		} else {
-			merged.push(pair);
-		}
-	}
-	return merged;
-}
-
-/** Keep all highlighted terms together where possible, and retain source offsets. */
-function excerpts(field: SearchField, spans: Range[]): SearchMatch[] {
-	if (field.kind === "name" || field.kind === "path") {
-		return [{ ...field, ranges: spans }];
-	}
-	const matches: SearchMatch[] = [];
+/** Score each excerpt on its own evidence, retaining offsets and merging overlaps. */
+function excerpts(field: SearchField, spans: Span[]): Excerpt[] {
+	const identity = field.kind === "name" || field.kind === "path";
+	spans.sort((a, b) => a.start - b.start);
+	const matches: Excerpt[] = [];
 	let i = 0;
 	while (i < spans.length) {
-		const start = spans[i]![0];
-		const from = Math.max(0, start - 48);
-		const ranges: Range[] = [];
-		let end = start;
-		while (i < spans.length && spans[i]![0] - start < 100) {
-			const [a, b] = spans[i++]!;
-			ranges.push([a - from, b - from]);
-			end = b;
+		const first = spans[i]!;
+		const from = identity ? 0 : Math.max(0, first.start - 48);
+		const ranges: SearchMatch["ranges"] = [];
+		let end = first.start;
+		let best = 0;
+		let multiple = false;
+		while (
+			i < spans.length &&
+			(identity ||
+				spans[i]!.start - first.start < 100 ||
+				spans[i]!.start < end)
+		) {
+			const span = spans[i++]!;
+			multiple ||= span.term !== first.term;
+			best = Math.max(best, span.precision);
+			const last = ranges.at(-1);
+			end = Math.max(end, span.end);
+			if (last && span.start - from < last[1]) {
+				last[1] = end - from;
+			} else {
+				ranges.push([span.start - from, end - from]);
+			}
 		}
 		// Supply two lines even when the match starts at the left edge.
-		const until = Math.max(end + 64, from + 144);
+		const until = identity
+			? field.text.length
+			: Math.min(
+					Math.max(end + 64, from + 144),
+					spans[i]?.start ?? Infinity,
+				);
 		matches.push({
-			...field,
-			text: field.text.slice(
-				from,
-				Math.min(until, spans[i]?.[0] ?? Infinity),
-			),
-			offset:
-				field.offset === undefined ? undefined : field.offset + from,
-			ranges,
+			match: {
+				...field,
+				text: field.text.slice(from, until),
+				offset:
+					field.offset === undefined
+						? undefined
+						: field.offset + from,
+				ranges,
+			},
+			score: best * 100 + fieldWeight[field.kind] + (multiple ? 8 : 0),
 		});
 	}
 	return matches;
@@ -173,12 +195,11 @@ export function searchMatches(
 		{ kind: "path", text: doc.path },
 		...doc.fields,
 	];
-	const entries: { match: SearchMatch; score: number }[] = [];
+	const entries: Excerpt[] = [];
 	const seen = new Set<string>();
 	for (const field of fields) {
 		const text = fold(field.text);
-		const spans: Range[] = [];
-		let best = 0;
+		const spans: Span[] = [];
 		const identity = field.kind === "name" || field.kind === "path";
 		for (const [i, term] of terms.entries()) {
 			visitMatches(text, term, identity, (start, end, precision) => {
@@ -203,25 +224,14 @@ export function searchMatches(
 					}
 					seen.add(key);
 				}
-				best = Math.max(best, precision);
-				spans.push([start, end]);
+				spans.push({ start, end, term: i, precision });
 			});
 		}
 		if (!spans.length) {
 			continue;
 		}
-		for (const match of excerpts(field, mergeRanges(spans))) {
-			if (
-				match.kind === "property" &&
-				match.label &&
-				match.text.startsWith(match.label + ":")
-			) {
-				match.label = undefined;
-			}
-			entries.push({
-				match,
-				score: best * 100 + fieldWeight[field.kind],
-			});
+		for (const entry of excerpts(field, spans)) {
+			entries.push(entry);
 		}
 	}
 	if (terms.some((term, i) => term.quoted && !scores[i])) {

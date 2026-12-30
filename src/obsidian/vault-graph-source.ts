@@ -8,6 +8,7 @@ import {
 	type CachedMetadata,
 	type TAbstractFile,
 } from "obsidian";
+import { propertyModeFor, sameFolderPaths } from "../settings/model";
 import { getFileType } from "../file-types";
 import { originalDates } from "../frontmatter-dates";
 import {
@@ -47,6 +48,10 @@ function sameSummary(
 	second: NotePropertySummary,
 ): boolean {
 	return (
+		first.names?.status === second.names?.status &&
+		first.names?.type === second.names?.type &&
+		first.names?.deadline === second.names?.deadline &&
+		first.names?.tags === second.names?.tags &&
 		first.status === second.status &&
 		first.type === second.type &&
 		first.deadline === second.deadline &&
@@ -64,6 +69,8 @@ export class VaultGraphSource {
 	private snapshot?: GraphData;
 	private readonly pathChanges: GraphPathChange[] = [];
 	private notePropertiesEnabled = false;
+	private notePropertyExceptions: readonly string[] = [];
+	private showPropertiesIn: (path: string) => boolean = () => false;
 	private summaries = new Map<string, NotePropertySummary>();
 	private frontmatterSummaries = new WeakMap<TFile, CachedSummary>();
 	private readonly deadlineQueue = new Map<TFile, CachedSummary>();
@@ -124,7 +131,7 @@ export class VaultGraphSource {
 			this.refresh = refresh;
 			const resolved = metadataCache.on("resolved", refresh);
 			const changed = metadataCache.on("changed", (file, data, cache) => {
-				if (this.notePropertiesEnabled) {
+				if (this.showPropertiesIn(file.parent?.path ?? "")) {
 					this.frontmatterSummaries.delete(file);
 					if (
 						cache?.frontmatter &&
@@ -164,12 +171,23 @@ export class VaultGraphSource {
 	}
 
 	/** Switch the vault's in-memory property projection with its confirmed preference. */
-	setNotePropertiesEnabled(enabled: boolean): void {
-		if (enabled === this.notePropertiesEnabled) {
+	setNotePropertiesEnabled(
+		enabled: boolean,
+		exceptions: readonly string[] = [],
+	): void {
+		if (
+			enabled === this.notePropertiesEnabled &&
+			sameFolderPaths(exceptions, this.notePropertyExceptions)
+		) {
 			return;
 		}
 		this.notePropertiesEnabled = enabled;
-		if (!enabled) {
+		this.notePropertyExceptions = exceptions;
+		this.showPropertiesIn = propertyModeFor({
+			showNoteProperties: enabled,
+			notePropertyExceptions: exceptions,
+		});
+		if (!enabled && !exceptions.length) {
 			this.clearSummaries();
 		}
 		if (this.listeners.size) {
@@ -279,6 +297,7 @@ export class VaultGraphSource {
 			}
 			this.deadlineQueue.delete(file);
 			if (
+				!this.showPropertiesIn(file.parent?.path ?? "") ||
 				this.frontmatterSummaries.get(file) !== entry ||
 				this.app.vault.getFileByPath(file.path) !== file
 			) {
@@ -308,6 +327,7 @@ export class VaultGraphSource {
 			return;
 		}
 		if (
+			!this.showPropertiesIn(file.parent?.path ?? "") ||
 			this.frontmatterSummaries.get(file) !== entry ||
 			this.app.vault.getFileByPath(file.path) !== file
 		) {
@@ -368,13 +388,19 @@ export class VaultGraphSource {
 			folders: vault.getAllFolders(false).map((folder) => folder.path),
 			notes: files.map((file) => {
 				const markdown = file.extension.toLowerCase() === "md";
-				const summary =
-					markdown && this.notePropertiesEnabled
-						? this.collectSummary(
-								file,
-								metadataCache.getFileCache(file),
-							)
-						: undefined;
+				const folder =
+					file.parent?.path === "/" ? "" : (file.parent?.path ?? "");
+				const enabled = markdown && this.showPropertiesIn(folder);
+				if (!enabled && this.frontmatterSummaries.has(file)) {
+					this.frontmatterSummaries.delete(file);
+					this.deadlineQueue.delete(file);
+				}
+				const summary = enabled
+					? this.collectSummary(
+							file,
+							metadataCache.getFileCache(file),
+						)
+					: undefined;
 				if (summary) {
 					summaries.set(file.path, summary);
 					summariesChanged ||=
@@ -387,10 +413,7 @@ export class VaultGraphSource {
 					ctime: file.stat?.ctime,
 					siblingIndex: siblingIndexes.get(file.path),
 					label: markdown ? file.basename : file.name,
-					folder:
-						file.parent?.path === "/"
-							? ""
-							: (file.parent?.path ?? ""),
+					folder,
 					hasNoteProperties: summary ? true : undefined,
 				};
 			}),

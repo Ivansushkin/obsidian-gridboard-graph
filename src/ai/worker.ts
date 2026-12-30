@@ -1,22 +1,59 @@
+import { PropertyRanker } from "./property-ranking";
 import { rankSemantic } from "./ranking";
-import { BlinkEncoder } from "./encoder";
-import { documentVector, bestExcerpt } from "./documents";
+import { createEncoder, type TextEncoderModel } from "./encoder";
+import { buildFeatures, bestExcerpt } from "./documents";
 import type { SemanticCommand, VectorEntry } from "./client";
 
 const index = new Map<string, VectorEntry>();
-let encoder: BlinkEncoder;
+let encoder: TextEncoderModel;
+let ranker: PropertyRanker;
+// A vault submits one batch at a time. Removals can arrive while a batch yields.
+const pending = new Set<string>();
+async function add({ docs }: Extract<SemanticCommand, { op: "add" }>) {
+	const result: VectorEntry[] = [];
+	let start = performance.now();
+	for (const { doc } of docs) {
+		pending.add(doc.path);
+	}
+	for (const { doc, stamp } of docs) {
+		const { path } = doc;
+		if (!pending.has(path)) {
+			continue;
+		}
+		const work = buildFeatures(encoder, doc);
+		let next = work.next();
+		while (!next.done && pending.has(path)) {
+			if (performance.now() - start >= 12) {
+				await new Promise<void>((resolve) => setTimeout(resolve, 0));
+				start = performance.now();
+			}
+			next = work.next();
+		}
+		if (next.done && pending.delete(path)) {
+			const entry = { path, stamp, ...next.value };
+			index.set(path, entry);
+			result.push(entry);
+		}
+	}
+	return result;
+}
+
 async function run(command: SemanticCommand) {
 	switch (command.op) {
 		case "load": {
-			const config = JSON.parse(
-				await command.bundle.get("tokenizer.json")!.text(),
-			) as object;
-			encoder = new BlinkEncoder(
-				config,
-				await command.bundle.get("model.safetensors")!.arrayBuffer(),
-			);
+			encoder = await createEncoder(command.encoding, command.bundle);
 			return;
 		}
+		case "propertyStart":
+			ranker = new PropertyRanker(encoder, command.options);
+			return;
+		case "propertyLearn":
+			for (const note of command.notes) {
+				ranker.add(note);
+			}
+			return;
+		case "propertySuggest":
+			return command.notes.map((note) => ranker.suggest(note));
 		case "restore":
 			for (const entry of command.entries) {
 				index.set(entry.path, entry);
@@ -25,22 +62,23 @@ async function run(command: SemanticCommand) {
 		case "remove":
 			for (const path of command.paths) {
 				index.delete(path);
+				pending.delete(path);
 			}
 			return;
 		case "add":
-			return command.docs.map(({ doc, stamp }) => {
-				const entry = {
-					path: doc.path,
-					stamp,
-					vector: documentVector(encoder, doc),
-				};
-				index.set(doc.path, entry);
-				return entry;
-			});
+			return add(command);
 		case "search":
-			return rankSemantic(encoder.encode(command.query), index.values());
+			return rankSemantic(
+				encoder.encode(command.query, "query"),
+				index.values(),
+			);
 		case "excerpt":
-			return bestExcerpt(encoder, command.doc, command.query);
+			return bestExcerpt(
+				encoder,
+				command.doc,
+				command.query,
+				command.passage,
+			);
 	}
 }
 self.onmessage = ({

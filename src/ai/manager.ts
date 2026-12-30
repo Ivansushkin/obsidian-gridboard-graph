@@ -1,3 +1,7 @@
+import { AnalysisScheduler } from "./scheduler";
+import { defaultModels } from "./features";
+import type { GenerateProperties, PropertySession } from "./property-types";
+import { generateProperties } from "./property-batch";
 import type { SettingsController } from "../settings/controller";
 import {
 	BLINK,
@@ -40,10 +44,11 @@ export type AiActivity = "idle" | "query" | "index";
 type ActivityListener = (activity: AiActivity) => void;
 
 export interface AiActions {
+	readonly models?: typeof defaultModels;
+	generateProperties?: GenerateProperties;
 	subscribeActivity?(listener: ActivityListener): () => void;
 	preview?: boolean;
 	retrySearch?(): void;
-	isEnabled?(): boolean;
 	subscribe(listener: (state: AiState) => void): () => void;
 	refresh(): void | (() => void);
 	install(): void;
@@ -64,6 +69,25 @@ const LOCK = "gridboard:ai";
 
 /** Own one installation per profile, independently of board and panel lifetimes. */
 export class AiManager implements AiActions {
+	readonly scheduler = new AnalysisScheduler();
+	readonly generateProperties: GenerateProperties = (
+		options,
+		signal,
+		progress,
+	) => {
+		const { id, phase } = this.state;
+		if (!this.createSession || !id || phase !== "enabled") {
+			throw new Error("Properties unavailable");
+		}
+		return generateProperties(
+			this,
+			id,
+			this.createSession(),
+			options,
+			signal,
+			progress,
+		);
+	};
 	private readonly activityListeners = new Set<ActivityListener>();
 	private readonly operations = {
 		index: new Set<symbol>(),
@@ -170,6 +194,8 @@ export class AiManager implements AiActions {
 	constructor(
 		private readonly settings: Settings,
 		private readonly download: Download,
+		private readonly createSession?: () => PropertySession,
+		readonly models = defaultModels,
 	) {
 		this.channel.onmessage = ({
 			data,

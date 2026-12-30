@@ -3,8 +3,18 @@ export const MODEL_URL =
 	"https://huggingface.co/minishlab/blink-multilingual-64M-int8";
 
 // The pinned INT8 table stores one byte per dimension.
+export const BLINK_ENCODING = {
+	adapter: "blink",
+	dimensions: 256,
+	version: 1,
+} as const;
+export type EncodingProfile = {
+	adapter: "blink";
+	dimensions: number;
+	version: number;
+};
 export const VOCABULARY = 250_000;
-export const DIMENSIONS = 256;
+export const DIMENSIONS = BLINK_ENCODING.dimensions;
 export const TABLE_BYTES = VOCABULARY * DIMENSIONS;
 export const TOKEN_LIMIT = 8192;
 

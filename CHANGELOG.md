@@ -1,5 +1,82 @@
 # Changelog
 
+## 1.9.0
+
+### Added
+
+- Local `tags` and `type` suggestions in AI → Properties (Beta) using the
+  existing Blink Multilingual installation. Analysis covers all Markdown
+  notes in the vault, including folded folders and search exclusions.
+  Full-text indexing is optional.
+- Independent value sources for each property. Automatic mode combines
+  vault values, extracted phrases and dictionaries. Suggestions can also
+  be restricted to existing values or a custom list.
+- Per-note language detection and a choice of 20 languages for new values.
+  Vault and custom list entries retain their original spelling.
+- Configurable tag limit with a default of five additions per note.
+  Duplicate checks include inline tags. Only missing or empty `type`
+  fields are eligible.
+- Preview with note excerpts, existing values, selection by note or value,
+  and separate lists of skipped notes and errors.
+- Selective YAML updates with file and content checks before each write.
+  Moved, replaced or edited notes and unsupported YAML are skipped.
+- Cancellation of analysis, writes and undo. Stopping a write preserves
+  completed changes. Session undo removes added tags and restores the
+  previous `type` unless edited manually. Retries cover pending files only.
+- Per-folder visibility settings for `status`, `type`, `deadline` and `tags`.
+  Overrides apply to direct child notes and reset when the global property
+  setting changes.
+
+#### Property ranking
+
+- Two-pass analysis collects existing values and usage examples before
+  scoring notes. Duplicate texts count once. Suggestions from the current
+  run do not affect subsequent scores.
+- Tag ranking combines topic similarity, section coverage and evidence
+  from up to eight similar notes. Each example splits its weight among
+  its tags. Ranking accounts for tag frequency across the vault.
+- Tag filtering discounts repeated template text and near synonyms, ignores
+  isolated numbers in tables and groups common Russian word forms.
+- Type scoring uses titles, headings, checkboxes, numbered steps and word
+  combinations. Weak or closely scored candidates leave `type` empty.
+
+### Changed
+
+- Split the AI panel into Search, Properties and Models. Moved AI search
+  controls from Graph settings to AI → Search. Plugin settings retain
+  the same controls.
+- Replaced search presets with Text and meaning (default), Text only and
+  Meaning only. Upgrades from Reorder only and When no matches migrate to
+  Text only. AI influence, strictness and exact-match settings are retained.
+- Updated both index formats. Indexes rebuild on demand using the installed
+  model. The semantic index now stores compact passage vectors alongside
+  whole-note vectors.
+- Semantic search scores overlapping passages of up to 80 words. The final
+  score is the higher of the whole-note score and a weighted average of
+  the best passage (85%) and the whole note (15%).
+- Hybrid search combines up to 20 text and 20 semantic matches using
+  weighted reciprocal ranks. Exact-match priority applies only to full
+  file and folder titles. The first two text results lose automatic priority.
+- Full-text search scores excerpts independently and favors nearby terms
+  in query order within the same field.
+- Extended matching for adjacent letter swaps, English and Russian word
+  forms and Russian keyboard layout errors. Filtered partial matches based
+  solely on common connecting words or weak typo matches.
+- Search results update incrementally during indexing. Active queries and
+  excerpt requests take priority over indexing and property analysis.
+- Moved folder controls below the folder name. Folded headers reserve a
+  second line only for wrapped names.
+- Property tooltips, search results and previews preserve the original
+  Obsidian property keys across interface languages.
+
+### Fixed
+
+- Fixed false prefix matches for identifiers with numeric suffixes
+  (`QA-128` and `QA-1280`).
+- Preserved significant symbols in searches for `C++` and `C#`.
+- Prevented stale search responses from restoring results for moved,
+  edited or replaced files.
+
 ## 1.8.0
 
 ### Added

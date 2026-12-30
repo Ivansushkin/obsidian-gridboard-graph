@@ -1,9 +1,19 @@
+import type { Bundle } from "./store";
+import type { EncodingProfile } from "./manifest";
 import { Tokenizer } from "@huggingface/tokenizers";
 import { DIMENSIONS, TABLE_BYTES, TOKEN_LIMIT } from "./manifest";
 
+export type EncodingRole = "query" | "document" | "label";
+/** Encoders return unit vectors in a shared space. Roles may have different tokenization. */
+export interface TextEncoderModel {
+	readonly dimensions: number;
+	readonly maxPassageChars?: number;
+	encode(text: string, role?: EncodingRole): Float32Array | undefined;
+}
+
 export function normalize(v: Float32Array) {
 	const length = Math.hypot(...v);
-	if (!length) {
+	if (!length || !Number.isFinite(length)) {
 		return undefined;
 	}
 	for (let i = 0; i < v.length; i++) {
@@ -13,15 +23,20 @@ export function normalize(v: Float32Array) {
 }
 
 export function similarity(a: Float32Array, b: Float32Array) {
+	if (a.length !== b.length) {
+		throw new Error("Incompatible embedding dimensions");
+	}
 	let score = 0;
-	for (let i = 0; i < DIMENSIONS; i++) {
+	for (let i = 0; i < a.length; i++) {
 		score += a[i]! * b[i]!;
 	}
 	return score;
 }
 
 /** Decode the pinned, verified INT8 table without expanding it to floating point. */
-export class BlinkEncoder {
+export class BlinkEncoder implements TextEncoderModel {
+	readonly dimensions = DIMENSIONS;
+	readonly maxPassageChars = TOKEN_LIMIT;
 	private readonly tokenizer: Tokenizer;
 	private readonly table: Int8Array;
 	constructor(config: object, bytes: ArrayBuffer) {
@@ -47,4 +62,24 @@ export class BlinkEncoder {
 		}
 		return normalize(v);
 	}
+}
+
+/** The worker only accepts built-in providers and a locally verified model bundle. */
+const providers: Record<
+	EncodingProfile["adapter"],
+	(bundle: Bundle) => Promise<TextEncoderModel>
+> = {
+	blink: async (bundle) =>
+		new BlinkEncoder(
+			JSON.parse(await bundle.get("tokenizer.json")!.text()) as object,
+			await bundle.get("model.safetensors")!.arrayBuffer(),
+		),
+};
+
+export async function createEncoder(profile: EncodingProfile, bundle: Bundle) {
+	const encoder = await providers[profile.adapter](bundle);
+	if (encoder.dimensions !== profile.dimensions) {
+		throw new Error("Invalid model dimensions");
+	}
+	return encoder;
 }

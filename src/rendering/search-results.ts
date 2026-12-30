@@ -38,6 +38,7 @@ function fragmentIndex(matches: SearchMatch[], previous: SearchMatch): number {
 		(match) =>
 			match.kind === previous.kind &&
 			match.label === previous.label &&
+			match.propertyKey === previous.propertyKey &&
 			match.text === previous.text &&
 			match.canvas?.id === previous.canvas?.id &&
 			match.canvas?.kind === previous.canvas?.kind,
@@ -500,13 +501,11 @@ export class SearchDropdown {
 	private updateStatus(): void {
 		const result = this.results;
 		const count = result?.hits.length ?? 0;
-		const progress = result?.pending
-			? ""
-			: result?.error
-				? this.t("searchIncomplete")
-				: result?.query && !count
-					? this.t("searchNoMatches")
-					: "";
+		const progress = result?.error
+			? this.t("searchIncomplete")
+			: result?.query && !result.pending && !count
+				? this.t("searchNoMatches")
+				: "";
 		const message = [
 			progress,
 			result?.storageError ? this.t("searchStorageError") : "",
@@ -787,6 +786,7 @@ export class SearchDropdown {
 				: match.reason;
 			const field =
 				reason ??
+				match.propertyKey ??
 				(match.kind === "canvas"
 					? "Canvas"
 					: this.t(fieldNames[match.kind]));

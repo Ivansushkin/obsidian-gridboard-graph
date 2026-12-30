@@ -222,7 +222,93 @@ export async function runFullText({ check }) {
 			),
 	);
 	await check(
-		"Hybrid search respects strictness, fallback, quotes and stale replies",
+		"Index updates retain healthy results and discard only superseded revisions before merging",
+		async () => {
+			let notify, release;
+			let reads = 0;
+			let revision = 1;
+			const path = "A/B/two.md";
+			const source = {
+				pending: true,
+				error: false,
+				subscribe(listener) {
+					notify = listener;
+					return () => {};
+				},
+				search: async () => [
+					{
+						kind: "file",
+						path: "A/one.md",
+						score: 1,
+						partial: false,
+					},
+				],
+				isCurrent: (item) =>
+					item.path !== path || item.stamp === revision,
+				details: async () => [],
+				semantic: async (_query, signal) => {
+					const item = { path, stamp: revision, similarity: 0.6 };
+					reads++;
+					if (reads === 2) {
+						await new Promise((resolve) => {
+							release = () => {
+								assert(
+									!signal.aborted,
+									"an index update aborted the active query",
+								);
+								resolve();
+							};
+						});
+					}
+					return [item];
+				},
+			};
+			await withGraph(
+				async ({ host, opened }) => {
+					const input = host.querySelector(".gg-search");
+					const grid = host.querySelector(".gg-search-results");
+					const count = () => grid.getAttribute("aria-rowcount");
+					setSearchInput(input, "needle", { focus: true });
+					await until(() => count() === "2");
+					pressKey(input, "ArrowUp");
+					notify({ kind: "semantic" });
+					await until(() => !!release);
+					revision++;
+					notify({ kind: "invalidate", removed: new Set() });
+					pressKey(input, "Enter");
+					assert(
+						count() === "1" &&
+							!opened.count &&
+							grid.getAttribute("aria-busy") === "true" &&
+							grid.querySelector('[data-path="A/one.md"]'),
+						"dirty selection opened its neighbor or hid a valid match",
+					);
+					release();
+					await new Promise(requestAnimationFrame);
+					assert(
+						count() === "1",
+						"delayed reply restored an edited match",
+					);
+					source.pending = false;
+					notify();
+					await until(
+						() =>
+							count() === "2" &&
+							grid.getAttribute("aria-busy") === "false",
+					);
+					pressKey(input, "Enter");
+					assert(
+						opened.path === path && opened.count === 1,
+						"the fresh revision did not regain the original selection",
+					);
+				},
+				undefined,
+				{ searchSource: source },
+			);
+		},
+	);
+	await check(
+		"Hybrid search respects strictness, text-only mode, quotes and stale replies",
 		async () => {
 			let stale;
 			let calls = 0;
@@ -231,7 +317,7 @@ export async function runFullText({ check }) {
 				error: false,
 				subscribe: () => () => {},
 				search: async (q) =>
-					q === "word"
+					q === "word" || q === "one"
 						? [
 								{
 									kind: "file",
@@ -300,7 +386,7 @@ export async function runFullText({ check }) {
 					);
 					graph.setSearchOptions(true, [], {
 						...prefs,
-						aiSearchMode: "fallback",
+						aiSearchMode: "textOnly",
 					});
 					type("word");
 					await until(
@@ -309,22 +395,21 @@ export async function runFullText({ check }) {
 					assert(
 						calls === 3 &&
 							grid.getAttribute("aria-rowcount") === "1",
-						"fallback replaced text",
+						"text-only mode changed text results",
 					);
-					source.error = true;
 					type("empty");
 					await until(
 						() => grid.getAttribute("aria-busy") === "false",
 					);
 					assert(
-						calls === 3,
-						"partial response incorrectly triggers fallback",
+						calls === 3 && !grid.querySelector(".gg-search-result"),
+						"empty text-only results triggered AI",
 					);
+					source.error = true;
 					source.semanticReady = () => true;
 					graph.setSearchOptions(true, [], {
 						...prefs,
 						aiSearchMode: "semantic",
-						aiSearchPreferExact: false,
 					});
 					type("one");
 					assert(
@@ -336,6 +421,13 @@ export async function runFullText({ check }) {
 						calls === 4,
 						"partial file error blocked healthy notes",
 					);
+					const first = () =>
+						grid.querySelector(".gg-search-result")?.dataset.path;
+					assert(
+						first() === "A/B/two.md" &&
+							grid.getAttribute("aria-rowcount") === "1",
+						"exact title bypassed semantic search",
+					);
 					source.error = false;
 					graph.setSearchOptions(true, [], {
 						...prefs,
@@ -346,26 +438,41 @@ export async function runFullText({ check }) {
 						() => grid.getAttribute("aria-busy") === "false",
 					);
 					assert(calls === 4, "zero influence still calls model");
-					graph.setSearchOptions(true, [], {
-						...prefs,
-						aiSearchMode: "rerank",
-					});
+					graph.setSearchOptions(true, [], prefs);
 					await until(
 						() =>
 							calls === 5 &&
 							grid.getAttribute("aria-busy") === "false",
 					);
 					assert(
-						grid.getAttribute("aria-rowcount") === "1",
-						"rerank added a document",
+						grid.getAttribute("aria-rowcount") === "2",
+						"restoring hybrid did not add semantic matches",
 					);
-					type("empty");
-					await until(
-						() => grid.getAttribute("aria-busy") === "false",
-					);
+					const fullyWeighted = { ...prefs, aiSearchWeight: 100 };
+					graph.setSearchOptions(true, [], fullyWeighted);
+					const settled = (n) =>
+						calls === n &&
+						grid.getAttribute("aria-busy") === "false";
+					await until(() => settled(6));
 					assert(
-						calls === 5,
-						"rerank called Blink without any text files",
+						first() === "A/B/two.md",
+						"a non-matching title was pinned above the top semantic hit",
+					);
+					type("one");
+					await until(() => settled(7));
+					assert(
+						first() === "A/one.md" &&
+							grid.getAttribute("aria-rowcount") === "2",
+						"pinning an exact title removed semantic matches",
+					);
+					graph.setSearchOptions(true, [], {
+						...fullyWeighted,
+						aiSearchPreferExact: false,
+					});
+					await until(() => settled(8));
+					assert(
+						first() === "A/B/two.md",
+						"exact title stayed pinned after switching priority off",
 					);
 				},
 				undefined,
@@ -703,6 +810,33 @@ export async function runFullText({ check }) {
 						"a",
 					"lost Canvas location",
 				);
+				const payment = documentFor(
+					"Z.md",
+					"Проверка\nПроверка платежей\nЖурнал инвестирования",
+				);
+				await client.upsert([
+					documentFor("A.md", "Проверка\nПлатежей\nQA-1287"),
+					payment,
+				]);
+				for (const query of [";ehyfk", "инвестированием", "проврека"]) {
+					assert(
+						(await client.search(query)).some(
+							(hit) => hit.path === payment.path,
+						) && (await client.details(query, payment)).length,
+						"missing recovered word or excerpt for " + query,
+					);
+				}
+				assert(
+					(await client.search("qa-128")).length === 1,
+					"extended issue number changed the match",
+				);
+				const nearby = "проверка платежей";
+				assert(
+					(await client.search(nearby))[0]?.path === payment.path &&
+						(await client.details(nearby, payment))[0]?.offset ===
+							"Проверка\n".length,
+					"related words in one passage lost to scattered occurrences",
+				);
 				const before = await client.search("зелёный маяк");
 				assert(
 					before.length === 3 &&
@@ -750,6 +884,10 @@ export async function runFullText({ check }) {
 				);
 				await client.load(saved.index);
 				assert(
+					(await client.search(nearby))[0]?.path === payment.path,
+					"index restoration lost term positions",
+				);
+				assert(
 					JSON.stringify(before) ===
 						JSON.stringify(await client.search("зелёный маяк")),
 					"changed ranking on restore",
@@ -779,7 +917,7 @@ export async function runFullText({ check }) {
 		"Markdown excerpts preserve source offsets and distinguish code from tags",
 		async () => {
 			const yaml =
-				"---\nchild:\n  deadline: 2026-03-04\ndeadline: 2027-01-02T03:04:05+03:00\n---\n";
+				"---\nTags: [outdoors]\nchild:\n  deadline: 2026-03-04\ndeadline: 2027-01-02T03:04:05+03:00\n---\n";
 			const text = yaml + "😀 #topic unrelated\n~~~\n#topic\n~~~\n";
 			const doc = {
 				path: "Dates.md",
@@ -787,6 +925,7 @@ export async function runFullText({ check }) {
 				fields: extractFields("Dates.md", text, {
 					contentStart: yaml.length,
 					frontmatter: {
+						Tags: ["outdoors"],
 						child: { deadline: new Date("2026-03-04") },
 						deadline: new Date("2027-01-02T03:04:05+03:00"),
 					},
@@ -801,7 +940,12 @@ export async function runFullText({ check }) {
 						text.startsWith(deadline.text, deadline.offset),
 					"root timestamp lost its offset or timezone",
 				);
+				const [property] = await client.details("outdoors", doc);
 				const [tag, code] = await client.details("topic", doc);
+				assert(
+					property.propertyKey === "Tags" && !tag.propertyKey,
+					"YAML and inline tags lost their distinct sources",
+				);
 				assert(
 					tag.kind === "tag" &&
 						tag.offset === text.indexOf("#topic") &&

@@ -937,6 +937,7 @@ test("the graph view passes the preview and commit phases to the renderer during
 		grid: { enabled: false, exceptions: [], rootCollapsed: false },
 		imagePreviews: true,
 		showNoteProperties: true,
+		notePropertyExceptions: ["A"],
 		fileSortOrder: "modified-desc",
 	};
 	let snapshot = {

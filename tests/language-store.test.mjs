@@ -333,6 +333,27 @@ test("an aborted promotion leaves scope and shared preferences unchanged", async
 	assertFields(await readProfile(factory, "preferences"), local);
 });
 
+test("retired modes keep text-only results and manual tuning", async (t) => {
+	const tuning = {
+		aiSearchWeight: 75,
+		aiSearchStrictness: "low",
+		aiSearchPreferExact: false,
+	};
+	for (const aiSearchMode of ["fallback", "rerank"]) {
+		const { create, factory } = fixture(t);
+		await seedProfile(factory, [
+			["preferences", { ...tuning, aiSearchMode }],
+		]);
+		const store = create();
+		assertFields(await store.read(), {
+			...tuning,
+			aiSearchMode: "textOnly",
+		});
+		await store.write({ aiSearchMode: "hybrid" }, 0);
+		assertFields(await store.read(), { ...tuning, aiSearchMode: "hybrid" });
+	}
+});
+
 test("a failed migration preserves old records and retries without losing preferences", async (t) => {
 	const { create, factory } = fixture(t);
 	const vaultKey = ["vault", "/synthetic/first"];
@@ -362,6 +383,7 @@ test("a failed migration preserves old records and retries without losing prefer
 		searchExcludedFolders: [],
 		gridColumns: 3,
 		showNoteProperties: true,
+		notePropertyExceptions: [],
 		dismissedReleaseNotesVersion: null,
 	};
 	assertFields(await store.read(), {
@@ -443,6 +465,48 @@ test("a later schema upgrade is not blocked by an existing store connection", as
 	await store.read();
 	const upgraded = await requestResult(factory.open("gridboard", 2));
 	upgraded.close();
+});
+
+test("property exceptions merge by exact path and reset only on a global change", async (t) => {
+	const { create, factory } = fixture(t);
+	await seedProfile(factory, [
+		["preferences", { showNoteProperties: false }],
+	]);
+	const a = create(),
+		b = create("/other");
+	assertFields(await a.read(), {
+		showNoteProperties: false,
+		notePropertyExceptions: [],
+	});
+	await Promise.all([
+		a.setShowNoteProperties(true, "A", 0),
+		b.setShowNoteProperties(true, "A/B", 0),
+	]);
+	assertFields(await b.read(), {
+		showNoteProperties: false,
+		notePropertyExceptions: ["A", "A/B"],
+	});
+	await a.setShowNoteProperties(false, "A", 0);
+	assertFields(await b.read(), { notePropertyExceptions: ["A/B"] });
+	await a.setShared(false, 0);
+	await assert.rejects(
+		b.setShowNoteProperties(false, "A/B", 0),
+		/scope changed/u,
+	);
+	await a.setShowNoteProperties(true, undefined, 1);
+	assertFields(await a.read(), {
+		showNoteProperties: true,
+		notePropertyExceptions: [],
+	});
+	await a.setShowNoteProperties(false, "B", 1);
+	assertFields(await a.read(), {
+		showNoteProperties: true,
+		notePropertyExceptions: ["B"],
+	});
+	assertFields(await b.read(), {
+		showNoteProperties: false,
+		notePropertyExceptions: ["A/B"],
+	});
 });
 
 test("concurrent grid exceptions merge and resetting the mode keeps root density", async (t) => {

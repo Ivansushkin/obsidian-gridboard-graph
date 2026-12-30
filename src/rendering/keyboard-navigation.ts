@@ -7,6 +7,7 @@ export interface NavigationItem extends GraphEntityTarget {
 	target: FocusTarget;
 	pin?: HTMLInputElement;
 	gridToggle?: HTMLButtonElement;
+	propertiesToggle?: HTMLButtonElement;
 	displayButtons?: readonly HTMLButtonElement[];
 	box: Point & Size;
 	folderLabel?: HTMLElement;
@@ -50,6 +51,9 @@ function* tabStops(item: NavigationItem): Iterable<FocusTarget> {
 	}
 	if (item.gridToggle) {
 		yield item.gridToggle;
+	}
+	if (item.propertiesToggle) {
+		yield item.propertiesToggle;
 	}
 	if (item.displayButtons) {
 		for (const button of item.displayButtons) {
@@ -295,6 +299,9 @@ export class GraphKeyboardNavigation {
 		if (target === previous.gridToggle) {
 			return item.gridToggle ?? item.target;
 		}
+		if (target === previous.propertiesToggle) {
+			return item.propertiesToggle ?? item.target;
+		}
 		const displayIndex = previous.displayButtons?.indexOf(
 			target as HTMLButtonElement,
 		);
@@ -332,6 +339,7 @@ export class GraphKeyboardNavigation {
 			this.current?.target === item?.target &&
 			this.current?.pin === item?.pin &&
 			this.current?.gridToggle === item?.gridToggle &&
+			this.current?.propertiesToggle === item?.propertiesToggle &&
 			this.current?.displayButtons === item?.displayButtons
 		) {
 			this.current = item;

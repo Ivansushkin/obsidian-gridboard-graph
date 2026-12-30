@@ -19,6 +19,8 @@ export interface SearchField {
 	kind: SearchFieldKind;
 	text: string;
 	label?: string;
+	/** Original YAML key, including for fields ranked as tags or aliases. */
+	propertyKey?: string;
 	/** Stable Canvas address, kept out of the searchable text. */
 	canvas?: { kind: "text" | "group" | "edge"; id: string };
 	/** UTF-16 offset of text in the source file, if known. */
@@ -72,15 +74,28 @@ export function isSearchExcluded(
 }
 
 export interface SemanticHit {
+	passage?: number;
 	path: string;
 	stamp: string;
 	similarity: number;
 }
+export type SearchUpdate =
+	| { kind: "invalidate"; removed: ReadonlySet<string> }
+	| { kind: "semantic" | "reset" };
+
 export interface SearchSource {
+	/** Recheck freshness before merging results from independent workers. */
+	isCurrent?(item: SearchHit | SemanticHit): boolean;
+	isNameCurrent?(item: SearchHit): boolean;
+	semanticPending?(): boolean;
 	semanticAvailable?(): boolean;
 	semanticFailure?(): boolean;
 	semanticReady?(): boolean;
-	semantic?(query: string, signal: AbortSignal): Promise<SemanticHit[]>;
+	semantic?(
+		query: string,
+		signal: AbortSignal,
+		refresh?: boolean,
+	): Promise<SemanticHit[]>;
 	semanticDetails?(
 		query: string,
 		item: SemanticHit,
@@ -89,7 +104,7 @@ export interface SearchSource {
 	readonly pending: boolean;
 	readonly error: boolean;
 	readonly storageError?: boolean;
-	subscribe(listener: () => void): () => void;
+	subscribe(listener: (update?: SearchUpdate) => void): () => void;
 	search(query: string): Promise<SearchHit[]>;
 	verify?(query: string, hit: SearchHit): Promise<VerifiedResult | undefined>;
 	details(query: string, hit: SearchHit): Promise<SearchMatch[]>;

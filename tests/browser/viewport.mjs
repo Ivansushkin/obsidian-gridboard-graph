@@ -23,7 +23,7 @@ const repackingScene = {
 	links: [],
 };
 const longFolder =
-	"A/Expedition planning and reference material for remote field teams";
+	"A/Expedition planning and reference material for remote field teams working in the northern mountains";
 
 const displaySettingsScene = {
 	folders: ["A"],
@@ -1546,6 +1546,9 @@ export async function runViewport({ check, checkGraph }) {
 		async ({ host }) => {
 			const folder = host.querySelector(`[data-folder="${longFolder}"]`);
 			const view = folder.querySelector(".gg-folder-grid-toggle");
+			const properties = folder.querySelector(
+				".gg-folder-properties-toggle",
+			);
 			const group = folder.querySelector(".gg-folder-display");
 			const label = folder.querySelector(".gg-folder-label");
 			const stage = host.querySelector(".gg-stage");
@@ -1581,8 +1584,14 @@ export async function runViewport({ check, checkGraph }) {
 						getComputedStyle(view).backgroundColor &&
 					getComputedStyle(group).boxShadow !== "none" &&
 					Math.abs(
-						(group.getBoundingClientRect().left -
+						(properties.getBoundingClientRect().left -
 							view.getBoundingClientRect().right) /
+							zoom -
+							3,
+					) < 0.1 &&
+					Math.abs(
+						(group.getBoundingClientRect().left -
+							properties.getBoundingClientRect().right) /
 							zoom -
 							3,
 					) < 0.1,
@@ -1603,7 +1612,23 @@ export async function runViewport({ check, checkGraph }) {
 				label.clientHeight ===
 					2 * parseFloat(getComputedStyle(label).lineHeight) &&
 					label.scrollHeight > label.clientHeight &&
-					label.title === longFolder,
+					label.title === longFolder &&
+					Math.abs(
+						(properties.getBoundingClientRect().top -
+							label.getBoundingClientRect().bottom) /
+							zoom -
+							9,
+					) < 0.1 &&
+					Math.abs(
+						(properties.getBoundingClientRect().top -
+							host
+								.querySelector(
+									'[data-folder-frame="' + longFolder + '"]',
+								)
+								.getBoundingClientRect().top) /
+							zoom -
+							53,
+					) < 0.1,
 				"the title should use two lines and keep the full path in its tooltip",
 			);
 
@@ -1644,8 +1669,8 @@ export async function runViewport({ check, checkGraph }) {
 			const zoom = stage.getScreenCTM().a;
 			const controls = heading.querySelectorAll("button");
 			assert(
-				controls.length === 4,
-				"expected the grid toggle and three folder display options",
+				controls.length === 5,
+				"expected grid, properties and three folder display options",
 			);
 			for (const control of controls) {
 				control.focus({ preventScroll: true, focusVisible: true });

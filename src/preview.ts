@@ -1,4 +1,8 @@
-import { profiles, type AiSearchPreferences } from "./settings/ai-search";
+import { previewProperties } from "./preview-properties";
+import {
+	defaultAiSearch,
+	type AiSearchPreferences,
+} from "./settings/ai-search";
 import type { AiActions, AiState } from "./ai/manager";
 import { MODEL_SIZE } from "./ai/manifest";
 import { displayTitle } from "./file-types";
@@ -237,7 +241,7 @@ const demoSource = new PreviewSearchSource([
 	})),
 ]);
 // A standalone demo never opens the profile database or downloads model files.
-let options: AiSearchPreferences = profiles.balanced;
+let options: AiSearchPreferences = defaultAiSearch;
 let active = false;
 const listeners = new Set<() => void>();
 const searchSource = {
@@ -270,7 +274,7 @@ const searchSource = {
 };
 function setActive(enabled: boolean) {
 	active = enabled;
-	graph.setSearchOptions(true, [], options, 0, active);
+	graph.setSearchOptions(true, [], options);
 	for (const listener of listeners) {
 		listener();
 	}
@@ -278,6 +282,7 @@ function setActive(enabled: boolean) {
 let previewTimer: number | undefined;
 let showAi: (state: AiState) => void = () => {};
 const previewAi: AiActions = {
+	generateProperties: previewProperties,
 	preview: true,
 	subscribe(listener) {
 		showAi = listener;
@@ -324,7 +329,7 @@ const graph = new GraphRenderer(
 		ai: previewAi,
 		changeAiSearch: (patch) => {
 			options = { ...options, ...patch };
-			graph.setSearchOptions(true, [], options, 0, active);
+			graph.setSearchOptions(true, [], options);
 		},
 		imageResource: (path) => demoImageResource(path, container),
 		open: (id) => {

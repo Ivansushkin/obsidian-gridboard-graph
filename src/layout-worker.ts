@@ -33,6 +33,8 @@ self.onmessage = (event: MessageEvent<LayoutWorkerRequest>) => {
 				request.grid,
 				request.gridColumns,
 				request.foldedFolders,
+				request.notePropertyExceptions,
+				request.wrappedFolders,
 			),
 		};
 	} catch {

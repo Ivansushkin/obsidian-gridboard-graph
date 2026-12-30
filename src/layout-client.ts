@@ -65,6 +65,8 @@ export class LayoutClient {
 		grid = DEFAULT_GRID_PREFERENCES,
 		gridColumns = DEFAULT_GRID_COLUMNS,
 		foldedFolders: readonly string[] = [],
+		notePropertyExceptions: readonly string[] = [],
+		wrappedFolders: readonly string[] = [],
 	): Promise<GridLayout> {
 		if (this.disposed) {
 			return Promise.reject(cancelled());
@@ -81,6 +83,8 @@ export class LayoutClient {
 			grid,
 			gridColumns,
 			foldedFolders,
+			notePropertyExceptions,
+			wrappedFolders,
 		);
 	}
 
@@ -104,6 +108,8 @@ export class LayoutClient {
 		grid = DEFAULT_GRID_PREFERENCES,
 		gridColumns = DEFAULT_GRID_COLUMNS,
 		foldedFolders: readonly string[] = [],
+		notePropertyExceptions: readonly string[] = [],
+		wrappedFolders: readonly string[] = [],
 	): Promise<GridLayout> {
 		if (this.disposed) {
 			return Promise.reject(cancelled());
@@ -122,6 +128,8 @@ export class LayoutClient {
 				gridColumns,
 				collapsedFolders: [...collapsedFolders],
 				foldedFolders: [...foldedFolders],
+				notePropertyExceptions: [...notePropertyExceptions],
+				wrappedFolders: [...wrappedFolders],
 				grid: { ...grid, exceptions: [...grid.exceptions] },
 				imagePreviews,
 				fileSortOrder,
@@ -154,12 +162,17 @@ export class LayoutClient {
 			active.gridColumns === pending.gridColumns &&
 			active.imagePreviews === pending.imagePreviews &&
 			active.showNoteProperties === pending.showNoteProperties &&
+			sameFolderPaths(
+				active.notePropertyExceptions,
+				pending.notePropertyExceptions,
+			) &&
 			sameGridPreferences(active.grid, pending.grid) &&
 			sameFolderPaths(
 				active.collapsedFolders,
 				pending.collapsedFolders,
 			) &&
 			sameFolderPaths(active.foldedFolders, pending.foldedFolders) &&
+			sameFolderPaths(active.wrappedFolders, pending.wrappedFolders) &&
 			Math.abs(pending.balance) !== 100;
 		if (!canReuseBank) {
 			this.closeWorker();
@@ -223,6 +236,8 @@ export class LayoutClient {
 				imagePreviews: request.imagePreviews,
 				fileSortOrder: request.fileSortOrder,
 				showNoteProperties: request.showNoteProperties,
+				notePropertyExceptions: request.notePropertyExceptions,
+				wrappedFolders: request.wrappedFolders,
 			};
 			if (request.revision !== this.sentRevision) {
 				message.data = request.data;

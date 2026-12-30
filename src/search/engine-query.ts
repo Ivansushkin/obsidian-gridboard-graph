@@ -18,6 +18,9 @@ export interface SearchTerm {
 	literal: boolean;
 	quoted: boolean;
 	fuzzy: boolean;
+	swaps?: ReadonlySet<string>;
+	/** Disallow prefix matches that silently change a numeric value or issue number. */
+	numbered: boolean;
 	layout: string;
 	stem: string;
 }
@@ -26,7 +29,8 @@ const eastAsian =
 	/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
 const glyphs = new RegExp(eastAsian.source, "gu");
 const word = /[\p{L}\p{N}\p{M}]+(?:[-_][\p{L}\p{N}\p{M}]+)*/gu;
-const letters = /^[\p{Script=Latin}\p{Script=Cyrillic}]+$/u;
+const symbol = /^[a-z](?:\+\+|#)$/u;
+const letters = /^(?:\p{Script=Latin}+|\p{Script=Cyrillic}+)$/u;
 const latin = "qwertyuiop[]asdfghjkl;'zxcvbnm,.";
 const cyrillic = "йцукенгшщзхъфывапролджэячсмитьбю";
 
@@ -41,21 +45,23 @@ export function inflectionKey(text: string): string {
 		return text;
 	}
 	if (/^[а-я]+$/.test(text)) {
-		// The fleeting vowel in genitive plurals (заметок, папок) drops before к.
+		// Apply the fleeting vowel rule to both the base and declined forms
+		// (заметок / заметки, but also поток / потока).
 		const root = text
-			.replace(/([бвгджзклмнпрстфхцчшщ])ок$/u, "$1к")
 			.replace(
-				/(иями|ями|ами|ого|его|ому|ему|ыми|ими|ией|иям|иях|ая|яя|ое|ее|ий|ый|ой|ые|ие|ую|юю|ых|их|ым|им|ей|ов|ев|ам|ям|ом|ем|ах|ях|ия|ию|ии|а|я|ь|у|ю|ы|и|о|е)$/u,
+				/(иями|ием|ью|ьям|ьях|ьями|ьем|ье|ья|ями|ами|ого|его|ому|ему|ыми|ими|ией|иям|иях|ая|яя|ое|ее|ий|ый|ой|ые|ие|ую|юю|ых|их|ым|им|ей|ов|ев|ам|ям|ом|ем|ах|ях|ия|ию|ии|а|я|ь|у|ю|ы|и|о|е)$/u,
 				"",
-			);
+			)
+			.replace(/([бвгджзклмнпрстфхцчшщ])ок$/u, "$1к");
 		return root.length >= 3 ? root : text;
 	}
 	if (/^[a-z]+$/.test(text)) {
 		const root = text
 			.replace(/(ied|ies)$/, "y")
 			.replace(/(ch|sh|ss|x|z)es$/, "$1")
-			.replace(/(ing|ed|(?<![sui])s)$/, "")
-			.replace(/([bdfgmnprt])\1$/, "$1")
+			.replace(/(?<![sui])s$/, "")
+			.replace(/([bdfgmnprt])\1(ing|ed)$/, "$1")
+			.replace(/(ing|ed)$/, "")
 			.replace(/(?<=[^aeiou])e$/, "");
 		return root.length >= 3 ? root : text;
 	}
@@ -80,6 +86,22 @@ function swapLayout(text: string): string {
 	return other;
 }
 
+/** Probe adjacent swaps directly rather than allowing all pairs of edits. */
+function transpositions(text: string): Set<string> {
+	const result = new Set<string>();
+	for (let i = 1; i < text.length; i++) {
+		if (text[i - 1] !== text[i]) {
+			result.add(
+				text.slice(0, i - 1) +
+					text.charAt(i) +
+					text.charAt(i - 1) +
+					text.slice(i + 1),
+			);
+		}
+	}
+	return result;
+}
+
 /** Preserve quoted phrases and path fragments as single, verifiable requirements. */
 export function parseQuery(query: string): SearchTerm[] {
 	const terms = new Map<string, SearchTerm>();
@@ -89,23 +111,36 @@ export function parseQuery(query: string): SearchTerm[] {
 		if (!text) {
 			continue;
 		}
+		// Some Cyrillic letters occupy punctuation keys (;ehyfk → журнал).
+		// Keep dotted paths and normal punctuation on their literal route.
+		const keyboard =
+			!quoted &&
+			text.length <= 64 &&
+			!text.endsWith("'") &&
+			/^(?:[;,']|[b-df-hj-np-tv-z]+;).*[a-z]/.test(text) &&
+			swapLayout(text);
 		const literal =
 			quoted ||
+			symbol.test(text) ||
 			eastAsian.test(text) ||
-			/[/.]/u.test(text) ||
+			(!keyboard && /[/.]/u.test(text)) ||
 			!/[\p{L}\p{N}]/u.test(text);
-		const values = literal ? [text] : (text.match(word) ?? []);
+		const values = literal || keyboard ? [text] : (text.match(word) ?? []);
 		for (const value of values) {
 			const key = quoted ? '"' + value : value;
+			const fuzzy =
+				!literal &&
+				value.length >= 6 &&
+				value.length <= 64 &&
+				letters.test(value);
 			terms.set(key, {
 				text: value,
 				literal,
 				quoted,
-				fuzzy:
-					!literal &&
-					value.length >= 6 &&
-					value.length <= 64 &&
-					letters.test(value),
+				// Keep zero-padded prefixes available while browsing numbered series.
+				numbered: /^\d+$|^\p{L}+[-_][1-9]\d*$/u.test(value),
+				fuzzy,
+				swaps: fuzzy ? transpositions(value) : undefined,
 				layout: literal ? "" : swapLayout(value),
 				stem: literal ? value : inflectionKey(value),
 			});
@@ -117,6 +152,11 @@ export function parseQuery(query: string): SearchTerm[] {
 // Keep other tokens addressable at their original offsets in mixed-script fields.
 function separateScripts(text: string): string {
 	return text.replace(glyphs, (glyph) => " ".repeat(glyph.length));
+}
+
+/** Avoid verifying every file with a C prefix when searching for C++ or C#. */
+export function literalTokens(text: string): string[] {
+	return symbol.test(text) ? ["!" + text] : tokenize(text);
 }
 
 /** CJK glyphs nominate candidates. Source verification checks their order and adjacency. */
@@ -154,19 +194,33 @@ export function quality(term: SearchTerm, token: string): number {
 		return EXACT;
 	}
 	if (token.startsWith(term.text)) {
-		return 3;
+		return term.numbered && /\d/.test(token.charAt(term.text.length))
+			? 0
+			: 3;
 	}
 	if (term.layout && token.startsWith(term.layout)) {
 		return token === term.layout ? 1.5 : 1;
 	}
 	if (
 		token.length >= 3 &&
-		token.startsWith(term.stem.slice(0, 3)) &&
-		inflectionKey(token) === term.stem
+		(token.startsWith(term.stem.slice(0, 3)) ||
+			(term.swaps &&
+				token.length >= term.text.length &&
+				token.length <= term.text.length + 5))
 	) {
-		return 2;
+		const stem = inflectionKey(token);
+		if (stem === term.stem) {
+			return 2;
+		}
+		if (term.swaps?.has(stem)) {
+			return 1;
+		}
 	}
-	if (term.fuzzy && letters.test(token) && oneEdit(term.text, token)) {
+	if (
+		term.fuzzy &&
+		letters.test(token) &&
+		(oneEdit(term.text, token) || term.swaps?.has(token))
+	) {
 		return 1;
 	}
 	return 0;
@@ -181,8 +235,8 @@ function mightHaveVariant(text: string, term: SearchTerm): boolean {
 			letters.test(term.stem) &&
 			text.includes(term.stem.slice(0, 3))) ||
 		(term.fuzzy &&
-			(text.includes(term.text.slice(0, 3)) ||
-				text.includes(term.text.slice(-3))))
+			(text.includes(term.text.slice(0, 2)) ||
+				text.includes(term.text.slice(-2))))
 	);
 }
 
@@ -209,7 +263,11 @@ export function visitMatches(
 				boundary &&
 				(boundary.test(text.charAt(start - 1)) ||
 					boundary.test(text.charAt(end)));
-			if (!term.quoted || !inside) {
+			const changedNumber =
+				term.numbered &&
+				(/\d/.test(text.charAt(end)) ||
+					/\d/.test(text.charAt(start - 1)));
+			if (!changedNumber && (!term.quoted || !inside)) {
 				const precision = inside ? 3 : EXACT;
 				best = Math.max(best, precision);
 				visit?.(start, end, precision);

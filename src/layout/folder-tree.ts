@@ -15,7 +15,7 @@ import {
 	type GridFolder,
 	type GridLayout,
 } from "./model";
-import type { GridPreferences } from "../settings/model";
+import { propertyModeFor, type GridPreferences } from "../settings/model";
 import { getFileType } from "../file-types";
 import { compareFiles, type FileSortOrder } from "./file-sort";
 
@@ -23,8 +23,6 @@ const DEPTH_GAP = 44;
 const ROOT_FOLDER_GAP = 20;
 const UNMEASURED_LIST_HEIGHT = 92;
 const GRID_FOLDER_MIN_COLUMNS = 2;
-// Move some of the folder's vertical padding from below the cards to above them.
-const FOLDER_FIRST_CARD_OFFSET = FOLDER.header + 8;
 
 interface FolderBranch {
 	folder: GridFolder;
@@ -37,7 +35,8 @@ function measureFolder(branch: FolderBranch): void {
 	const folder = branch.folder;
 	folder.width = folder.contentWidth + 2 * FOLDER.padding;
 	if (folder.folded) {
-		folder.height = FOLDER.foldedHeight;
+		folder.height =
+			FOLDER.headerTop + folder.headerHeight + FOLDER.headerBottom;
 		return;
 	}
 	let childrenHeight = FOLDER.gap;
@@ -150,10 +149,16 @@ export function buildLayout(
 	grid: GridPreferences,
 	gridColumns: number,
 	foldedFolders: ReadonlySet<string>,
+	notePropertyExceptions: readonly string[],
+	wrappedFolders: ReadonlySet<string>,
 ): GridLayout {
 	const { notes, links, folders: folderPaths } = data;
 	const compare = compareFiles(fileSortOrder);
 	const useGrid = gridModeFor(grid);
+	const useProperties = propertyModeFor({
+		showNoteProperties,
+		notePropertyExceptions,
+	});
 	const folders: GridFolder[] = [];
 	const branches = new Map<string, FolderBranch>();
 	const roots: FolderBranch[] = [];
@@ -171,8 +176,15 @@ export function buildLayout(
 			parentId,
 			level: (parent?.folder.level ?? 0) + 1,
 			hasDirectFiles: false,
+			hasDirectMarkdown: false,
+			propertiesEnabled: useProperties(id),
 			collapsed: collapsedFolders.has(id),
 			folded: foldedFolders.has(id),
+			headerHeight:
+				FOLDER.headerHeight +
+				(foldedFolders.has(id) && wrappedFolders.has(id)
+					? FOLDER.titleLineHeight
+					: 0),
 			grid: useGrid(id),
 			contentWidth: GRID.width,
 			x: 0,
@@ -191,6 +203,8 @@ export function buildLayout(
 		const branch = atRoot ? undefined : branches.get(note.folder);
 		if (branch) {
 			branch.folder.hasDirectFiles = true;
+			branch.folder.hasDirectMarkdown ||=
+				getFileType(note.id).id === "markdown";
 		}
 		if (!atRoot && (!branch || branch.folder.folded)) {
 			continue;
@@ -198,6 +212,8 @@ export function buildLayout(
 		const level = branch?.folder.level ?? 0;
 		(branch?.notes ?? rootNotes).push({
 			...note,
+			propertiesEnabled:
+				branch?.folder.propertiesEnabled ?? showNoteProperties,
 			level,
 			blockId: branch ? note.folder.split("/")[0]! : null,
 			row: 0,
@@ -223,10 +239,13 @@ export function buildLayout(
 				folder.collapsed,
 				gridColumns,
 				imagePreviews,
-				showNoteProperties,
+				folder.propertiesEnabled,
 				compare,
 			);
-			folder.height = FOLDER.header + content.height;
+			// The root measurement includes 25.6 px below the last card. Folders retain 17.6 px.
+			folder.height =
+				FOLDER.firstCardOffset +
+				(notes.length ? content.height - 8 : 0);
 			// Reserve room for the header controls without duplicating an oversized card.
 			let minimum = GRID.width;
 			if (folder.grid) {
@@ -266,7 +285,7 @@ export function buildLayout(
 		const branch = pending[index]!;
 		positionNotes(
 			branch.notes,
-			branch.folder.y + FOLDER_FIRST_CARD_OFFSET,
+			branch.folder.y + FOLDER.firstCardOffset,
 			branch.folder.x + FOLDER.padding,
 		);
 		let childY = branch.folder.y + FOLDER.gap;

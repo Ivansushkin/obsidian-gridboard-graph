@@ -65,10 +65,12 @@ interface FolderView {
 	pin: HTMLInputElement;
 	display: FolderDisplayControls;
 	gridToggle?: HTMLButtonElement;
+	propertiesToggle?: HTMLButtonElement;
+	actions: HTMLDivElement;
 }
 
 export type LayoutAnchorTarget = GraphEntityTarget & {
-	control?: "grid" | "density";
+	control?: "grid" | "density" | "properties";
 	displayMode?: FolderDisplayMode;
 };
 export type GraphMenuTarget = GraphEntityTarget | { kind: "root" };
@@ -101,6 +103,7 @@ interface SceneActions {
 	imageResource?: (path: string) => string | undefined;
 	setFolderDisplay(path: string, mode: FolderDisplayMode): void;
 	setGridMode(enabled: boolean, path: string): void;
+	toggleFolderProperties(path: string): void;
 	selectionChanged(hasPins: boolean, target?: SelectionFitTarget): void;
 	revealFocus(target: Element): void;
 	returnToSearch(): void;
@@ -116,8 +119,7 @@ const GRID_ICON_SIZE = 24;
 const GRID_LABEL_HEIGHT = 48;
 const GRID_LABEL_GAP = 5;
 const GRID_LABEL_INSET = 4;
-const FOLDER_HEADER_HEIGHT = 24;
-const FOLDER_HEADER_TOP = 4;
+
 const PIN_SIZE = 22;
 const PIN_OFFSET = -8;
 const DIMMED_NOTE_OPACITY = 0.2;
@@ -235,6 +237,8 @@ export class GraphScene {
 	private readonly nodes = new Map<string, NoteView>();
 	private summaries: ReadonlyMap<string, NotePropertySummary> = new Map();
 	readonly cardMeasurer: CardMeasurer;
+	private deferredTitles = false;
+
 	private cardLocaleChanged = false;
 	private readonly folders = new Map<string, FolderView>();
 	private foldersEditable = true;
@@ -280,6 +284,41 @@ export class GraphScene {
 		width: 0,
 		height: 0,
 	};
+
+	get needsMeasure(): boolean {
+		return this.deferredTitles || this.cardMeasurer.needsMeasure;
+	}
+
+	/** Measure line wrapping in this window at layout scale, before packing the frames. */
+	measureFoldedTitles(paths: readonly string[]): string[] {
+		this.deferredTitles =
+			paths.length > 0 && !this.dom.root.getClientRects().length;
+		if (!paths.length || this.deferredTitles) {
+			return [];
+		}
+		const area = this.dom.html(
+			"div",
+			"gg-folder-measure gg-folder-header is-folded",
+			this.dom.root,
+		);
+		area.style.width = FOLDER.foldedContentWidth + "px";
+		try {
+			const labels = paths.map((path) => {
+				const label = this.dom.html(
+					"div",
+					"gg-truncated-label gg-folder-label",
+					area,
+				);
+				label.textContent = path.slice(path.lastIndexOf("/") + 1);
+				return label;
+			});
+			return paths.filter(
+				(_, i) => labels[i]!.offsetHeight > FOLDER.titleLineHeight,
+			);
+		} finally {
+			area.remove();
+		}
+	}
 
 	constructor(
 		private readonly dom: GraphDom,
@@ -406,13 +445,19 @@ export class GraphScene {
 			"click",
 			(event) => {
 				const button = (event.target as Element).closest(
-					".gg-folder-toggle, .gg-folder-grid-toggle",
+					".gg-folder-actions button",
 				);
 				const id = button
 					?.closest(".gg-folder")
 					?.getAttribute("data-folder");
 				if (button && id && this.foldersEditable) {
-					if (button.classList.contains("gg-folder-grid-toggle")) {
+					if (
+						button.classList.contains("gg-folder-properties-toggle")
+					) {
+						this.actions.toggleFolderProperties(id);
+					} else if (
+						button.classList.contains("gg-folder-grid-toggle")
+					) {
 						this.actions.setGridMode(
 							button.getAttribute("aria-pressed") !== "true",
 							id,
@@ -612,12 +657,20 @@ export class GraphScene {
 		const anchor =
 			target.control === "grid"
 				? folder.gridToggle
-				: target.control === "density"
-					? target.displayMode
-						? folder.display.button(target.displayMode)
-						: folder.display.element
-					: folder.label;
-		return anchor && { bounds: folder.headerBox, anchor };
+				: target.control === "properties"
+					? folder.propertiesToggle
+					: target.control === "density"
+						? target.displayMode
+							? folder.display.button(target.displayMode)
+							: folder.display.element
+						: folder.label;
+		return (
+			anchor && {
+				bounds:
+					target.control === "properties" ? anchor : folder.headerBox,
+				anchor,
+			}
+		);
 	}
 
 	/** Recover missed SVG exits and follow the current window's motion preference. */
@@ -854,7 +907,7 @@ export class GraphScene {
 	applyLayout(
 		layout: GridLayout,
 		summaries: ReadonlyMap<string, NotePropertySummary>,
-		{ imagePreviews, showNoteProperties }: LayoutOptions,
+		{ imagePreviews }: LayoutOptions,
 		pathChanges: readonly GraphPathChange[] = [],
 		canonical?: GraphData,
 	): void {
@@ -862,10 +915,7 @@ export class GraphScene {
 		const activeElement = this.dom.root.ownerDocument.activeElement;
 		this.layout = layout;
 		this.summaries = summaries;
-		this.svg.classList.toggle(
-			"is-properties-disabled",
-			!showNoteProperties,
-		);
+
 		this.sceneSize = undefined;
 		this.incidentEdges.clear();
 		this.neighbors.clear();
@@ -1054,8 +1104,17 @@ export class GraphScene {
 			},
 		);
 		const folders = this.layout.folders.map((folder): NavigationItem => {
-			const { id, x, y, contentWidth, hasDirectFiles, folded } = folder;
-			const { display, gridToggle, label, pin } = this.folders.get(id)!;
+			const {
+				id,
+				x,
+				y,
+				contentWidth,
+				hasDirectFiles,
+				folded,
+				headerHeight,
+			} = folder;
+			const { display, gridToggle, propertiesToggle, label, pin } =
+				this.folders.get(id)!;
 			return {
 				path: id,
 				kind: "folder",
@@ -1065,15 +1124,14 @@ export class GraphScene {
 						? display.button(folderDisplayMode(folder))
 						: label,
 				gridToggle,
+				propertiesToggle,
 				pin,
 				displayButtons: display.buttons,
 				box: {
 					x: x + FOLDER.padding,
-					y: y + FOLDER_HEADER_TOP,
+					y: y + FOLDER.headerTop,
 					width: contentWidth,
-					height: folded
-						? FOLDER.foldedHeaderHeight
-						: FOLDER_HEADER_HEIGHT,
+					height: headerHeight,
 				},
 			};
 		});
@@ -1392,11 +1450,7 @@ export class GraphScene {
 			setAttributeIfChanged(
 				view.headerBox,
 				"height",
-				String(
-					folder.folded
-						? FOLDER.foldedHeaderHeight
-						: FOLDER_HEADER_HEIGHT,
-				),
+				String(folder.headerHeight),
 			);
 			this.updateFolderButton(folder, view);
 			if (view.element === next) {
@@ -1429,7 +1483,7 @@ export class GraphScene {
 			this.dom.vector("rect", {
 				class: "gg-folder-pin-hover",
 				width: String(FOLDER.padding),
-				height: String(FOLDER_HEADER_HEIGHT),
+				height: String(FOLDER.headerHeight),
 				"aria-hidden": "true",
 			}),
 		);
@@ -1437,9 +1491,9 @@ export class GraphScene {
 			element,
 			"gg-folder-header",
 			FOLDER.padding,
-			FOLDER_HEADER_TOP,
+			FOLDER.headerTop,
 			folder.contentWidth,
-			FOLDER_HEADER_HEIGHT,
+			folder.headerHeight,
 		);
 		const label = this.dom.html(
 			"div",
@@ -1453,9 +1507,10 @@ export class GraphScene {
 		label.setAttribute("aria-level", String(folder.level + 1));
 		label.setAttribute("aria-label", folder.id);
 		this.labelContextShortcut(label);
+		const actions = this.dom.html("div", "gg-folder-actions", header);
 		const display = new FolderDisplayControls(
 			this.dom,
-			header,
+			actions,
 			this.t,
 			folder.id,
 		);
@@ -1467,6 +1522,7 @@ export class GraphScene {
 			element,
 			frame,
 			headerBox,
+			actions,
 			header,
 			label,
 			display,
@@ -1474,7 +1530,7 @@ export class GraphScene {
 		};
 	}
 
-	/** Preserve the three display buttons and add the layout toggle for file owners. */
+	/** Keep display buttons stable and offer only controls that apply to direct files. */
 	private updateFolderButton(folder: GridFolder, view: FolderView): void {
 		view.display.sync(
 			folderDisplayMode(folder),
@@ -1482,23 +1538,36 @@ export class GraphScene {
 			this.foldersEditable,
 			this.foldersEditable,
 		);
+		if (folder.hasDirectMarkdown) {
+			if (!view.propertiesToggle) {
+				const button = this.createFolderToggle(
+					view,
+					"gg-folder-properties-toggle",
+				);
+				this.dom.addPropertiesIcon(button, 16);
+				view.propertiesToggle = button;
+			}
+			setAttributeIfChanged(
+				view.propertiesToggle,
+				"aria-pressed",
+				String(folder.propertiesEnabled),
+			);
+			this.labelFolderProperties(view.propertiesToggle, folder);
+		} else {
+			view.propertiesToggle?.remove();
+			view.propertiesToggle = undefined;
+		}
 		if (!folder.hasDirectFiles) {
 			view.gridToggle?.remove();
 			view.gridToggle = undefined;
 			return;
 		}
 		if (!view.gridToggle) {
-			const toggle = this.dom.html(
-				"button",
+			const toggle = this.createFolderToggle(
+				view,
 				"gg-folder-grid-toggle",
-				view.header,
 			);
-			toggle.type = "button";
-			toggle.tabIndex = -1;
-			toggle.setAttribute("aria-disabled", String(!this.foldersEditable));
-			this.labelContextShortcut(toggle);
 			this.dom.addGridIcon(toggle, 16);
-			view.header.insertBefore(toggle, view.display.element);
 			view.gridToggle = toggle;
 		}
 		setAttributeIfChanged(
@@ -1507,6 +1576,47 @@ export class GraphScene {
 			String(folder.grid),
 		);
 		this.labelFolderGridButton(view.gridToggle, folder.id);
+	}
+
+	private createFolderToggle(
+		view: FolderView,
+		className: string,
+	): HTMLButtonElement {
+		const button = this.dom.html("button", className, view.actions);
+		button.type = "button";
+		button.tabIndex = -1;
+		button.setAttribute("aria-disabled", String(!this.foldersEditable));
+		this.labelContextShortcut(button);
+		view.actions.insertBefore(
+			button,
+			view.propertiesToggle ?? view.display.element,
+		);
+		return button;
+	}
+
+	private labelFolderProperties(
+		button: HTMLButtonElement,
+		folder: GridFolder,
+	): void {
+		const caption = this.t("showNoteProperties");
+		setAttributeIfChanged(
+			button,
+			"aria-label",
+			`${caption} — ${folder.id}`,
+		);
+		const title =
+			folder.folded || folder.collapsed
+				? this.t(
+						folder.propertiesEnabled
+							? "folderPropertiesOn"
+							: "folderPropertiesOff",
+					)
+				: this.t(
+						folder.propertiesEnabled
+							? "hideProperties"
+							: "showProperties",
+					);
+		setAttributeIfChanged(button, "title", title);
 	}
 
 	private labelFolderGridButton(
@@ -1540,6 +1650,9 @@ export class GraphScene {
 		for (const folder of this.layout.folders) {
 			const view = this.folders.get(folder.id);
 			view?.display.localize();
+			if (view?.propertiesToggle) {
+				this.labelFolderProperties(view.propertiesToggle, folder);
+			}
 			if (view?.gridToggle) {
 				this.labelFolderGridButton(view.gridToggle, folder.id);
 			}
@@ -1560,6 +1673,10 @@ export class GraphScene {
 				editable,
 			);
 			view.gridToggle?.setAttribute("aria-disabled", String(!editable));
+			view.propertiesToggle?.setAttribute(
+				"aria-disabled",
+				String(!editable),
+			);
 		}
 	}
 
@@ -1989,6 +2106,10 @@ export class GraphScene {
 			);
 		}
 		view.folderId = note.folder;
+		view.element.classList.toggle(
+			"is-properties-disabled",
+			!note.propertiesEnabled,
+		);
 		this.renderNoteProperties(view, note);
 		const height = String(note.height);
 		const square = isGridCard(note.mode);

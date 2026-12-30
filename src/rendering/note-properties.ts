@@ -125,12 +125,11 @@ export function createPropertyCard(
 	function field(
 		parent: HTMLElement,
 		key: "status" | "type" | "deadline",
-		label: string,
 		value: string,
 		detail = value,
 	) {
 		const item = dom.html("span", `gg-note-property-${key}`, parent);
-		item.title = `${label} · ${detail}`;
+		item.title = `${summary?.names?.[key] ?? key} · ${detail}`;
 		labels.push(item.title);
 		if (key === "status") {
 			const tone = statusTone(value);
@@ -144,24 +143,24 @@ export function createPropertyCard(
 		dom.html("span", "gg-property-value", item).textContent = value;
 	}
 	if (status) {
-		field(facts, "status", t("propertyStatus"), status);
+		field(facts, "status", status);
 	}
 	if (type) {
-		field(grid ? heading : facts, "type", t("propertyType"), type);
+		field(grid ? heading : facts, "type", type);
 	}
 	if (deadline) {
 		const { text, detail } = deadlineText(
 			deadline,
 			t("notePropertiesLocale"),
 		);
-		field(facts, "deadline", t("propertyDeadline"), text, detail);
+		field(facts, "deadline", text, detail);
 	}
 	if (!facts.childElementCount) {
 		facts.remove();
 	}
 	if (tags.length) {
 		const group = dom.html("div", "gg-note-properties-tags", card);
-		const caption = t("propertyTags");
+		const caption = summary?.names?.tags ?? "tags";
 		group.title = caption;
 		labels.push(`${caption} · ${tags.join(" ")}`);
 		for (const tag of tags) {
