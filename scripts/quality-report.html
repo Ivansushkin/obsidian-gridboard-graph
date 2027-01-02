@@ -353,8 +353,15 @@
 							)
 							.join("")
 					: "—";
-			const show = (a) =>
-				a ? chips(a.tags) + " · type " + esc(a.type ?? "—") : "—";
+			const show = (a, recommended) =>
+				a
+					? chips(a.tags) +
+						" · type " +
+						esc(a.type ?? "—") +
+						(recommended
+							? " · Отмеченные теги " + chips(recommended, "ok")
+							: "")
+					: "—";
 			const opts = (items, names) =>
 				items
 					.map(
@@ -388,7 +395,9 @@
 							r.missing.length ||
 							r.unknown.length,
 						changed:
-							r.previous && show(r.previous) !== show(r.actual),
+							r.previous &&
+							show(r.previous, r.previousRecommended) !==
+								show(r.actual, r.recommended),
 					};
 				}
 				const hits = r.hits.slice(0, 8);
@@ -534,9 +543,13 @@
 					chips(c.forbidden, "bad") +
 					"</p>" +
 					"<h3>Предложение</h3>" +
-					(r.previous ? "<p>До " + show(r.previous) + "</p>" : "") +
+					(r.previous
+						? "<p>До " +
+							show(r.previous, r.previousRecommended) +
+							"</p>"
+						: "") +
 					"<p>Сейчас " +
-					show(r.actual) +
+					show(r.actual, r.recommended) +
 					"</p>" +
 					(r.missing.length
 						? "<p>Пропущено " + chips(r.missing, "warn") + "</p>"

@@ -27,6 +27,9 @@ export class SearchClient extends WorkerClient<SearchRequest> {
 	search(query: string) {
 		return this.send<SearchHit[]>({ op: "search", query });
 	}
+	numberedPaths(tokens: string[]) {
+		return this.send<string[]>({ op: "numberedPaths", tokens });
+	}
 	verify(query: string, doc: SearchDocument) {
 		return this.send<VerifiedResult | undefined>({
 			op: "verify",

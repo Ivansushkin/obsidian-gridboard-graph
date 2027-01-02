@@ -24,6 +24,7 @@ function settingRow(tab, key) {
 /** Render a native control with the plugin's actual save handler. */
 function mountControl(definition) {
 	const control = {
+		settingEl: {},
 		toggleEl: { setAttribute() {} },
 		selectEl: {
 			ownerDocument: {
@@ -56,7 +57,7 @@ function mountControl(definition) {
 		},
 	};
 	definition.render({
-		settingEl: {},
+		settingEl: control.settingEl,
 		descEl: { id: "" },
 		setName() {},
 		setDesc() {},
@@ -253,6 +254,7 @@ function mountSlider(tab, key, document) {
 	sliderEl.setAttribute = () => {};
 	const slider = {
 		sliderEl,
+		settingEl: {},
 		setLimits() {
 			return this;
 		},
@@ -272,7 +274,7 @@ function mountSlider(tab, key, document) {
 		},
 	};
 	settingRow(tab, key).render({
-		settingEl: {},
+		settingEl: slider.settingEl,
 		setName() {},
 		setDesc() {},
 		controlEl: { createEl: () => ({}) },
@@ -328,33 +330,194 @@ test("unrelated writes keep the current localization and search session", async 
 	]);
 });
 
-test("AI edits keep the active slider usable, serialize writes and preserve the text session", async (t) => {
+test("AI list and card changes serialize independently and preserve the text session", async (t) => {
 	const { plugin } = fixture(t, "system", { profile: new IDBFactory() });
 	await plugin.onload();
 	const configure = t.mock.method(plugin.searchSource, "configure");
 	t.mock.method(plugin.tab, "aiEnabled", () => true);
-	const slider = mountSlider(plugin.tab, "aiWeight", {});
-	const input = slider.sliderEl;
-	input.valueAsNumber = 65;
-	input.dispatchEvent(new Event("input"));
-	input.dispatchEvent(new Event("change"));
+	const mode = mountControl(settingRow(plugin.tab, "aiMainList"));
+	const card = mountControl(settingRow(plugin.tab, "aiMeaningCards"));
+	mode.change("textOnly");
+	card.change("manual");
 	assert.equal(plugin.settings.settingsBusy, false);
-	await plugin.settings.setAiSearchPreferences(
-		{ aiSearchMode: "semantic" },
-		plugin.settings.settingsScopeRevision,
-	);
-	assert.equal(plugin.settings.aiSearch.aiSearchMode, "semantic");
-	await plugin.settings.refreshSettings();
-	assert.equal(plugin.settings.aiSearch.aiSearchWeight, 65);
 	const scope = plugin.settings.settingsScopeRevision;
 	await plugin.settings.setAiSearchPreferences(
-		{ aiSearchWeight: 80 },
+		{ aiSearchPreferExact: false },
+		scope,
+	);
+	await plugin.settings.refreshSettings();
+	assert.equal(plugin.settings.aiSearch.aiSearchMode, "textOnly");
+	assert.equal(plugin.settings.aiSearch.aiCardMode, "manual");
+	await plugin.settings.setAiSearchPreferences(
+		{ aiCardMode: "off" },
 		scope + 1,
 	);
-	assert.equal(plugin.settings.aiSearch.aiSearchWeight, 65);
+	assert.equal(plugin.settings.aiSearch.aiCardMode, "manual");
 	assert.equal(configure.mock.callCount(), 0);
 });
-test("the first exclusion edit after a scope switch during an AI drag persists", async (t) => {
+
+test("native search controls restore text when the only model's card is disabled", async (t) => {
+	const { plugin } = fixture(t, "system", { profile: new IDBFactory() });
+	await plugin.onload();
+	const settings = plugin.settings;
+	const scope = settings.settingsScopeRevision;
+	await settings.setAiSearchPreferences(
+		{
+			aiCardMode: "auto",
+			aiSearchMode: "semantic",
+			aiSearchPreferExact: false,
+		},
+		scope,
+	);
+	t.mock.method(plugin.tab, "aiEnabled", (key) => key !== "blink");
+	const mode = mountControl(settingRow(plugin.tab, "aiMainList"));
+	const card = mountControl(settingRow(plugin.tab, "aiMeaningCards"));
+	assert.equal(mode.value, "semantic");
+	assert.ok(
+		mode.selectEl.options.find(({ value }) => value === "hybrid").disabled,
+	);
+	assert.ok(!card.disabled && !card.settingEl.hidden);
+	const save = t.mock.method(settings, "setAiSearchPreferences");
+	card.change("off");
+	await save.mock.calls.at(-1).result;
+	await settings.refreshSettings();
+	assert.equal(settings.aiSearch.aiCardMode, "off");
+	assert.equal(settings.aiSearch.aiSearchMode, "textOnly");
+	const fallback = mountControl(settingRow(plugin.tab, "aiMainList"));
+	assert.equal(fallback.value, "textOnly");
+	assert.ok(fallback.disabled);
+	mountControl(settingRow(plugin.tab, "aiMeaningCards")).change("manual");
+	await save.mock.calls.at(-1).result;
+	await settings.refreshSettings();
+	assert.equal(settings.aiSearch.aiCardMode, "manual");
+	assert.equal(settings.aiSearch.aiSearchPreferExact, false);
+	const restored = mountControl(settingRow(plugin.tab, "aiMainList"));
+	assert.equal(restored.value, "textOnly");
+	assert.ok(!restored.disabled);
+});
+
+test("model changes before notifications preserve the usable property assignment", async (t) => {
+	t.mock.method(BroadcastChannel.prototype, "postMessage", () => {});
+	for (const parallel of [false, true]) {
+		for (const reverse of [false, true]) {
+			const profile = new IDBFactory();
+			const first = fixture(t, "system", { profile });
+			const second = fixture(t, "system", {
+				profile,
+				vault: "/synthetic/other",
+			});
+			const a = first.plugin.settings;
+			const b = second.plugin.settings;
+			const checked = [];
+			const verifyAlternate = async (id) => {
+				checked.push(id);
+				return id === "fast" || id === "deep";
+			};
+			const enable = {
+				key: "bge",
+				id: "deep",
+				expected: null,
+				alternate: null,
+				verifyAlternate,
+			};
+			const disable = { ...enable, id: null, expected: "deep" };
+			const blink = {
+				key: "blink",
+				id: "fast",
+				expected: null,
+				alternate: "deep",
+				verifyAlternate,
+			};
+			await first.plugin.onload();
+			assert.ok(await a.setAiEnabledInstallId(enable, 0));
+			await second.plugin.onload();
+			assert.equal(b.aiPropertiesModel, "bge");
+			const operations = [
+				() => a.setAiEnabledInstallId(disable, 0),
+				() => b.setAiEnabledInstallId(blink, 0),
+			];
+			if (reverse) {
+				operations.reverse();
+			}
+			if (parallel) {
+				assert.deepEqual(
+					await Promise.all(operations.map((run) => run())),
+					[true, true],
+				);
+			} else {
+				assert.ok(await operations[0]());
+				assert.ok(await operations[1]());
+			}
+			await a.refreshSettings();
+			assert.equal(a.aiPropertiesModel, "blink");
+			assert.equal(a.aiBgeInstallId, null);
+			assert.ok(
+				await a.setAiEnabledInstallId(
+					{ ...enable, alternate: "fast" },
+					0,
+				),
+			);
+			assert.equal(a.aiPropertiesModel, "blink");
+			assert.ok(checked.includes("fast"));
+			assert.ok(
+				![...first.notices, ...second.notices].includes(
+					getTranslator("en", "en")("saveSettingsFailed"),
+				),
+			);
+		}
+	}
+});
+
+test("model choices reject busy settings and stale scopes and skip damaged alternatives", async (t) => {
+	const { plugin, notices } = fixture(t, "system", {
+		profile: new IDBFactory(),
+	});
+	await plugin.onload();
+	const settings = plugin.settings;
+	const verifyAlternate = async () => false;
+	const blink = {
+		key: "blink",
+		id: "fast",
+		expected: null,
+		alternate: "bad",
+		verifyAlternate,
+	};
+	const bge = {
+		key: "bge",
+		id: "bad",
+		expected: null,
+		alternate: null,
+		verifyAlternate,
+	};
+	const pending = settings.setShared(false);
+	assert.ok(settings.settingsBusy);
+	assert.equal(await settings.setAiEnabledInstallId(blink, 0), false);
+	await pending;
+	assert.equal(await settings.setAiEnabledInstallId(blink, 0), false);
+	assert.equal(settings.aiEnabledInstallId, null);
+	assert.ok(await settings.setAiEnabledInstallId(bge, 1));
+	assert.equal(settings.aiPropertiesModel, "bge");
+	assert.ok(await settings.setAiEnabledInstallId(blink, 1));
+	assert.equal(settings.aiPropertiesModel, "blink");
+	assert.equal(
+		await settings.assignAiModel("search", "bge", "bad", 1),
+		false,
+	);
+	assert.ok(
+		!notices.includes(getTranslator("en", "en")("saveSettingsFailed")),
+	);
+	// A stale operation can request an ID that happens to be active already.
+	assert.equal(
+		await settings.setAiEnabledInstallId(
+			{ ...blink, expected: "replaced" },
+			1,
+		),
+		false,
+	);
+	assert.equal(settings.aiEnabledInstallId, "fast");
+});
+
+test("a scope switch rejects stale AI controls and preserves the first exclusion edit", async (t) => {
 	const { plugin, setRead, writes } = fixture(t);
 	await plugin.onload();
 	plugin.tab.show();
@@ -362,8 +525,7 @@ test("the first exclusion edit after a scope switch during an AI drag persists",
 	t.mock.method(plugin.tab, "aiEnabled", () => true);
 	const prefs = {
 		aiSearchMode: "hybrid",
-		aiSearchWeight: 50,
-		aiSearchStrictness: "medium",
+		aiCardMode: "auto",
 		aiSearchPreferExact: true,
 	};
 	let shared = true;
@@ -371,14 +533,13 @@ test("the first exclusion edit after a scope switch during an AI drag persists",
 	setRead(() => ({ ...prefs, shared, scopeRevision }));
 	await plugin.settings.refreshSettings();
 	for (const path of ["Local", "Shared"]) {
-		const el = mountSlider(plugin.tab, "aiWeight", {}).sliderEl;
-		el.valueAsNumber = 65;
-		el.dispatchEvent(new Event("input"));
+		const el = mountControl(settingRow(plugin.tab, "aiMeaningCards"));
+		const mode = mountControl(settingRow(plugin.tab, "aiMainList"));
 		shared = !shared;
 		scopeRevision++;
 		await plugin.settings.refreshSettings();
-		el.dispatchEvent(new Event("change"));
-		el.dispatchEvent(new Event("blur"));
+		el.change("manual");
+		mode.change("semantic");
 		const exclusions = plugin.tab.exclusions;
 		exclusions.value = path;
 		for (const type of ["input", "change", "blur"]) {
@@ -400,15 +561,25 @@ test("native AI options follow language changes while exclusions stay editable",
 	exclusions.inputEl.dispatchEvent(new Event("input"));
 	let enabled = true;
 	t.mock.method(plugin.tab, "aiEnabled", () => enabled);
-	const mode = mountControl(settingRow(plugin.tab, "aiMode"));
+	const translate = getTranslator("en", "en");
+	const search = plugin.tab
+		.getSettingDefinitions()
+		.find((group) => group.heading === translate("aiSettings"));
+	assert.deepEqual(
+		Array.from(search.items, (row) => row.name),
+		["aiMainList", "aiExact", "aiMeaningCards"].map((key) =>
+			translate(key),
+		),
+	);
+	const mode = mountControl(settingRow(plugin.tab, "aiMainList"));
 	const options = [...mode.selectEl.options];
-	const weight = mountSlider(plugin.tab, "aiWeight", {}).sliderEl;
-	const strictness = mountSlider(plugin.tab, "aiStrictness", {}).sliderEl;
+	const card = mountControl(settingRow(plugin.tab, "aiMeaningCards"));
 	const exact = mountControl(settingRow(plugin.tab, "aiExact"));
-	setRead(() => ({ aiSearchMode: "textOnly", aiSearchWeight: 65 }));
+	setRead(() => ({ aiSearchMode: "textOnly", aiCardMode: "manual" }));
 	await plugin.settings.refreshSettings();
-	assert.ok(weight.disabled && strictness.disabled && exact.disabled);
-	assert.ok(weight.title && strictness.title && exact.toggleEl.title);
+	assert.equal(card.value, "manual");
+	assert.ok(!card.disabled && exact.disabled && exact.settingEl.hidden);
+	assert.ok(exact.toggleEl.title);
 	assert.equal(
 		mode.selectEl.title,
 		getTranslator("en", "en")("textOnlyHint"),
@@ -417,7 +588,7 @@ test("native AI options follow language changes while exclusions stay editable",
 		setRead(() => ({
 			language,
 			aiSearchMode: "hybrid",
-			aiSearchWeight: 65,
+			aiCardMode: "auto",
 		}));
 		await plugin.settings.refreshSettings();
 		const t = getTranslator(language, "en");
@@ -426,40 +597,29 @@ test("native AI options follow language changes while exclusions stay editable",
 		}
 		assert.equal(mode.value, "hybrid");
 		assert.equal(mode.selectEl.title, t("hybridHint"));
-		assert.ok(!weight.disabled && !strictness.disabled && !exact.disabled);
+		assert.ok(!card.disabled && !exact.disabled);
+		assert.deepEqual(
+			card.selectEl.options.map((option) => option.textContent),
+			[t("aiCardAuto"), t("aiCardManual"), t("aiCardOff")],
+		);
 		assert.equal(plugin.tab.exclusions.value, "Draft");
 	}
-	weight.valueAsNumber = 85;
-	weight.dispatchEvent(new Event("input"));
 	enabled = false;
 	plugin.tab.syncAi();
-	weight.dispatchEvent(new Event("change"));
-	assert.ok(
-		mode.disabled &&
-			weight.disabled &&
-			strictness.disabled &&
-			exact.disabled,
-	);
-	assert.equal(weight.valueAsNumber, 65);
+	card.change("manual");
+	mode.change("textOnly");
+	assert.ok(mode.disabled && card.disabled && exact.disabled);
 	enabled = true;
 	plugin.tab.syncAi();
-	assert.ok(
-		!mode.disabled &&
-			!weight.disabled &&
-			!strictness.disabled &&
-			!exact.disabled,
-	);
+	assert.ok(!mode.disabled && !card.disabled && !exact.disabled);
 	setRead(() => ({
 		aiSearchMode: "semantic",
-		aiSearchWeight: 65,
+		aiCardMode: "manual",
 		aiSearchPreferExact: true,
 	}));
 	await plugin.settings.refreshSettings();
 	assert.ok(
-		weight.disabled &&
-			!strictness.disabled &&
-			exact.disabled &&
-			exact.value,
+		!card.disabled && exact.disabled && exact.value && !mode.disabled,
 	);
 	assert.deepEqual(writes, []);
 });

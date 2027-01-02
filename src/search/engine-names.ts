@@ -132,6 +132,11 @@ type Excerpt = { match: SearchMatch; score: number };
 
 /** Score each excerpt on its own evidence, retaining offsets and merging overlaps. */
 function excerpts(field: SearchField, spans: Span[]): Excerpt[] {
+	// Only the index needs the complete list of aliases or tags.
+	if (field.values) {
+		field = { ...field };
+		delete field.values;
+	}
 	const identity = field.kind === "name" || field.kind === "path";
 	spans.sort((a, b) => a.start - b.start);
 	const matches: Excerpt[] = [];
@@ -202,30 +207,36 @@ export function searchMatches(
 		const spans: Span[] = [];
 		const identity = field.kind === "name" || field.kind === "path";
 		for (const [i, term] of terms.entries()) {
-			visitMatches(text, term, identity, (start, end, precision) => {
-				scores[i] = Math.max(
-					scores[i] ?? 0,
-					precision * 100 + fieldWeight[field.kind],
-				);
-				if (field.kind === "path") {
-					const at = doc.path.lastIndexOf("/") + 1;
-					if (
-						doc.path.startsWith(label, at) &&
-						start >= at &&
-						end <= at + label.length
-					) {
-						return;
+			visitMatches(
+				text,
+				term,
+				identity,
+				(start, end, precision) => {
+					scores[i] = Math.max(
+						scores[i] ?? 0,
+						precision * 100 + fieldWeight[field.kind],
+					);
+					if (field.kind === "path") {
+						const at = doc.path.lastIndexOf("/") + 1;
+						if (
+							doc.path.startsWith(label, at) &&
+							start >= at &&
+							end <= at + label.length
+						) {
+							return;
+						}
 					}
-				}
-				if (field.offset !== undefined) {
-					const key = `${field.offset + start}/${field.offset + end}`;
-					if (seen.has(key)) {
-						return;
+					if (field.offset !== undefined) {
+						const key = `${field.offset + start}/${field.offset + end}`;
+						if (seen.has(key)) {
+							return;
+						}
+						seen.add(key);
 					}
-					seen.add(key);
-				}
-				spans.push({ start, end, term: i, precision });
-			});
+					spans.push({ start, end, term: i, precision });
+				},
+				field.kind === "alias" || field.kind === "tag",
+			);
 		}
 		if (!spans.length) {
 			continue;

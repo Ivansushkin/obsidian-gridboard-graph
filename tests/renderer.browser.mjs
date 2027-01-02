@@ -1,3 +1,4 @@
+import { runDeepSearch } from "./browser/deep-search.mjs";
 import { runFullText } from "./browser/full-text.mjs";
 import { assert, withGraph } from "./browser/fixture.mjs";
 import { runControls } from "./browser/controls.mjs";
@@ -50,6 +51,7 @@ async function runChecks() {
 	await runFileDrop(suite);
 	await runSearchFocus(suite);
 	await runFullText(suite);
+	await runDeepSearch(suite);
 	await runKeyboardNavigation(suite);
 	await runPins(suite);
 	await runViewport(suite);

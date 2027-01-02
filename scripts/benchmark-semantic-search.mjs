@@ -1,29 +1,37 @@
-import { writeEvaluation } from "./search-evaluation.mjs";
+import {
+	excerptSources,
+	queryExcerpts,
+	writeEvaluation,
+} from "./search-evaluation.mjs";
 import { searchScenarios } from "./search-scenarios.mjs";
 import { benchmarkEngine } from "./benchmark-engine.mjs";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
-/** Offline alternative to rank fusion. Keep the candidate set, strictness and exact pins fixed. */
-function weightedScores(api, query, text, merged, options) {
-	const w = options.aiSearchWeight / 100;
+/** Offline alternative to rank fusion with the same candidate set and exact pins. */
+function weightedScores(api, query, text, merged, options, ranking) {
+	const { weight: w, minimum: floor } = ranking;
 	const maximum = text[0]?.score || 1;
 	const scores = new Map(
 		text.slice(0, 20).map((hit) => [hit, ((1 - w) * hit.score) / maximum]),
 	);
-	const floor = api.thresholds[options.aiSearchStrictness];
 	for (const [hit, reason] of merged.reasons) {
+		if (reason.similarity < floor) {
+			continue;
+		}
 		scores.set(
 			hit,
 			(scores.get(hit) ?? 0) +
 				(w * (reason.similarity - floor)) / (1 - floor),
 		);
 	}
+	const visible = new Set(merged.hits);
 	const pinned = new Set(
 		text.filter(
 			(hit) =>
 				options.aiSearchPreferExact &&
+				visible.has(hit) &&
 				api.fold(api.displayTitle(hit)) === api.fold(query.trim()),
 		),
 	);
@@ -49,6 +57,7 @@ async function loadModel(root) {
 		"file-types",
 		"layout/model",
 		"ai/ranking",
+		"ai/search-excerpt",
 		"search/engine",
 		"search/engine-names",
 		"search/engine-query",
@@ -68,8 +77,8 @@ function lexical(api, docs) {
 	for (const doc of docs) {
 		engine.upsert(doc);
 	}
-	return (terms) => {
-		const raw = engine.search(terms);
+	return (terms, query) => {
+		const raw = engine.search(terms, query);
 		const text = raw
 			.map((h) =>
 				h.needsVerification
@@ -78,19 +87,26 @@ function lexical(api, docs) {
 			)
 			.filter(Boolean)
 			.sort(api.compareHits);
-		return { raw, text };
+		const required = api.requiredNumbers(terms);
+		const allowed = required.length
+			? new Set(engine.numberedPaths(required))
+			: undefined;
+		return { raw, text, allowed };
 	};
 }
 
 /** Local, explicitly supplied corpus. Return only aggregate hit counts by task. */
 export async function benchmark(root, docs, cases) {
 	const { api, encoder } = await loadModel(root);
-	const map = new Map(docs.map((doc) => [doc.path, doc]));
+	const sources = excerptSources(docs);
 	const search = lexical(api, docs);
-	// Compare influence levels independently of the strictness sweep.
-	const profiles = [25, 50, 75].map((aiSearchWeight) => [
-		"hybrid" + aiSearchWeight,
-		{ ...api.defaultAiSearch, aiSearchWeight },
+	// Only the benchmark varies the production ranking coefficients.
+	const blink = api.searchProfiles.blink;
+	const cutoffs = { low: blink.candidate, medium: blink.minimum, high: 0.3 };
+	const profiles = [25, 50, 75].map((percent) => [
+		"hybrid" + percent,
+		api.defaultAiSearch,
+		percent / 100,
 	]);
 	profiles.push(
 		["scores50", api.defaultAiSearch],
@@ -102,7 +118,7 @@ export async function benchmark(root, docs, cases) {
 	);
 	const rows = cases.map(({ group, query, targets, excerpt }) => {
 		const terms = api.parseQuery(query);
-		const { text } = search(terms);
+		const { text, allowed } = search(terms, query);
 		const eligible = new Set(
 			profiles
 				.filter(([, settings]) =>
@@ -115,6 +131,11 @@ export async function benchmark(root, docs, cases) {
 			group,
 			targets,
 			excerpt,
+			firstExcerpt: excerpt
+				? queryExcerpts(api, encoder, sources, query, terms, text)
+						.firstExcerpt
+				: undefined,
+			allowed,
 			text,
 			eligible,
 			v: eligible.size ? encoder.encode(query, "query") : undefined,
@@ -167,7 +188,7 @@ export async function benchmark(root, docs, cases) {
 					}
 				});
 				const add = (list, similarity) => {
-					if (similarity >= api.thresholds.low) {
+					if (similarity >= blink.candidate) {
 						list.push({
 							path: doc.path,
 							stamp: "",
@@ -188,15 +209,45 @@ export async function benchmark(root, docs, cases) {
 			);
 		}
 		const variants = { centroid: global, best: strongest, float: exact };
-		for (const [profile, settings] of profiles) {
-			for (const level of api.levels) {
-				const options = { ...settings, aiSearchStrictness: level };
+		for (const [profile, options, weight = blink.weight] of profiles) {
+			for (const [level, minimum] of Object.entries(cutoffs)) {
+				const ranking =
+					weight === blink.weight && minimum === blink.minimum
+						? blink
+						: {
+								...blink,
+								minimum,
+								weight,
+								question: weight,
+								confident: weight,
+							};
 				const counters = Object.create(null);
 				rows.forEach(
-					({ query, group, targets, text, eligible, excerpt }, i) => {
+					(
+						{
+							query,
+							group,
+							targets,
+							text,
+							eligible,
+							excerpt,
+							firstExcerpt,
+							allowed,
+						},
+						i,
+					) => {
 						const candidates = (variants[profile] ?? ranked)[i];
 						const merged = eligible.has(profile)
-							? api.mergeHits(query, text, candidates, options)
+							? api.mergeHits(
+									query,
+									text,
+									candidates,
+									options,
+									options.aiSearchMode === "hybrid"
+										? allowed
+										: undefined,
+									ranking,
+								)
 							: undefined;
 						const hits =
 							merged && profile === "scores50"
@@ -206,8 +257,11 @@ export async function benchmark(root, docs, cases) {
 										text,
 										merged,
 										options,
+										ranking,
 									)
 								: (merged?.hits ?? text);
+						const hybrid =
+							merged && options.aiSearchMode === "hybrid";
 						const stats = (counters[group] ??= {
 							queries: 0,
 							top1: 0,
@@ -256,27 +310,22 @@ export async function benchmark(root, docs, cases) {
 								candidates.find((h) => h.path === path);
 							if (candidate) {
 								stats.candidates++;
-								if (
-									excerpt &&
-									hits
-										.slice(0, 8)
-										.some(
-											(h) =>
-												h.path === path &&
-												merged.reasons.has(h),
-										) &&
-									width === api.WINDOW_WORDS &&
-									api
-										.bestExcerpt(
-											encoder,
-											map.get(path),
-											query,
-											candidate.passage,
-										)
-										?.includes(excerpt)
-								) {
-									stats.correctExcerpts++;
-								}
+							}
+							if (!excerpt || width !== api.WINDOW_WORDS) {
+								continue;
+							}
+							const hit = hits
+								.slice(0, api.EXCERPT_WINDOW)
+								.find((h) => h.path === path);
+							if (
+								hit &&
+								firstExcerpt(
+									hit,
+									merged?.reasons.get(hit),
+									hybrid,
+								).excerpt.includes(excerpt)
+							) {
+								stats.correctExcerpts++;
 							}
 						}
 						stats.slots += Math.min(hits.length, 8);

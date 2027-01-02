@@ -7,6 +7,7 @@ import { ReleaseNotesPanel, type LocalizedReleaseNotes } from "./release-notes";
 import { GRAPH_SHORTCUT_REFERENCE, renderShortcutKeys } from "./shortcuts";
 
 interface Panel {
+	name: string;
 	element: HTMLElement;
 	body: HTMLElement;
 	toggle: HTMLButtonElement;
@@ -18,6 +19,9 @@ interface Panel {
 /** Keep panel visibility independent of whether the current release has been read. */
 export class GraphPanels {
 	readonly settings: Panel;
+	get tasks() {
+		return this.aiContent.tasks;
+	}
 	get aiSearch() {
 		return this.aiContent.search;
 	}
@@ -111,6 +115,7 @@ export class GraphPanels {
 				element,
 			);
 			const panel = {
+				name,
 				element,
 				body,
 				toggle,
@@ -192,6 +197,7 @@ export class GraphPanels {
 		this.ai.toggle.append("AI");
 		this.aiContent = createAiPanel(
 			dom,
+			buttons.parentElement!,
 			this.ai,
 			t,
 			signal,
@@ -254,14 +260,19 @@ export class GraphPanels {
 	}
 
 	private readonly outside = (event: MouseEvent): void => {
+		if (event.currentTarget !== this.viewport.ownerDocument) {
+			return;
+		}
+		const path = event.composedPath();
+		if (path.includes(this.tasks.dock)) {
+			return;
+		}
 		if (
 			!this.active ||
-			event.currentTarget !== this.viewport.ownerDocument ||
 			!this.active.element.checkVisibility({ visibilityProperty: true })
 		) {
 			return;
 		}
-		const path = event.composedPath();
 		if (
 			!path.includes(this.active.element) &&
 			!path.includes(this.settings.toggle) &&
@@ -334,9 +345,6 @@ export class GraphPanels {
 		reason: "user" | "outside" | "sync" = "user",
 	): void {
 		const previous = this.active;
-		if (previous === this.ai && this.aiContent.locked()) {
-			return;
-		}
 		const dismiss =
 			previous === this.release && reason !== "sync"
 				? this.autoVersion
@@ -348,10 +356,11 @@ export class GraphPanels {
 				this.viewport.ownerDocument.activeElement,
 			);
 		this.active = next;
+		this.viewport.dataset.panel = next?.name ?? "";
 		this.automatic = next === this.release && reason === "sync";
 		if (previous) {
 			if (previous === this.ai) {
-				this.aiContent.reset();
+				this.aiContent.hide();
 			}
 			previous.element.hidden = true;
 			previous.updateToggle();
@@ -364,6 +373,9 @@ export class GraphPanels {
 			}
 			next.element.hidden = false;
 			next.updateToggle();
+		}
+		if (previous === this.ai || next === this.ai) {
+			this.tasks.open(next === this.ai);
 		}
 		if (previous === this.settings || next === this.settings) {
 			this.settingsChanged(next === this.settings);

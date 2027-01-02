@@ -1,6 +1,7 @@
 import { defaultAiSearch, type AiSearchPreferences } from "./ai-search";
+import { installFields, type ModelKey } from "../ai/manifest";
 import type { LanguagePreference, Translate } from "../i18n";
-import type { SettingsStore } from "./store";
+import type { InstallationChange, SettingsStore } from "./store";
 import {
 	EMPTY_COLOR_OVERRIDES,
 	type PaletteSlot,
@@ -51,14 +52,21 @@ export class SettingsController {
 	gridColumns = DEFAULT_GRID_COLUMNS;
 	colorOverrides = EMPTY_COLOR_OVERRIDES;
 	aiEnabledInstallId: string | null = null;
+	aiBgeInstallId: string | null = null;
+	aiPropertiesModel: ModelKey = "blink";
 	aiSearch: AiSearchPreferences = defaultAiSearch;
 	async setAiSearchPreferences(
 		patch: Partial<AiSearchPreferences>,
 		scope: number,
 	) {
 		if (this.scopeRevision === scope) {
+			const changes = Object.fromEntries(
+				Object.entries(patch).filter(([key]) =>
+					Object.hasOwn(defaultAiSearch, key),
+				),
+			);
 			await this.persist(
-				(store, revision) => store.write(patch, revision),
+				(store, revision) => store.write(changes, revision),
 				"ai",
 			);
 		}
@@ -403,25 +411,46 @@ export class SettingsController {
 
 	/** Never apply a late download to a newly selected settings scope. */
 	async setAiEnabledInstallId(
-		id: string | null,
+		change: InstallationChange,
 		revision: number,
 	): Promise<boolean> {
-		if (
-			this.scopeRevision !== revision ||
-			!this.settingsReady ||
-			this.settingsBusy ||
-			this.disposed
-		) {
+		if (this.scopeRevision !== revision) {
 			return false;
 		}
-		await this.saveSettings({ aiEnabledInstallId: id });
+		const saved = await this.persist(
+			(store, scope) => store.setAiEnabledInstallId(change, scope),
+			"ai",
+		);
 		return (
+			saved &&
 			!this.disposed &&
 			this.scopeRevision === revision &&
-			this.aiEnabledInstallId === id
+			this[installFields[change.key]] === change.id
 		);
 	}
-	private saveSettings(patch: Partial<GraphPreferences>): Promise<void> {
+	async assignAiModel(
+		feature: "properties",
+		key: ModelKey,
+		id: string,
+		revision: number,
+	) {
+		const field = "aiPropertiesModel";
+		if (feature !== "properties" || this.scopeRevision !== revision) {
+			return false;
+		}
+		const saved = await this.persist(
+			(store, scope) => store.assignAiModel(field, key, id, scope),
+			"ai",
+		);
+		return (
+			saved &&
+			!this.disposed &&
+			this.scopeRevision === revision &&
+			this[installFields[key]] === id &&
+			this[field] === key
+		);
+	}
+	private saveSettings(patch: Partial<GraphPreferences>) {
 		return this.persist(
 			(store, revision) => store.write(patch, revision),
 			"layoutBalance" in patch ||
@@ -442,14 +471,14 @@ export class SettingsController {
 		) => Promise<SettingsSnapshot>,
 		kind:
 			"settings" | "layout" | "dismissal" | "search" | "ai" = "settings",
-	): Promise<void> {
+	): Promise<boolean> {
 		if (
 			this.disposed ||
 			this.settingsBusy ||
 			!this.settingsReady ||
 			!this.settingsStore
 		) {
-			return;
+			return false;
 		}
 		// An outside click can dismiss the release and edit a setting in the same event.
 		// Serialize the writes without disabling the clicked control during capture.
@@ -462,6 +491,7 @@ export class SettingsController {
 		this.writing = writing;
 		this.settingsBusy = kind !== "dismissal" && kind !== "ai";
 		this.readRevision++;
+		let saved = false;
 		try {
 			if (this.settingsBusy) {
 				this.host.update();
@@ -469,14 +499,15 @@ export class SettingsController {
 			if (previous) {
 				await previous;
 				if (this.disposed) {
-					return;
+					return false;
 				}
 			}
 			const snapshot = await save(this.settingsStore, revision);
 			if (this.disposed) {
-				return;
+				return false;
 			}
 			this.applySettings(snapshot, kind === "search");
+			saved = true;
 		} catch {
 			if (!this.disposed) {
 				this.host.notice("saveSettingsFailed");
@@ -495,6 +526,7 @@ export class SettingsController {
 			}
 		}
 		await this.refreshSettings();
+		return saved;
 	}
 
 	private applySettings(
@@ -529,19 +561,11 @@ export class SettingsController {
 			this.fullTextSearch !== snapshot.fullTextSearch ||
 			exclusionsChanged;
 		this.searchRevision = snapshot.searchRevision;
-		const {
-			aiSearchMode,
-			aiSearchWeight,
-			aiSearchStrictness,
-			aiSearchPreferExact,
-		} = snapshot;
-		this.aiSearch = {
-			aiSearchMode,
-			aiSearchWeight,
-			aiSearchStrictness,
-			aiSearchPreferExact,
-		};
+		const { aiSearchMode, aiCardMode, aiSearchPreferExact } = snapshot;
+		this.aiSearch = { aiSearchMode, aiCardMode, aiSearchPreferExact };
 		this.aiEnabledInstallId = snapshot.aiEnabledInstallId;
+		this.aiBgeInstallId = snapshot.aiBgeInstallId;
+		this.aiPropertiesModel = snapshot.aiPropertiesModel;
 		this.fullTextSearch = snapshot.fullTextSearch;
 		if (exclusionsChanged) {
 			this.searchExcludedFolders = snapshot.searchExcludedFolders;

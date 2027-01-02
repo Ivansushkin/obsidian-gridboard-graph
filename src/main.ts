@@ -1,5 +1,6 @@
 import { createPropertySession } from "./obsidian/property-vault";
 import { usesModel } from "./settings/ai-search";
+import { modelKeys } from "./ai/features";
 import { AiManager } from "./ai/manager";
 import { createDownload } from "./obsidian/model-download";
 import { VaultSearchSource } from "./obsidian/search-source";
@@ -83,17 +84,48 @@ export default class GridBoardPlugin extends Plugin {
 				() => createPropertySession(this.app),
 			);
 			this.searchSource.bindAi(this.ai);
-			let active = false;
+			let active = "";
+			const installing = new Set<string>();
 			this.register(
-				this.ai.subscribe((state) => {
-					const enabled = state.phase === "enabled";
-					if (active !== enabled) {
-						active = enabled;
+				this.ai.subscribe(({ catalog }) => {
+					for (const key of modelKeys) {
+						const item = catalog?.[key];
+						if (!item) {
+							continue;
+						}
+						if (
+							!item.remote &&
+							["installing", "verifying", "saving"].includes(
+								item.phase,
+							)
+						) {
+							installing.add(key);
+						} else if (
+							installing.delete(key) &&
+							item.error &&
+							!item.remote &&
+							!this.app.workspace.getActiveViewOfType(
+								GridBoardView,
+							)
+						) {
+							new Notice(
+								(key === "blink" ? "Blink" : "BGE") +
+									" · " +
+									this.t(item.error),
+							);
+						}
+					}
+					const next = [
+						catalog?.blink.phase,
+						catalog?.bge.phase,
+					].join("/");
+					if (next !== active) {
+						active = next;
 						this.settingsTab?.syncAi();
 					}
 				}),
 			);
-			this.searchSource.enableSemantic(usesModel(this.settings.aiSearch));
+			this.configureRoles();
 		}
 		return this.ai;
 	}
@@ -148,7 +180,7 @@ export default class GridBoardPlugin extends Plugin {
 			this.settings,
 			this.t,
 			() => this.searchSource.rebuild(),
-			() => this.getAi().isEnabled(),
+			(key) => this.getAi().isEnabled(key),
 		);
 		this.addSettingTab(this.settingsTab);
 		this.registerEvent(
@@ -171,9 +203,17 @@ export default class GridBoardPlugin extends Plugin {
 		}
 	}
 
+	private configureRoles() {
+		const options = this.settings.aiSearch;
+		this.searchSource.enableSemantic(
+			usesModel(options, "blink"),
+			usesModel(options, "bge"),
+		);
+	}
+
 	private updateSettings(): void {
 		this.ai?.settingsChanged();
-		this.searchSource.enableSemantic(usesModel(this.settings.aiSearch));
+		this.configureRoles();
 		const { showNoteProperties, notePropertyExceptions } = this.settings;
 		this.graphSource.setNotePropertiesEnabled(
 			showNoteProperties,

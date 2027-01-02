@@ -1,3 +1,5 @@
+import type { DatabaseConnection } from "../database";
+import type { ModelKey } from "./manifest";
 import type { VectorEntry } from "./client";
 import {
 	modelDatabase,
@@ -9,8 +11,15 @@ import {
 
 /** Vector keys share the installation transaction so removal also covers unopened vaults. */
 export class SemanticCache {
-	private readonly database = modelDatabase();
-	constructor(private readonly root: string) {}
+	private readonly database: DatabaseConnection;
+
+	constructor(
+		private readonly root: string,
+		key: ModelKey = "blink",
+	) {
+		this.database = modelDatabase(key);
+	}
+
 	private async transact<T>(
 		body: (store: IDBObjectStore, done: (result: T) => void) => void,
 	) {

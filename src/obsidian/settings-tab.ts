@@ -5,13 +5,14 @@ import {
 	type SettingDefinitionItem,
 	type Setting,
 } from "obsidian";
+import type { ModelKey } from "../ai/manifest";
+import { searchMode, type ChangeAiSearch } from "../settings/ai-search";
 import {
-	searchMode,
-	blendsResults,
-	usesModel,
-	type ChangeAiSearch,
-} from "../settings/ai-search";
-import { bindAiRange, bindAiMode, setAiHint } from "../rendering/ai-settings";
+	bindCardMode,
+	bindAiMode,
+	setAiHint,
+	cardSelection,
+} from "../rendering/ai-settings";
 import { FILE_TYPES } from "../file-types";
 import {
 	isLanguagePreference,
@@ -37,7 +38,6 @@ let nextToggleDescriptionId = 0;
 export class GridBoardSettingsTab extends PluginSettingTab {
 	private refreshOnOpen = true;
 	private renderedScope?: number;
-	private aiEditing = false;
 	private aiWrites = 0;
 	private readonly aiControls = new Set<() => void>();
 	syncAi() {
@@ -56,7 +56,7 @@ export class GridBoardSettingsTab extends PluginSettingTab {
 		private readonly state: SettingsController,
 		private readonly t: Translate,
 		private readonly rebuildSearch: () => void,
-		private readonly aiEnabled: () => boolean,
+		private readonly aiEnabled: (key?: ModelKey) => boolean,
 	) {
 		super(plugin.app, plugin);
 	}
@@ -67,7 +67,6 @@ export class GridBoardSettingsTab extends PluginSettingTab {
 		this.editingExclusions = undefined;
 		this.renderRevision++;
 		this.controls.clear();
-		this.aiEditing = false;
 		this.aiControls.clear();
 		this.disposePalette();
 		super.hide();
@@ -79,9 +78,7 @@ export class GridBoardSettingsTab extends PluginSettingTab {
 		if (scope !== this.renderedScope) {
 			// Scope-bound handlers (including exclusions) must follow the new snapshot.
 			this.renderedScope = scope;
-			this.aiEditing = false;
 		} else if (
-			this.aiEditing ||
 			this.aiWrites > 0 ||
 			this.state.hasLayoutPreview ||
 			this.editingExclusions === this.state.settingsScopeRevision
@@ -399,85 +396,68 @@ export class GridBoardSettingsTab extends PluginSettingTab {
 				this.aiWrites--;
 			});
 		};
-		const mode: SettingDefinitionRender = {
-			name: t("aiMode"),
-			render: (setting) => {
-				setting.addDropdown((dropdown) => {
-					const localize = bindAiMode(
-						dropdown.selectEl,
-						setting.settingEl,
-						t,
-					);
-					track(setting, "aiMode", undefined, () => {
-						localize(state.aiSearch.aiSearchMode);
-						dropdown
-							.setDisabled(locked())
-							.setValue(state.aiSearch.aiSearchMode);
-						setting.setDesc(
-							!this.aiEnabled()
-								? t("aiNeedModel")
-								: !state.fullTextSearch &&
-									  usesModel(state.aiSearch)
-									? t("aiNeedText")
-									: "",
-						);
-					});
-					dropdown.onChange((value) => {
-						const selected = searchMode(value);
-						if (selected) {
-							change(
-								{ aiSearchMode: selected },
-								state.settingsScopeRevision,
-							);
-						}
-					});
-				});
-			},
-		};
-		const range = (
-			key: "aiWeight" | "aiStrictness",
-		): SettingDefinitionRender => ({
-			name: t(key),
-			render: (setting) => {
-				setting.addSlider((slider) => {
-					const input = slider.sliderEl;
-					const output = setting.controlEl.createEl("output", {
-						cls: "gg-balance-value",
-					});
-					const bind = bindAiRange(
-						input,
-						setting.settingEl,
-						output,
-						key,
-						t,
-						change,
-						(active) => {
-							if (revision === this.renderRevision) {
-								this.aiEditing = active;
-							}
-						},
-					);
-					track(setting, key, undefined, () => {
-						bind(
-							state.aiSearch,
-							state.settingsScopeRevision,
-							locked(),
-						);
-						setting.setDesc(input.title);
-					});
-				});
-			},
-		});
 		return [
+			{
+				name: t("aiMainList"),
+				render: (setting) => {
+					setting.addDropdown((dropdown) => {
+						const localize = bindAiMode(
+							dropdown.selectEl,
+							setting.settingEl,
+							t,
+						);
+						track(setting, "aiMainList", undefined, () => {
+							const blink = this.aiEnabled("blink");
+							const options = state.aiSearch;
+							const mode = localize(
+								options,
+								blink,
+								this.aiEnabled("bge"),
+							);
+							dropdown
+								.setDisabled(
+									locked() ||
+										(!blink &&
+											options.aiCardMode === "off"),
+								)
+								.setValue(mode);
+							setting.setDesc(
+								!this.aiEnabled()
+									? t("aiNeedModel")
+									: !state.fullTextSearch
+										? t("aiNeedText")
+										: dropdown.selectEl.title,
+							);
+						});
+						dropdown.onChange((value) => {
+							const selected = searchMode(value);
+							if (
+								selected &&
+								(this.aiEnabled("blink") ||
+									(selected !== "hybrid" &&
+										state.aiSearch.aiCardMode !== "off"))
+							) {
+								change(
+									{ aiSearchMode: selected },
+									state.settingsScopeRevision,
+								);
+							}
+						});
+					});
+				},
+			},
 			{
 				name: t("aiExact"),
 				render: (setting) => {
 					setting.addToggle((toggle) => {
 						track(setting, "aiExact", "aiExactHint", () => {
+							setting.settingEl.hidden =
+								!this.aiEnabled("blink") ||
+								state.aiSearch.aiSearchMode !== "hybrid";
 							toggle
 								.setValue(state.aiSearch.aiSearchPreferExact)
 								.setDisabled(
-									locked() || !blendsResults(state.aiSearch),
+									locked() || setting.settingEl.hidden,
 								);
 							setAiHint(
 								toggle.toggleEl,
@@ -489,18 +469,44 @@ export class GridBoardSettingsTab extends PluginSettingTab {
 								t("aiExact"),
 							);
 						});
-						toggle.onChange((value) =>
-							change(
-								{ aiSearchPreferExact: value },
-								state.settingsScopeRevision,
-							),
-						);
+						toggle.onChange((value) => {
+							if (!setting.settingEl.hidden) {
+								change(
+									{ aiSearchPreferExact: value },
+									state.settingsScopeRevision,
+								);
+							}
+						});
 					});
 				},
 			},
-			mode,
-			range("aiWeight"),
-			range("aiStrictness"),
+			{
+				name: t("aiMeaningCards"),
+				desc: t("aiCardHint"),
+				render: (setting) => {
+					setting.addDropdown((dropdown) => {
+						const localize = bindCardMode(dropdown.selectEl, t);
+						track(setting, "aiMeaningCards", "aiCardHint", () => {
+							setting.settingEl.hidden = !this.aiEnabled("bge");
+							dropdown
+								.setValue(localize(state.aiSearch))
+								.setDisabled(
+									locked() || setting.settingEl.hidden,
+								);
+						});
+						dropdown.onChange((value) => {
+							const patch = cardSelection(
+								state.aiSearch,
+								value,
+								this.aiEnabled("blink"),
+							);
+							if (patch && this.aiEnabled("bge")) {
+								change(patch, state.settingsScopeRevision);
+							}
+						});
+					});
+				},
+			},
 		];
 	}
 	private toggleSetting(

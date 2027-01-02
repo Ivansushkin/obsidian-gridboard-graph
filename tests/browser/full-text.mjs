@@ -1,3 +1,6 @@
+import { parseQuery, requiredNumbers } from "../../src/search/engine-query.ts";
+import { mergeHits } from "../../src/search/hybrid.ts";
+import { defaultAiSearch } from "../../src/settings/ai-search.ts";
 import { SearchCache } from "../../src/search/cache.ts";
 import { SearchClient } from "../../src/search/client.ts";
 import { extractFields } from "../../src/search/extract.ts";
@@ -6,6 +9,7 @@ import {
 	assert,
 	note,
 	pressKey,
+	readyModels,
 	setSearchInput,
 	withGraph,
 } from "./fixture.mjs";
@@ -78,7 +82,7 @@ async function withRepublishedResults(run, count = 2) {
 				pending = false,
 				error = false,
 			) => {
-				const previous = grid.querySelector(".gg-search-result");
+				const previous = grid.querySelector(".gg-search-open");
 				order = hits;
 				details = matches;
 				source.pending = pending;
@@ -114,6 +118,752 @@ async function withRepublishedResults(run, count = 2) {
 }
 
 export async function runFullText({ check }) {
+	await check(
+		"Pending input locks old rows and rejects the first reply after A to B to A",
+		async () => {
+			const path = "Answer.md";
+			const replies = [];
+			const calls = [];
+			const source = {
+				pending: false,
+				error: false,
+				subscribe: () => () => {},
+				search: async (query) => {
+					calls.push(query);
+					if (query === "answer one") {
+						await new Promise((resolve) => {
+							replies.push(resolve);
+						});
+					}
+					return query === "real zero"
+						? []
+						: [{ kind: "file", path, score: 1, partial: false }];
+				},
+				details: async (query) =>
+					[query, "extra"].map((text) => ({
+						kind: "text",
+						text,
+						offset: 12,
+						ranges: [],
+					})),
+				modelState: readyModels("blink"),
+				semantic: async () => [],
+			};
+			await withGraph(
+				async ({ host, opened }) => {
+					const input = host.querySelector(".gg-search");
+					const grid = host.querySelector(".gg-search-results");
+					const count = host.querySelector(".gg-search-count");
+					const type = (q) =>
+						setSearchInput(input, q, { focus: true });
+					type("warm start");
+					await until(() => grid.querySelector(".gg-search-more"));
+					const row = grid.querySelector(".gg-search-result");
+					input.dispatchEvent(
+						new CompositionEvent("compositionstart"),
+					);
+					input.value = "draft";
+					input.dispatchEvent(
+						new InputEvent("input", { isComposing: true }),
+					);
+					pressKey(input, "Enter", { isComposing: true });
+					await new Promise((resolve) => setTimeout(resolve, 80));
+					assert(
+						calls.length === 1 && !opened.count,
+						"queried or opened during composition",
+					);
+					input.value = "answer one";
+					input.dispatchEvent(new CompositionEvent("compositionend"));
+					await until(() => replies.length === 1);
+					assert(
+						row.isConnected &&
+							count.textContent === "1" &&
+							grid.getAttribute("aria-busy") === "true",
+						"discarded the visible previous result",
+					);
+					row.querySelector(".gg-search-more").click();
+					pressKey(input, "Enter");
+					row.querySelector(".gg-search-open").click();
+					assert(
+						!opened.count &&
+							!grid.querySelector(".gg-search-fragment"),
+						"accepted a previous click or keyboard action",
+					);
+					type("answer two");
+					type("answer one");
+					await until(() => replies.length === 2);
+					replies[0]();
+					await until(() => count.textContent === "1…");
+					assert(
+						grid.textContent.includes("warm start"),
+						"stale answer replaced the list",
+					);
+					pressKey(input, "Escape");
+					replies[1]();
+					await until(
+						() => grid.getAttribute("aria-busy") === "false",
+					);
+					assert(
+						grid.hidden && !opened.count,
+						"reply reopened a dismissed list",
+					);
+					type("real zero");
+					await until(() =>
+						host
+							.querySelector(".gg-search-message")
+							.textContent.includes("Совпадений нет"),
+					);
+					type("");
+					assert(
+						!count.textContent &&
+							!host.querySelector(".is-match,.is-dim"),
+						"clear left a highlight or count",
+					);
+				},
+				{ folders: [], notes: [note(path)], links: [] },
+				{ searchSource: source },
+			);
+		},
+	);
+
+	for (const first of ["graph", "index"]) {
+		await check(
+			"Search follows creation, rename and removal with " +
+				first +
+				" first",
+			async () => {
+				for (const semantic of [false, true]) {
+					let notify,
+						reads = 0;
+					let files = [];
+					const source = {
+						pending: false,
+						error: false,
+						subscribe(fn) {
+							notify = fn;
+							return () => {};
+						},
+						search: async () => {
+							reads++;
+							return files.map((path) => ({
+								kind: "file",
+								path,
+								score: 1,
+								partial: false,
+							}));
+						},
+						isCurrent: ({ path }) => files.includes(path),
+						details: async () => [],
+						modelState: semantic
+							? readyModels("blink")
+							: readyModels(),
+						semantic: async () =>
+							files.map((path) => ({
+								path,
+								stamp: "1",
+								similarity: 0.6,
+							})),
+						deep: async () => [],
+					};
+					const data = (paths) => ({
+						folders: ["A"],
+						notes: paths.map(note),
+						links: [],
+					});
+					await withGraph(
+						async ({ host, graph, opened }) => {
+							const input = host.querySelector(".gg-search");
+							const grid =
+								host.querySelector(".gg-search-results");
+							const count =
+								host.querySelector(".gg-search-count");
+							const options = {
+								...defaultAiSearch,
+								aiSearchMode: semantic ? "semantic" : "hybrid",
+							};
+							graph.setSearchOptions(true, [], options);
+							setSearchInput(input, "lighthouse", {
+								focus: true,
+							});
+							await until(
+								() =>
+									reads &&
+									grid.getAttribute("aria-busy") === "false",
+							);
+							const change = async (paths) => {
+								const index = async () => {
+									const old = reads;
+									files = paths;
+									notify();
+									await until(() => reads > old);
+								};
+								if (first === "index") {
+									await index();
+								}
+								await graph.setData(data(paths));
+								if (first === "graph") {
+									await index();
+								}
+								await until(
+									() =>
+										count.textContent ===
+											String(paths.length) &&
+										grid.getAttribute("aria-busy") ===
+											"false",
+								);
+								const actual = [
+									...grid.querySelectorAll(
+										".gg-search-result",
+									),
+								].map((el) => el.dataset.path);
+								assert(
+									actual.join() === paths.join(),
+									"wrong paths " + actual,
+								);
+							};
+							await change(["A/one.md"]);
+							await change(["A/one.md", "A/two.md"]);
+							pressKey(input, "ArrowUp");
+							const previous = grid.querySelector(
+								'[aria-selected="true"]',
+							);
+							const scroll = grid.scrollTop;
+							const before = reads;
+							await graph.setData({
+								...data(files),
+								links: [{ source: files[0], target: files[1] }],
+							});
+							assert(
+								reads === before &&
+									previous?.isConnected &&
+									grid.scrollTop === scroll,
+								"link-only snapshot reset selection",
+							);
+							await change(["A/one.md", "A/renamed.md"]);
+							pressKey(input, "Enter");
+							assert(
+								!opened.count,
+								"rename redirected selection",
+							);
+							await change(["A/one.md"]);
+							graph.setSearchOptions(true, ["A"], options);
+							await until(() => count.textContent === "0");
+							graph.setSearchOptions(true, [], options);
+							await until(() => count.textContent === "1");
+							await change([]);
+							pressKey(input, "Enter");
+							assert(!opened.count, "opened a deleted result");
+						},
+						data([]),
+						{ searchSource: source },
+					);
+				}
+			},
+		);
+	}
+	await check(
+		"Exact metadata survives indexing and pins a single hybrid result",
+		async () => {
+			const client = new SearchClient();
+			try {
+				const alias = "Запасной, вход";
+				const decomposed = "е\u0308лка";
+				const owner = documentFor("A.md", "", {
+					aliases: [alias, alias, "Где вход?", "TODO", "AB-012"],
+					tags: decomposed,
+				});
+				const other = documentFor("B.md", "См. #ёлка");
+				const link = documentFor("C.md", "Пример `#ёлка`", {
+					aliases: ["Запасной", "вход"],
+				});
+				const fence = documentFor("D.md", "~~~\n#ёлка\n~~~");
+				await client.upsert([owner, other, link, fence]);
+				await client.load(await client.save());
+				const paths = async (q) =>
+					(await client.search(q))
+						.filter((h) => h.exactField)
+						.map((h) => h.path);
+				const q = "#Ёлка";
+				const text = await client.search(q);
+				const items = [fence, link, owner, other].map(({ path }) => ({
+					path,
+					stamp: "1",
+					similarity: 0.9,
+				}));
+				const merge = (overrides) =>
+					mergeHits(q, text, items, {
+						...defaultAiSearch,
+						...overrides,
+					});
+				const { hits, reasons } = merge();
+				assert(
+					hits.map((h) => h.path).join() === "B.md,D.md,A.md,C.md" &&
+						hits.every(
+							(h) =>
+								text.includes(h) &&
+								reasons.get(h)?.path === h.path,
+						) &&
+						hits.filter((h) => h.exactField === "tag").length === 2,
+					"move only the first real tag, retaining its original hit and explanation",
+				);
+				assert(
+					merge({ aiSearchPreferExact: false }).hits[0].path ===
+						fence.path &&
+						merge({ aiSearchMode: "semantic" }).hits[0].path ===
+							fence.path &&
+						merge({ aiSearchMode: "textOnly" }).hits === text,
+					"exact metadata only changes the enabled hybrid order",
+				);
+				const [match] = await client.details(q, owner);
+				assert(
+					match.text.slice(...match.ranges[0]) === decomposed,
+					"the highlighted range must cover the original combining mark",
+				);
+				for (const plain of [
+					"ёлка",
+					"#елка",
+					"#ёл",
+					"#ёлка #сад",
+					"Где вход?",
+					"TODO",
+					"AB-012",
+					'"Запасной, вход"',
+				]) {
+					assert(
+						!(await paths(plain)).length,
+						"unexpected pin for " + plain,
+					);
+				}
+				assert(
+					(await paths("ЗАПАСНОЙ,   ВХОД")).join() === owner.path,
+					"one alias containing a comma",
+				);
+				const duplicate = documentFor("Z.md", "", { alias });
+				await client.upsert([
+					...Array.from({ length: 22 }, (_, i) =>
+						documentFor("Запасной вход " + i + ".md", ""),
+					),
+					duplicate,
+				]);
+				const all = await client.search(alias);
+				assert(
+					all.findIndex((h) => h.path === duplicate.path) >= 20 &&
+						!all.some((h) => h.exactField),
+					"alias uniqueness includes owners outside the scoring window",
+				);
+				await client.remove([duplicate.path]);
+				assert(
+					(await paths(alias)).join() === owner.path,
+					"deleting a duplicate restores uniqueness",
+				);
+				const title = documentFor(alias + ".md", "");
+				await client.upsert([title]);
+				const pinned = mergeHits(
+					alias,
+					await client.search(alias),
+					items,
+					defaultAiSearch,
+				);
+				assert(
+					pinned.hits[0].path === title.path,
+					"a matching title precedes an alias",
+				);
+				await client.upsert([documentFor(owner.path, "plain")]);
+				assert(
+					!(await paths(alias)).length &&
+						(await paths(q)).join() === other.path,
+					"replacement drops obsolete metadata",
+				);
+			} finally {
+				client.dispose();
+			}
+		},
+	);
+	await check("Blink question weights follow the semantic margin", () => {
+		const text = [{ kind: "file", path: "A.md", score: 1, partial: false }];
+		const leader = (
+			query,
+			second,
+			order = "CBA",
+			aiSearchPreferExact = true,
+		) => {
+			const semantic = [...order].map((name, i) => ({
+				path: name + ".md",
+				stamp: "1",
+				similarity: [0.5, second, 0.4][i],
+			}));
+			return mergeHits(query, text, semantic, {
+				...defaultAiSearch,
+				aiSearchPreferExact,
+			}).hits[0].path;
+		};
+		assert(
+			leader("Как вернуть билет", 0.42) === "C.md",
+			"question with a clear semantic winner",
+		);
+		assert(
+			leader("ticket refund?", 0.421) === "A.md",
+			"small semantic margin",
+		);
+		assert(
+			leader("ticket refund?", 0.42, "CAB") === "A.md",
+			"shared leader protection",
+		);
+		assert(leader("ticket refund", 0.42) === "A.md", "plain query");
+		assert(
+			leader("where are tickets", 0.42, "ACB") === "A.md",
+			"same leader",
+		);
+		assert(
+			leader("ticket refund?", 0.42, "CBA", false) === "C.md",
+			"exact title preference must not disable question weighting",
+		);
+	});
+	await check(
+		"Text-only candidates in hybrid results keep literal highlighting and the visible opening range",
+		async () => {
+			const path = "File.md";
+			const prefix =
+				"The volunteers carried two little sacks of sand across the entire courtyard. ";
+			const focus = "Screen stopped moving.";
+			let calls = 0;
+			const source = {
+				pending: false,
+				error: false,
+				subscribe: () => () => {},
+				search: async () => [
+					{ kind: "file", path, score: 1, partial: false },
+				],
+				details: async () => [],
+				modelState: readyModels("blink"),
+				semantic: async () => [],
+				hybridDetails: async (_query, hit, item, hasText) => {
+					assert(
+						hit.path === path && !item && hasText,
+						"unexpected semantic attribution",
+					);
+					calls++;
+					return [
+						{
+							kind: "text",
+							text: prefix + focus,
+							offset: 8,
+							focusOffset: 8 + prefix.length,
+							ranges: [[prefix.length, prefix.length + 6]],
+						},
+					];
+				},
+			};
+			await withGraph(
+				async ({ host, graph, opened }) => {
+					graph.setSearchOptions(true, [], defaultAiSearch);
+					const grid = host.querySelector(".gg-search-results");
+					grid.style.width = "175px";
+					setSearchInput(
+						host.querySelector(".gg-search"),
+						"screen moved",
+						{ focus: true },
+					);
+					const excerpt = () =>
+						grid.querySelector(".gg-search-excerpt");
+					await until(() => excerpt()?.textContent === focus);
+					assert(
+						grid.querySelector("mark")?.textContent === "Screen",
+						"lost highlight",
+					);
+					const initial = calls;
+					grid.style.width = "850px";
+					await until(
+						() => excerpt()?.textContent === prefix + focus,
+					);
+					grid.style.width = "175px";
+					await until(() => excerpt()?.textContent === focus);
+					assert(calls === initial, "resize reran the model");
+					grid.querySelector(".gg-search-open").click();
+					await until(() => opened.count > 0);
+					assert(
+						opened.match.offset === 8 + prefix.length &&
+							opened.match.ranges[0][0] === 0 &&
+							!opened.match.semantic,
+						"opened a different excerpt",
+					);
+				},
+				{ folders: [], notes: [note(path)], links: [] },
+				{ searchSource: source },
+			);
+		},
+	);
+	await check(
+		"A semantic pair includes the caption when measuring two lines and reopens at the visible sentence",
+		async () => {
+			const path = "Чтения.md";
+			const prefix = "Ведущий поднимает ладонь за минуту до конца. ";
+			const focus =
+				"После последнего утреннего чтения слушателей зовут на чай на веранду.";
+			const source = {
+				pending: false,
+				error: false,
+				subscribe: () => () => {},
+				search: async () => [],
+				details: async () => [],
+				modelState: readyModels("blink"),
+				semantic: async () => [{ path, stamp: "1", similarity: 0.6 }],
+				hybridDetails: async () => [
+					{
+						kind: "text",
+						semantic: true,
+						text: prefix + focus,
+						offset: 71,
+						focusOffset: 116,
+						ranges: [],
+					},
+				],
+			};
+			await withGraph(
+				async ({ host, graph, opened }) => {
+					graph.setSearchOptions(true, [], defaultAiSearch);
+					const input = host.querySelector(".gg-search");
+					const grid = host.querySelector(".gg-search-results");
+					const button = () => grid.querySelector(".gg-search-open");
+					const text = () =>
+						button()?.querySelector(".gg-search-excerpt")
+							?.textContent;
+					grid.style.width = "350px";
+					setSearchInput(
+						input,
+						"Where is tea served after the morning readings?",
+						{ focus: true },
+					);
+					await until(() => text() === focus);
+					const snippet =
+						button().querySelector(".gg-search-snippet");
+					assert(
+						snippet.scrollHeight <= snippet.clientHeight &&
+							!button().querySelector("mark") &&
+							button().title.includes(focus) &&
+							!button().title.includes(prefix),
+						"hidden answer, incorrect highlight or stale tooltip",
+					);
+					grid.style.width = "850px";
+					await until(() => text() === prefix + focus);
+					grid.style.width = "350px";
+					await until(() => text() === focus);
+					pressKey(input, "ArrowDown");
+					pressKey(input, "Enter");
+					await until(() => opened.count > 0);
+					assert(
+						opened.match?.offset === 116 &&
+							opened.match.semantic &&
+							!opened.match.ranges.length,
+						"semantic selection moved",
+					);
+				},
+				{ folders: [], notes: [note(path)], links: [] },
+				{ searchSource: source },
+			);
+		},
+	);
+	await check(
+		"A shared quote uses the unshortened match and follows additional fragments when expanded",
+		async () => {
+			const path = "Расписание.md";
+			const prefix = "Ведущий поднимает ладонь за минуту до конца. ";
+			const text =
+				"После последнего утреннего чтения слушателей зовут на чай на веранду.";
+			const answer = {
+				kind: "text",
+				text,
+				offset: 12 + prefix.length,
+				semantic: true,
+				ranges: [[0, text.length]],
+			};
+			const source = {
+				pending: false,
+				error: false,
+				subscribe: () => () => {},
+				search: async () => [],
+				details: async () => [],
+				modelState: readyModels("blink", "bge"),
+				semantic: async () => [{ path, stamp: "1", similarity: 0.7 }],
+				hybridDetails: async () => [
+					{
+						...answer,
+						offset: 12,
+						text: prefix + text,
+						focusOffset: answer.offset,
+						ranges: [],
+					},
+					{ ...answer, offset: 234, ranges: [] },
+				],
+				deep: async () => [{ path, stamp: "1", similarity: 0.7 }],
+			};
+			for (const expanded of [false, true]) {
+				source.deepDetails = async () => [
+					expanded
+						? { ...answer, offset: 234 }
+						: {
+								...answer,
+								focusOffset: answer.offset + 6,
+								text: text + " Все собираются там же.",
+							},
+				];
+				await withGraph(
+					async ({ host, opened }) => {
+						const input = host.querySelector(".gg-search");
+						const grid = host.querySelector(".gg-search-results");
+						grid.style.width = "350px";
+						const row = () =>
+							grid.querySelector(".gg-search-result");
+						setSearchInput(
+							input,
+							"Where is tea served after the morning readings?",
+							{ focus: true },
+						);
+						await until(
+							() =>
+								row()?.querySelector(".gg-search-excerpt")
+									?.textContent === text,
+						);
+						if (expanded) {
+							row().querySelector(".gg-search-more").click();
+						}
+						pressKey(input, "ArrowDown");
+						const chosen = () =>
+							grid.querySelector('[aria-selected="true"]');
+						await until(() =>
+							chosen()?.querySelector(".gg-search-quote-link"),
+						);
+						assert(
+							!chosen().textContent.includes(text) &&
+								row().querySelector(".gg-search-more") &&
+								(!expanded || row().textContent.includes(text)),
+							"lost unshared text or the More action",
+						);
+						pressKey(input, "Enter");
+						await until(() => opened.count);
+						assert(
+							opened.path === path &&
+								opened.match?.offset ===
+									(expanded ? 234 : answer.offset) &&
+								opened.match?.ranges.length,
+							"failed to reveal the precise shared occurrence",
+						);
+					},
+					{ folders: [], notes: [note(path)], links: [] },
+					{ searchSource: source },
+				);
+			}
+		},
+	);
+	await check(
+		"Hybrid details follow the final numbered list and discard late excerpts",
+		async () => {
+			const paths = ["Both.md", "Semantic.md", "Wrong.md"];
+			let release, allowNumbers, notify;
+			const calls = [];
+			const source = {
+				pending: false,
+				error: false,
+				subscribe(listener) {
+					notify = listener;
+					return () => {};
+				},
+				search: async () => [
+					{ kind: "file", path: paths[0], score: 1, partial: false },
+				],
+				details: async () => [],
+				numberedPaths: async (tokens) => {
+					if (tokens[0] !== "af-217") {
+						throw new Error("stale index");
+					}
+					await new Promise((resolve) => {
+						allowNumbers = resolve;
+					});
+					return paths.slice(0, 2);
+				},
+				modelState: readyModels("blink"),
+				semantic: async () =>
+					paths
+						.map((path, i) => ({
+							path,
+							stamp: "1",
+							similarity: 0.6 + i / 10,
+						}))
+						.reverse(),
+				async hybridDetails(query, hit, item, hasText, signal) {
+					calls.push([hit.path, item?.path, hasText]);
+					if (!hasText) {
+						await new Promise((resolve) => {
+							release = () => {
+								resolve();
+								return signal.aborted;
+							};
+						});
+					}
+					return [
+						{
+							kind: "text",
+							text: hasText ? "Combined" : "Obsolete",
+							semantic: true,
+							ranges: [],
+						},
+					];
+				},
+			};
+			await withGraph(
+				async ({ host, graph }) => {
+					graph.setSearchOptions(true, [], defaultAiSearch);
+					const input = host.querySelector(".gg-search");
+					const grid = host.querySelector(".gg-search-results");
+					setSearchInput(input, "Where AF-217?", { focus: true });
+					await until(() => !!allowNumbers);
+					notify({ kind: "semantic" });
+					await new Promise(requestAnimationFrame);
+					assert(
+						!grid.querySelector('[data-path="Wrong.md"]'),
+						"unverified code appeared while the text worker was busy",
+					);
+					allowNumbers();
+					await until(
+						() => release && grid.textContent.includes("Combined"),
+					);
+					assert(
+						grid.getAttribute("aria-rowcount") === "2" &&
+							!grid.querySelector('[data-path="Wrong.md"]'),
+						"numeric mismatch",
+					);
+					assert(
+						calls.length === 2 &&
+							paths
+								.slice(0, 2)
+								.every((p, i) =>
+									calls.some(
+										([path, item, hasText]) =>
+											p === path &&
+											p === item &&
+											hasText === (i === 0),
+									),
+								),
+						"source attribution",
+					);
+					setSearchInput(input, "Where ZX-421?", { focus: true });
+					assert(release(), "old request still active");
+					await until(
+						() =>
+							grid.getAttribute("aria-rowcount") === "1" &&
+							grid.getAttribute("aria-busy") === "false",
+					);
+					assert(
+						!grid.textContent.includes("Obsolete") &&
+							grid.querySelector('[data-path="Both.md"]'),
+						"stale details or unverified neighbors",
+					);
+				},
+				{ folders: [], notes: paths.map(note), links: [] },
+				{ searchSource: source },
+			);
+		},
+	);
 	await check(
 		"Clear search resets the list, count and focus in one click",
 		() =>
@@ -246,6 +996,7 @@ export async function runFullText({ check }) {
 				isCurrent: (item) =>
 					item.path !== path || item.stamp === revision,
 				details: async () => [],
+				modelState: readyModels("blink"),
 				semantic: async (_query, signal) => {
 					const item = { path, stamp: revision, similarity: 0.6 };
 					reads++;
@@ -271,7 +1022,7 @@ export async function runFullText({ check }) {
 					setSearchInput(input, "needle", { focus: true });
 					await until(() => count() === "2");
 					pressKey(input, "ArrowUp");
-					notify({ kind: "semantic" });
+					notify();
 					await until(() => !!release);
 					revision++;
 					notify({ kind: "invalidate", removed: new Set() });
@@ -308,7 +1059,7 @@ export async function runFullText({ check }) {
 		},
 	);
 	await check(
-		"Hybrid search respects strictness, text-only mode, quotes and stale replies",
+		"Hybrid search respects the Blink cutoff, text-only mode, quotes and stale replies",
 		async () => {
 			let stale;
 			let calls = 0;
@@ -316,18 +1067,23 @@ export async function runFullText({ check }) {
 				pending: false,
 				error: false,
 				subscribe: () => () => {},
-				search: async (q) =>
-					q === "word" || q === "one"
-						? [
-								{
-									kind: "file",
-									path: "A/one.md",
-									score: 1,
-									partial: false,
-								},
-							]
-						: [],
+				search: async (q) => {
+					const one = {
+						kind: "file",
+						path: "A/one.md",
+						score: 1,
+						partial: false,
+					};
+					if (q === "one") {
+						return [
+							one,
+							{ ...one, path: "A/B/two.md", score: 0.5 },
+						];
+					}
+					return q === "word" ? [one] : [];
+				},
 				details: async () => [],
+				modelState: readyModels("blink"),
 				semantic: async (q) => {
 					calls++;
 					if (q === "old") {
@@ -352,12 +1108,7 @@ export async function runFullText({ check }) {
 					const input = host.querySelector(".gg-search");
 					const grid = host.querySelector(".gg-search-results");
 					const type = (q) => setSearchInput(input, q);
-					const prefs = {
-						aiSearchWeight: 50,
-						aiSearchStrictness: "medium",
-						aiSearchMode: "hybrid",
-						aiSearchPreferExact: true,
-					};
+					const prefs = defaultAiSearch;
 					graph.setSearchOptions(true, [], prefs);
 					type("old");
 					await until(() => !!stale);
@@ -366,22 +1117,18 @@ export async function runFullText({ check }) {
 					stale([]);
 					await new Promise(requestAnimationFrame);
 					assert(
-						grid.getAttribute("aria-rowcount") === "1",
-						"threshold",
-					);
-					graph.setSearchOptions(true, [], {
-						...prefs,
-						aiSearchStrictness: "low",
-					});
-					await until(
-						() => grid.getAttribute("aria-rowcount") === "2",
+						grid.getAttribute("aria-rowcount") === "2" &&
+							grid.querySelector(".gg-search-result").dataset
+								.path === "A/B/two.md" &&
+							calls === 2,
+						"strong and weak matches must arrive together, strongest first",
 					);
 					type('"village"');
 					await until(
 						() => grid.getAttribute("aria-busy") === "false",
 					);
 					assert(
-						!grid.textContent.includes("By meaning") && calls === 3,
+						!grid.textContent.includes("By meaning") && calls === 2,
 						"literal bypass",
 					);
 					graph.setSearchOptions(true, [], {
@@ -393,7 +1140,7 @@ export async function runFullText({ check }) {
 						() => grid.getAttribute("aria-busy") === "false",
 					);
 					assert(
-						calls === 3 &&
+						calls === 2 &&
 							grid.getAttribute("aria-rowcount") === "1",
 						"text-only mode changed text results",
 					);
@@ -402,11 +1149,10 @@ export async function runFullText({ check }) {
 						() => grid.getAttribute("aria-busy") === "false",
 					);
 					assert(
-						calls === 3 && !grid.querySelector(".gg-search-result"),
+						calls === 2 && !grid.querySelector(".gg-search-result"),
 						"empty text-only results triggered AI",
 					);
 					source.error = true;
-					source.semanticReady = () => true;
 					graph.setSearchOptions(true, [], {
 						...prefs,
 						aiSearchMode: "semantic",
@@ -418,58 +1164,32 @@ export async function runFullText({ check }) {
 					);
 					await until(() => grid.textContent.includes("By meaning"));
 					assert(
-						calls === 4,
+						calls === 3,
 						"partial file error blocked healthy notes",
 					);
 					const first = () =>
 						grid.querySelector(".gg-search-result")?.dataset.path;
 					assert(
 						first() === "A/B/two.md" &&
-							grid.getAttribute("aria-rowcount") === "1",
-						"exact title bypassed semantic search",
+							grid.getAttribute("aria-rowcount") === "2",
+						"semantic mode lost the weaker match or promoted the exact title",
 					);
 					source.error = false;
-					graph.setSearchOptions(true, [], {
-						...prefs,
-						aiSearchWeight: 0,
-					});
-					type("word");
-					await until(
-						() => grid.getAttribute("aria-busy") === "false",
-					);
-					assert(calls === 4, "zero influence still calls model");
 					graph.setSearchOptions(true, [], prefs);
-					await until(
-						() =>
-							calls === 5 &&
-							grid.getAttribute("aria-busy") === "false",
-					);
-					assert(
-						grid.getAttribute("aria-rowcount") === "2",
-						"restoring hybrid did not add semantic matches",
-					);
-					const fullyWeighted = { ...prefs, aiSearchWeight: 100 };
-					graph.setSearchOptions(true, [], fullyWeighted);
 					const settled = (n) =>
 						calls === n &&
 						grid.getAttribute("aria-busy") === "false";
-					await until(() => settled(6));
-					assert(
-						first() === "A/B/two.md",
-						"a non-matching title was pinned above the top semantic hit",
-					);
-					type("one");
-					await until(() => settled(7));
+					await until(() => settled(4));
 					assert(
 						first() === "A/one.md" &&
 							grid.getAttribute("aria-rowcount") === "2",
 						"pinning an exact title removed semantic matches",
 					);
 					graph.setSearchOptions(true, [], {
-						...fullyWeighted,
+						...prefs,
 						aiSearchPreferExact: false,
 					});
-					await until(() => settled(8));
+					await until(() => settled(5));
 					assert(
 						first() === "A/B/two.md",
 						"exact title stayed pinned after switching priority off",
@@ -497,8 +1217,8 @@ export async function runFullText({ check }) {
 					{ kind: "file", path: "B.md", score: 1, partial: false },
 				],
 				details: async () => [],
-				semanticAvailable: () => !failed,
-				semanticFailure: () => failed,
+				modelState: (key) =>
+					key === "bge" ? "off" : failed ? "failed" : "ready",
 				semantic: async () =>
 					["A.md", "C.md"].map((path) => ({
 						path,
@@ -681,6 +1401,7 @@ export async function runFullText({ check }) {
 						},
 					];
 				},
+				modelState: readyModels("blink"),
 				semantic: async () =>
 					new Promise((resolve, reject) => {
 						finish = resolve;
@@ -710,9 +1431,8 @@ export async function runFullText({ check }) {
 					await until(() => finish);
 					const rejectPrevious = fail;
 					graph.setSearchOptions(true, [], {
-						aiSearchWeight: 50,
+						...defaultAiSearch,
 						aiSearchMode: "semantic",
-						aiSearchStrictness: "low",
 						aiSearchPreferExact: false,
 					});
 					await until(() => fail !== rejectPrevious);
@@ -774,6 +1494,41 @@ export async function runFullText({ check }) {
 			const client = new SearchClient();
 			try {
 				await client.upsert(docs);
+				await client.upsert([
+					documentFor("FR-38/a.md", "42"),
+					documentFor("b.md", "FR-38 42"),
+					documentFor("c.md", "FR-381 42"),
+					documentFor("d.md", "FR-38 421"),
+				]);
+				const paths = await client.numberedPaths(["fr-38", "42"]);
+				assert(
+					paths.sort().join(",") === "FR-38/a.md,b.md",
+					"codes must match exactly across path and text",
+				);
+				for (const [query, expected] of [
+					["FR-38", "fr-38"],
+					["38", "38"],
+					["AF-217 место", "af-217"],
+					["ZX-421 72", "zx-421,72"],
+					["AF-0217", ""],
+					["ZX-", ""],
+					["цена 72", ""],
+				]) {
+					assert(
+						requiredNumbers(parseQuery(query)).join(",") ===
+							expected,
+						"number guard: " + query,
+					);
+				}
+				assert(
+					!(await client.numberedPaths(["38"])).length,
+					"partial code leaked",
+				);
+				await client.remove(["FR-38/a.md", "b.md", "c.md", "d.md"]);
+				assert(
+					!(await client.numberedPaths(["fr-38"])).length,
+					"removed code remained",
+				);
 				for (const [query, index] of [
 					["зелёный", 0],
 					["проекты", 0],
@@ -1163,6 +1918,10 @@ export async function runFullText({ check }) {
 						const heights = new Set();
 						for (let i = 0; i < files.length; i++) {
 							pressKey(input, "ArrowDown");
+							// Newly mounted rows have only their estimated height until details arrive.
+							await until(() =>
+								selected()?.querySelector(".gg-search-more"),
+							);
 							const row = selected().getBoundingClientRect();
 							const bounds = grid.getBoundingClientRect();
 							heights.add(row.height);
@@ -1174,10 +1933,7 @@ export async function runFullText({ check }) {
 						}
 						assert(
 							heights.size === 2,
-							"name and excerpt rows used the same space",
-						);
-						await until(() =>
-							selected().querySelector(".gg-search-more"),
+							"unexpected row heights " + [...heights].join(", "),
 						);
 						assert(
 							selected().querySelector(".gg-search-excerpt")
@@ -1400,6 +2156,78 @@ export async function runFullText({ check }) {
 			} finally {
 				source.dispose();
 			}
+		},
+	);
+	await check(
+		"An empty semantic search shows index progress until a confirmed match appears",
+		async () => {
+			let notify;
+			let done = 3,
+				calls = 0;
+			const path = "A/one.md";
+			const source = {
+				pending: false,
+				error: false,
+				subscribe(listener) {
+					notify = listener;
+					return () => {};
+				},
+				search: async () => [
+					{ path, kind: "file", score: 1, partial: false },
+				],
+				details: async () => [],
+				modelState: (key) =>
+					key === "bge" ? "off" : done < 19 ? "preparing" : "ready",
+				semanticProgress: () => ({ done, total: 19 }),
+				semantic: async () => {
+					calls++;
+					return [{ path, stamp: "s", similarity: 0.6 }];
+				},
+			};
+			await withGraph(
+				async ({ host, graph }) => {
+					graph.setSearchOptions(true, [], {
+						...defaultAiSearch,
+						aiSearchMode: "semantic",
+					});
+					const input = host.querySelector(".gg-search");
+					const grid = host.querySelector(".gg-search-results");
+					const message = host.querySelector(".gg-search-message");
+					setSearchInput(input, "needle", { focus: true });
+					await until(() =>
+						host
+							.querySelector(".gg-search-count")
+							.textContent.includes("…"),
+					);
+					assert(
+						!grid.querySelector(".gg-search-result") &&
+							message.offsetHeight &&
+							message.textContent.includes("3") &&
+							message.textContent.includes("19"),
+						"empty semantic dropdown hid the active index pass or leaked text hits",
+					);
+					done = 7;
+					notify({ kind: "semantic" });
+					await until(() => message.textContent.includes("7"));
+					assert(
+						!calls && !grid.querySelector(".gg-search-result"),
+						"progress ran an incomplete index",
+					);
+					done = 19;
+					notify({ kind: "semantic" });
+					await until(
+						() => grid.getAttribute("aria-busy") === "false",
+					);
+					assert(
+						calls === 1 &&
+							grid.querySelector('[data-path="A/one.md"]') &&
+							!message.textContent,
+						"completed search still shows indexing",
+					);
+				},
+				undefined,
+				{ searchSource: source },
+			);
 		},
 	);
 	await check(

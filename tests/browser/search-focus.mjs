@@ -6,6 +6,7 @@ import {
 	fixture,
 	note,
 	pressKey,
+	readyModels,
 	setSearchInput,
 	sceneChanges,
 	settle,
@@ -13,6 +14,161 @@ import {
 } from "./fixture.mjs";
 
 export async function runSearchFocus({ check, checkGraph }) {
+	for (const bge of [false, true]) {
+		await check(
+			"Continuous model search keeps matching notes and list visible " +
+				(bge ? "with" : "without") +
+				" BGE",
+			async () => {
+				const path = "Bios.md";
+				const second = "Setup.md";
+				const changes = [];
+				let notify;
+				const source = {
+					pending: false,
+					error: false,
+					subscribe(fn) {
+						notify = fn;
+						return () => {};
+					},
+					search: async () => [],
+					details: async () => [],
+					semantic: async (query) =>
+						(query.trim().length % 2 ? [path, second] : [path]).map(
+							(path) => ({ path, stamp: "1", similarity: 0.76 }),
+						),
+					semanticDetails: async (query) => ({
+						kind: "text",
+						text: query,
+						offset: 12,
+						semantic: true,
+						ranges: [],
+					}),
+					modelState: bge
+						? readyModels("blink", "bge")
+						: readyModels("blink"),
+					deep: async () => [],
+					deepDetails: async () => [],
+				};
+				await withGraph(
+					async ({ host }) => {
+						const input = host.querySelector(".gg-search");
+						const popup = host.querySelector(".gg-search-popup");
+						const grid = host.querySelector(".gg-search-results");
+						const first = host.querySelector(
+							'[data-note="Bios.md"]',
+						);
+						const other = host.querySelector(
+							'[data-note="Setup.md"]',
+						);
+						const sleep = (ms) =>
+							new Promise((resolve) => setTimeout(resolve, ms));
+						const type = (q) =>
+							setSearchInput(input, q, { focus: true });
+						for (const interval of [30, 110, 220]) {
+							const initial = "как настроить";
+							type(initial);
+							await sleep(340);
+							assert(
+								first.matches(".is-match") &&
+									grid.textContent.includes(initial),
+								"missing warm result",
+							);
+							const row = grid.querySelector(".gg-search-result");
+							const metrics = {
+								interval,
+								hidden: 0,
+								losses: 0,
+								changes: 0,
+							};
+							let wasMatched = true;
+							let extra = other.matches(".is-match");
+							let frame;
+							const measure = () => {
+								if (
+									!popup.getClientRects().length ||
+									!grid.querySelector(".gg-search-result")
+								) {
+									metrics.hidden++;
+								}
+								const matched = first.matches(".is-match");
+								if (wasMatched && !matched) {
+									metrics.losses++;
+								}
+								wasMatched = matched;
+								if (extra !== other.matches(".is-match")) {
+									metrics.changes++;
+									extra = !extra;
+								}
+								frame = requestAnimationFrame(measure);
+							};
+							measure();
+							let query = initial + " ";
+							let last;
+							for (const letter of "биос") {
+								query += letter;
+								last = performance.now();
+								type(query);
+								if (bge && interval === 110 && letter === "и") {
+									await sleep(15);
+									source.pending = true;
+									notify({
+										kind: "invalidate",
+										removed: new Set(),
+										affected: new Set(["Spare.md"]),
+									});
+									assert(
+										grid.contains(row) &&
+											first.matches(".is-match") &&
+											grid.getAttribute(
+												"aria-disabled",
+											) === "true",
+										"unrelated edit cleared the pending list",
+									);
+									source.pending = false;
+									notify();
+								}
+								if (letter !== "с") {
+									await sleep(interval);
+								}
+							}
+							while (
+								!grid.textContent.includes(query) &&
+								performance.now() - last < 1000
+							) {
+								await new Promise(requestAnimationFrame);
+							}
+							metrics.list = Math.round(performance.now() - last);
+							await sleep(300);
+							cancelAnimationFrame(frame);
+							metrics.retained =
+								row === grid.querySelector(".gg-search-result");
+							changes.push(metrics);
+							assert(
+								grid.textContent.includes(query) &&
+									first.matches(".is-match") &&
+									!other.matches(".is-match"),
+								"final answer mismatch",
+							);
+						}
+					},
+					{ folders: [], notes: [path, second].map(note), links: [] },
+					{ searchSource: source },
+				);
+				assert(
+					changes.every(
+						(m) =>
+							!m.hidden &&
+							!m.losses &&
+							m.retained &&
+							m.changes === 1,
+					),
+					JSON.stringify(changes),
+				);
+			},
+		);
+	}
+
 	await check(
 		"Blink reasons follow the interface language and a direct failure preserves graph traversal",
 		async () => {
@@ -24,7 +180,12 @@ export async function runSearchFocus({ check, checkGraph }) {
 				calls = 0,
 				reads = 0,
 				opens = 0;
-			const snippet = (text) => ({ kind: "text", text, ranges: [] });
+			const snippet = (text) => ({
+				kind: "text",
+				text,
+				offset: text === "second" ? 12 : 0,
+				ranges: [],
+			});
 			const source = {
 				pending: false,
 				error: false,
@@ -41,6 +202,7 @@ export async function runSearchFocus({ check, checkGraph }) {
 					},
 				],
 				details: async () => [snippet("first"), snippet("second")],
+				modelState: readyModels("blink"),
 				async semantic() {
 					calls++;
 					if (calls === 2) {

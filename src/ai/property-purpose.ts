@@ -167,7 +167,14 @@ export function purposeSignals(doc: ReturnType<typeof propertyDocument>) {
 			doc.sections >= 3 &&
 			data.sections.size * 3 <= doc.sections
 		) {
-			incidental.add(purpose);
+			// A local cue like "check" cannot veto boxes distributed across the note.
+			if (
+				purpose !== "checklist" ||
+				!signals.has(purpose) ||
+				doc.checkboxSections * 3 <= doc.sections
+			) {
+				incidental.add(purpose);
+			}
 			continue;
 		}
 		hints.add(purpose);

@@ -1,6 +1,7 @@
 import { notePropertyTags } from "../note-properties";
 import type { App, TFile } from "obsidian";
 import {
+	tagKey,
 	validTag,
 	type PropertyIssue,
 	type PropertySession,
@@ -90,7 +91,7 @@ export function createPropertySession({
 				const tags = new Map<string, string>();
 				const add = (raw: string) => {
 					const tag = raw.replace(/^#/u, "");
-					const key = tag.normalize("NFC").toLowerCase();
+					const key = tagKey(tag);
 					if (validTag(tag) && !tags.has(key)) {
 						tags.set(key, tag);
 					}

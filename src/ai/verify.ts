@@ -24,8 +24,11 @@ export async function verify(
 	) {
 		throw new ModelFailure("aiInvalid");
 	}
-	// Parse the verified tokenizer only in the semantic worker.
-	if (file.name === "tokenizer.json") {
+	if (file.model === "bge") {
+		// The file hash pins the exact tokenizer, architecture and quantization.
+		if (new DataView(bytes).getUint32(0) !== 0x47475546) {
+			throw new ModelFailure("aiInvalid");
+		}
 		return;
 	}
 	const decode = (start: number, end: number) =>
@@ -33,6 +36,9 @@ export async function verify(
 			string,
 			unknown
 		>;
+	if (file.name === "tokenizer.json") {
+		return;
+	}
 	if (file.name === "config.json") {
 		const config = decode(0, bytes.byteLength);
 		if (

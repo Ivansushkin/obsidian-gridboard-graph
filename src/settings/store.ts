@@ -1,3 +1,4 @@
+import { alternateModel, installFields, type ModelKey } from "../ai/manifest";
 import { DatabaseConnection } from "../database";
 import {
 	normalizePreferences,
@@ -26,6 +27,14 @@ const PREFERENCES = "preferences";
 const CHANNEL = "gridboard:settings";
 const CHANGE_MESSAGE = "settings-changed";
 
+export interface InstallationChange {
+	key: ModelKey;
+	id: string | null;
+	expected: string | null;
+	alternate: string | null;
+	verifyAlternate: (id: string) => Promise<boolean>;
+}
+
 function readRevision(value: unknown): number {
 	return typeof value === "number" &&
 		Number.isSafeInteger(value) &&
@@ -42,13 +51,32 @@ function advanceRevision(current: number, changed: boolean): number {
 	return next;
 }
 
+/** Older snapshots included this field even when the optional model was disabled. */
+function hasRetiredModel(value: unknown) {
+	return (
+		!!value &&
+		typeof value === "object" &&
+		Object.hasOwn(value, "aiGemmaInstallId")
+	);
+}
+
 /** The cache generation belongs to the stored scope and is never user-editable. */
 function storedPreferences(value: unknown) {
-	const revision = (value as { searchRevision?: unknown } | null)
-		?.searchRevision;
+	const previous = value as {
+		searchRevision?: unknown;
+		aiPropertiesModel?: unknown;
+	} | null;
+	const preferences = normalizePreferences(value);
+	if (
+		!preferences.aiEnabledInstallId &&
+		preferences.aiBgeInstallId &&
+		previous?.aiPropertiesModel === "gemma"
+	) {
+		preferences.aiPropertiesModel = "bge";
+	}
 	return {
-		...normalizePreferences(value),
-		searchRevision: readRevision(revision),
+		...preferences,
+		searchRevision: readRevision(previous?.searchRevision),
 	};
 }
 
@@ -99,8 +127,75 @@ export class SettingsStore {
 		patch: Partial<GraphPreferences>,
 		expectedScopeRevision: number,
 	): Promise<SettingsSnapshot> {
-		validatePreferencesPatch(patch);
-		return this.transact(expectedScopeRevision, () => patch);
+		const changes = validatePreferencesPatch(patch);
+		return this.transact(expectedScopeRevision, () => changes);
+	}
+
+	/** Verify blobs outside IndexedDB. A competing write invalidates only the
+	 * alternate's check, never the action's original installation or scope. */
+	async setAiEnabledInstallId(
+		{ key, id, expected, alternate, verifyAlternate }: InstallationChange,
+		scope: number,
+	) {
+		const field = installFields[key];
+		const other = alternateModel[key];
+		const otherField = installFields[other];
+		validatePreferencesPatch({ [field]: id });
+		const changed = new Error("Alternate installation changed");
+		for (;;) {
+			let available = false;
+			if (alternate !== null) {
+				try {
+					available = await verifyAlternate(alternate);
+				} catch (error) {
+					if (error instanceof Error && error.name === "AbortError") {
+						throw error;
+					}
+					// An unreadable alternate cannot take over or block this installation.
+				}
+			}
+			try {
+				return await this.transact(scope, (current) => {
+					if (current[field] !== expected) {
+						throw new Error("Installation changed");
+					}
+					if (current[otherField] !== alternate) {
+						alternate = current[otherField];
+						throw changed;
+					}
+					const update: Partial<GraphPreferences> = { [field]: id };
+					if (id && !available) {
+						update.aiPropertiesModel = key;
+					} else if (!id && available) {
+						update.aiPropertiesModel = other;
+					}
+					return update;
+				});
+			} catch (error) {
+				if (error !== changed) {
+					throw error;
+				}
+			}
+		}
+	}
+
+	/** Do not bind a feature to an installation disabled by another window. */
+	async assignAiModel(
+		field: "aiPropertiesModel",
+		key: ModelKey,
+		id: string,
+		scope: number,
+	) {
+		if (field !== "aiPropertiesModel") {
+			throw new Error("Only properties have a model assignment");
+		}
+		validatePreferencesPatch({ aiPropertiesModel: key });
+		return this.transact(scope, (current) => {
+			if (!id || current[installFields[key]] !== id) {
+				throw new Error("Installation changed");
+			}
+			return { [field]: key };
+		});
 	}
 
 	/** Merge one color into the active scope's selected theme inside the write transaction. */
@@ -207,7 +302,7 @@ export class SettingsStore {
 		return this.transact(expectedScopeRevision, undefined, shared);
 	}
 
-	/** Persist defaults for missing or invalid fields in the same settings transaction. */
+	/** Rewrite the stored snapshot when fields are missing, invalid or outside the schema. */
 	private hasCurrentPreferences(
 		value: unknown,
 		normalized: GraphPreferences,
@@ -216,8 +311,10 @@ export class SettingsStore {
 			return false;
 		}
 		const fields = value as Record<string, unknown>;
-		return Object.entries(normalized).every(
-			([key, field]) => fields[key] === field,
+		const entries = Object.entries(normalized);
+		return (
+			Object.keys(fields).length === entries.length &&
+			entries.every(([key, field]) => fields[key] === field)
 		);
 	}
 
@@ -260,6 +357,7 @@ export class SettingsStore {
 		}
 		const transaction = db.transaction(SETTINGS, "readwrite");
 		this.transactions.add(transaction);
+		let retireModel = false;
 		const result = await new Promise<SettingsSnapshot>(
 			(resolve, reject) => {
 				let snapshot: SettingsSnapshot;
@@ -314,18 +412,15 @@ export class SettingsStore {
 						}
 						const common = storedPreferences(commonValue);
 						const localValue: unknown = localRequest.result;
+						const retireLocal = hasRetiredModel(localValue);
+						const retireShared = hasRetiredModel(commonValue);
+						retireModel = retireLocal || retireShared;
 						const local =
 							localValue && typeof localValue === "object"
 								? storedPreferences(localValue)
 								: common;
-						if (
-							(!activeShared || shared === false) &&
-							!this.hasCurrentPreferences(localValue, local)
-						) {
-							settings.put(local, vaultKey);
-						}
-						const current =
-							shared === false || !activeShared ? local : common;
+						const useLocal = shared === false || !activeShared;
+						const current = useLocal ? local : common;
 						const preferences = update
 							? mergePreferences(current, update(current))
 							: current;
@@ -334,18 +429,28 @@ export class SettingsStore {
 							revision,
 							nextShared !== activeShared,
 						);
+						const savingLocal = saving && !nextShared;
+						if (
+							savingLocal ||
+							retireLocal ||
+							(useLocal &&
+								!this.hasCurrentPreferences(localValue, local))
+						) {
+							settings.put(
+								savingLocal ? preferences : local,
+								vaultKey,
+							);
+						}
 						const savingShared = saving && nextShared;
 						if (
-							!this.hasCurrentPreferences(commonValue, common) ||
-							savingShared
+							savingShared ||
+							retireShared ||
+							!this.hasCurrentPreferences(commonValue, common)
 						) {
 							settings.put(
 								savingShared ? preferences : common,
 								PREFERENCES,
 							);
-						}
-						if (saving && !nextShared) {
-							settings.put(preferences, vaultKey);
 						}
 						if (nextShared !== activeShared) {
 							settings.put(
@@ -364,6 +469,11 @@ export class SettingsStore {
 				};
 			},
 		);
+		if (retireModel) {
+			// Only after commit. This database holds the retired weights and their per-vault vectors.
+			// A blocked delete can finish when older windows close, without delaying settings.
+			indexedDB.deleteDatabase("gridboard-ai-gemma");
+		}
 		if (saving && !this.disposed) {
 			this.channel.postMessage(CHANGE_MESSAGE);
 		}

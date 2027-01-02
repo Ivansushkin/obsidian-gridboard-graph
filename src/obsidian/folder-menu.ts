@@ -9,7 +9,6 @@ import {
 } from "obsidian";
 import type { Messages, Translate } from "../i18n";
 import { ChildNames, childPath, queueOperation } from "./folder-operations";
-import { NativeCreationMenu } from "./native-creation-menu";
 
 type CreationListener = (file: TAbstractFile) => void;
 
@@ -19,18 +18,15 @@ type FolderAction =
 	| "duplicateGraphFolder"
 	| "renameGraphFolder";
 
-/** Add folder operations and let Obsidian contribute its Explorer commands. */
+/** Add Explorer operations that Obsidian does not expose through file-menu. */
 export class FolderMenu {
 	private dialog?: Modal;
-	private readonly native: NativeCreationMenu;
 
 	constructor(
 		private readonly app: App,
 		private readonly t: Translate,
 		private readonly openNote: (file: TFile) => void | Promise<void>,
-	) {
-		this.native = new NativeCreationMenu(app);
-	}
+	) {}
 
 	populate(
 		menu: Menu,
@@ -38,7 +34,7 @@ export class FolderMenu {
 		beginCreation: () => CreationListener,
 	): void {
 		const path = folder.path;
-		const { workspace, vault } = this.app;
+		const { vault } = this.app;
 		const isRoot = folder.isRoot();
 		const isCurrent = () =>
 			(isRoot ? vault.getRoot() : vault.getFolderByPath(path)) === folder;
@@ -73,6 +69,9 @@ export class FolderMenu {
 			);
 		});
 		if (!isRoot) {
+			add("renameGraphFolder", "action", "lucide-edit-3", () =>
+				this.promptForRename(folder, isCurrent),
+			);
 			add("duplicateGraphFolder", "action", "lucide-files", () => {
 				const created = beginCreation();
 				return queueOperation(vault, () =>
@@ -80,29 +79,9 @@ export class FolderMenu {
 				);
 			});
 		}
-		// Search, Canvas and Bases gate their contributions on this source in Obsidian 1.15.
-		this.native.addItems(
-			menu,
-			folder,
-			() =>
-				workspace.trigger(
-					"file-menu",
-					menu,
-					folder,
-					"file-explorer-context-menu",
-				),
-			beginCreation,
-			() => new Notice(this.t("folderItemActionFailed")),
-		);
-		if (!isRoot) {
-			add("renameGraphFolder", "danger", "lucide-edit-3", () =>
-				this.promptForRename(folder, isCurrent),
-			);
-		}
 	}
 
 	dispose(): void {
-		this.native.dispose();
 		this.closeDialog();
 	}
 
@@ -134,7 +113,7 @@ export class FolderMenu {
 		});
 		const input = label.createEl("input", { type: "text" });
 		input.value = folder.name;
-		const buttons = form.createEl("div", { cls: "modal-button-container" });
+		const buttons = form.createDiv({ cls: "modal-button-container" });
 		buttons
 			.createEl("button", {
 				attr: { type: "button" },

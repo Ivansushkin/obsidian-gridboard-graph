@@ -185,7 +185,9 @@ function note([title, body, tags, type], labeled = false) {
 		type: labeled ? type : undefined,
 	};
 }
-function evaluate(dataset, mode) {
+/** Historical raw suggestions, without template refresh or final review.
+ * Only the existing mode learns from the labelled examples. */
+function evaluateRaw(dataset, mode) {
 	const learned = mode === "existing";
 	const vocabulary = (i) =>
 		new Set(examples.flatMap((row) => row[i].split(" ")));
@@ -195,7 +197,7 @@ function evaluate(dataset, mode) {
 	});
 	const ranker = new api.PropertyRanker(encoder, {
 		language: "en",
-		limit: 5,
+		limit: api.defaultTagLimit,
 		tags: source(2),
 		type: source(3),
 	});
@@ -226,24 +228,14 @@ function evaluate(dataset, mode) {
 			counts.withSuggestions++;
 		}
 		if (process.argv.includes("--details")) {
-			console.log(row[0], result.tags, result.type ?? "-");
+			console.log("raw", mode, row[0], result.tags, result.type ?? "-");
 		}
 		const expected = row[2].split(" ").filter(Boolean);
 		const isOpen = mode === "auto";
 		if (isOpen) {
-			const words = new Set(
-				api.analyzeLanguage(target, "en").tags.map((t) => t.value),
-			);
-			score(
-				"dictionary",
-				result.tags.filter((t) => words.has(t)),
-				expected,
-			);
-			score(
-				"phrases",
-				result.tags.filter((t) => !words.has(t)),
-				row[4] ? [row[4]] : [],
-			);
+			score("tags", result.tags, [
+				...new Set([...expected, ...(row[4] ? [row[4]] : [])]),
+			]);
 		} else {
 			score(
 				"tags",
@@ -260,7 +252,7 @@ function evaluate(dataset, mode) {
 	return counts;
 }
 // Markdown tables and generic verbs can look similar across unrelated subjects.
-// Evaluate both passes, including vault examples in automatic mode.
+// Check raw suggestions after learning examples and targets, without refresh or final review.
 function checkConfusions(mode) {
 	const hardware = "ford авто техника аудио";
 	const electrical = "ремонт электрика квартира";
@@ -298,7 +290,8 @@ function checkConfusions(mode) {
 				"Автокредит — расчёт платежей",
 				"| месяц | взнос | остаток |\n|---|---|---|\n| 01 | 300000 | 900000 |\n| 02 | 85000 | 815000 |",
 			],
-			expected: mode === "auto" ? ["автокредит"] : [],
+			// The title alone must not create an unconfirmed subject.
+			expected: [],
 			exact: true,
 		},
 		{
@@ -328,7 +321,7 @@ function checkConfusions(mode) {
 	const ranker = new api.PropertyRanker(encoder, {
 		tags: { mode, values: [] },
 		language: "auto",
-		limit: 5,
+		limit: api.defaultTagLimit,
 	});
 	const targets = cases.map(({ row }) => note(row, !!row[2]));
 	for (const example of [
@@ -340,7 +333,7 @@ function checkConfusions(mode) {
 	for (const [i, { row, expected, exact }] of cases.entries()) {
 		const { tags } = ranker.suggest(targets[i]);
 		if (process.argv.includes("--details")) {
-			console.log(row[0], tags);
+			console.log("raw", mode, row[0], tags);
 		}
 		if (
 			!expected.every((t) => tags.includes(t)) ||
@@ -349,7 +342,7 @@ function checkConfusions(mode) {
 			throw new Error(`${mode}: ${row[0]} returned [${tags.join(", ")}]`);
 		}
 	}
-	console.log(mode, "topic checks passed", cases.length);
+	console.log("raw", mode, "topic checks passed", cases.length);
 }
 
 // Different subjects with the same purpose and the same subject in different
@@ -462,7 +455,7 @@ const mixed = [
 	],
 ];
 
-// Independent, fixed targets. No vocabulary or examples are learned from these notes.
+// Only the note contents are visible to the ranker, never the expected labels.
 const holdout = [
 	[
 		"Ремонт студии",
@@ -593,14 +586,12 @@ const blind = [
 	],
 ];
 
-// Both diagnostic baselines see the same candidates as the complete ranker.
-// One uses only structure and attested words, the other only label similarities.
-function reference(target, semantic) {
+// Compare structure and attested words with label similarity at the same tag limit.
+function reference(target, semantic, limit) {
+	const slots = api.tagSlots(target.tags, limit);
 	const doc = api.propertyDocument(target);
-	const terms = api.analyzeLanguage(target, "auto", undefined, true, doc);
-	const candidates = [
-		...new Set([...terms.tags, ...terms.phrases].map((term) => term.value)),
-	];
+	const terms = api.analyzeLanguage(doc, "auto");
+	const candidates = [...new Set(terms.phrases.map((term) => term.value))];
 	if (!semantic) {
 		const stems = new Set(
 			doc.fields.flatMap((f) =>
@@ -614,7 +605,7 @@ function reference(target, semantic) {
 					.split("-")
 					.every((word) => stems.has(api.inflectionKey(word))),
 			)
-			.slice(0, 5);
+			.slice(0, slots);
 		const { signals } = api.purposeSignals(doc);
 		const type =
 			signals.size === 1
@@ -642,7 +633,7 @@ function reference(target, semantic) {
 			.map((item) => item.value);
 	}
 	return {
-		tags: ranked(candidates, 0.31).slice(0, 5),
+		tags: ranked(candidates, 0.31).slice(0, slots),
 		type: ranked(
 			terms.types.map((t) => t.value),
 			0.44,
@@ -650,33 +641,60 @@ function reference(target, semantic) {
 	};
 }
 
+/** Learn frequencies and templates before suggesting properties for any note. */
+function prepare(ranker, notes) {
+	const byPath = new Map();
+	for (const item of notes) {
+		byPath.set(item.doc.path, item);
+		ranker.add(item);
+	}
+	for (const path of ranker.prepare()) {
+		ranker.refresh(byPath.get(path));
+	}
+}
+
+/** Full mode runs the preview pipeline, including template refresh and final review. */
 function evaluateMixed(dataset, mode = "full") {
 	const trace = process.argv.includes("--trace")
 		? (item) => console.log(JSON.stringify(item))
 		: undefined;
-	const ranker = new api.PropertyRanker(
-		encoder,
-		{
-			language: "auto",
-			limit: 5,
-			tags: { mode: "auto", values: [] },
-			type: { mode: "auto", values: [] },
-		},
-		trace,
-	);
+	const limit = api.defaultTagLimit;
+	const notes = dataset.map((row) => note(row));
+	const profile = api.propertyProfile(encoder.adapter ?? "blink");
+	const ranker =
+		mode === "full"
+			? new api.PropertyRanker(
+					encoder,
+					{
+						language: "auto",
+						limit,
+						tags: { mode: "auto", values: [] },
+						type: { mode: "auto", values: [] },
+					},
+					trace,
+					profile,
+				)
+			: undefined;
+	if (ranker) {
+		prepare(ranker, notes);
+	}
+	const results = notes.map((target) => {
+		if (trace) {
+			console.log("document", target.doc.path);
+		}
+		return ranker
+			? ranker.suggest(target)
+			: reference(target, mode === "semantic", limit);
+	});
+	if (ranker) {
+		api.finalizeTagReview(results, profile.review);
+	}
 	const counts = {
 		types: { matched: 0, offered: 0, expected: 0 },
 		tags: { matched: 0, offered: 0, expected: 0 },
 	};
-	for (const row of dataset) {
-		const target = note(row);
-		if (trace) {
-			console.log("document", target.doc.path);
-		}
-		const result =
-			mode === "full"
-				? ranker.suggest(target)
-				: reference(target, mode === "semantic");
+	for (const [i, row] of dataset.entries()) {
+		const result = results[i];
 		const [, , type, tags] = row;
 		counts.types.expected += Number(!!type);
 		counts.types.offered += Number(!!result.type);
@@ -693,7 +711,168 @@ function evaluateMixed(dataset, mode = "full") {
 	return counts;
 }
 
+// A frequent tag can pass both fragment and whole-note ranking for unrelated
+// texts. Rejected matches must disappear from the preview and its explanations.
+function checkTagReview() {
+	const profile = api.propertyProfile("blink");
+	const enabled = profile.review.rule !== "off";
+	const labeled = [
+		[
+			"Examples/Продажа кроссовера",
+			"Нужно определить стоимость подержанной машины с пробегом. Сравнить цену похожих предложений, проверить документы и историю обслуживания.",
+		],
+		[
+			"Examples/Анализ рынка подержанных автомобилей",
+			"Обзор актуальных предложений за ноябрь и декабрь. Анализ динамики цен на рынке легковых автомобилей, сравнение с конкурентами по регионам.",
+		],
+		[
+			"Examples/Рыночная оценка машины",
+			"Подборка объявлений на сайте. Пробег, тип двигателя, коробка передач, количество владельцев и средняя стоимость автомобиля.",
+		],
+		[
+			"Examples/Объявление о продаже машины",
+			"Как составить описание и подготовить фотографии. Примеры текста объявления и требования к оформлению. Как продать машину на площадке.",
+		],
+		[
+			"Examples/Страхование автомобиля",
+			"Полис страхования, срок действия договора и порядок действий после дорожно-транспортного происшествия. Проверить список документов для выплаты.",
+		],
+	].map((row) => note([...row, "авто"], true));
+	const targets = [
+		[
+			"Рынок CRM и лояльности в ноябре",
+			"Обзор актуальных вакансий и предложений работодателей. Анализ динамики зарплат на рынке труда и спроса на специалистов по маркетингу.",
+		],
+		[
+			"Продажа машины с пробегом",
+			"Сравнить стоимость подержанного автомобиля и разместить объявление. Указать год выпуска, число владельцев и состояние двигателя.",
+		],
+		[
+			"Требования к резюме в отделе продаж",
+			"Сравнение предложений работодателей и оформление резюме. Опыт работы на рынке рекламных услуг. Примеры описания сделок, документооборот, список задач.",
+		],
+		[
+			"Обзор рынка труда",
+			"Анализ предложений и зарплат. Сравнение цены услуг и стоимости обучения. Актуальные требования к кандидатам на собеседовании и рекомендации по выбору профессии.",
+		],
+	].map((row) => note(row));
+	const ranker = new api.PropertyRanker(encoder, {
+		tags: { mode: "existing", values: [] },
+		limit: 3,
+		language: "auto",
+	});
+	const notes = [...labeled, ...targets];
+	prepare(ranker, notes);
+	const rows = notes.map((item) => ranker.suggest(item));
+	const guesses = rows.slice(labeled.length);
+	const minority = structuredClone(guesses.slice(0, 3));
+	api.finalizeTagReview(minority, profile.review);
+	if (minority.some((row) => api.recommendedTags(row).length !== 1)) {
+		throw new Error("Three votes must not change preselection");
+	}
+	for (const others of [3, 4, 5]) {
+		const group = structuredClone(guesses);
+		const rest = Array.from({ length: others }, () => ({
+			tags: ["работа"],
+		}));
+		api.finalizeTagReview(
+			[
+				...group,
+				...rest,
+				{ tags: [], type: "plan" },
+				{
+					tags: ["авто"],
+					tagEvidence: [{ value: "авто", reviewOnly: true }],
+				},
+			],
+			profile.review,
+		);
+		const offered = group.flatMap((row) => row.tags).length;
+		if (offered !== (enabled && others <= 4 ? 1 : 4)) {
+			throw new Error(
+				`Unexpected suggestions for 4 of ${others + 4} rows`,
+			);
+		}
+	}
+	api.finalizeTagReview(rows, profile.review);
+	for (const [i, row] of guesses.entries()) {
+		if (enabled && i !== 1) {
+			if (row.tags.length || row.tagEvidence?.length) {
+				throw new Error(`Unrelated авто suggestion for fixture ${i}`);
+			}
+			continue;
+		}
+		const evidence = row.tagEvidence?.[0];
+		if (
+			row.tags.join() !== "авто" ||
+			evidence?.source !==
+				["fragment", "examples", "examples", "fragment"][i] ||
+			"weak" in evidence ||
+			api.recommendedTags(row).length !== 1
+		) {
+			throw new Error(`Unexpected авто recommendation for fixture ${i}`);
+		}
+	}
+}
+
+function checkTagLimits() {
+	const values = [
+		"кофе",
+		"кофеварка",
+		"кофейня",
+		"кофемашина",
+		"кафе",
+		"керамика",
+	];
+	const coffee = note([
+		"Кофе в турке",
+		"Кофе завариваю в турке. Кофе тонкого помола заливаю водой и нагреваю до появления пенки.",
+	]);
+	const second = note([
+		"Кофе и керамика",
+		"## Кофе\nКофе завариваем в турке. Для кофе выбираем помол.\n## Керамика\nКерамика требует обжига. Керамика на гончарном круге покрывается глазурью.",
+	]);
+	const checklist = note([
+		"Список перед выходом",
+		"- [ ] Проверить дверь\n- [ ] Выключить свет\n- [ ] Забрать ключи",
+	]);
+	for (const limit of [1, 3, 6, 40]) {
+		const ranker = new api.PropertyRanker(encoder, {
+			language: "ru",
+			tags: { mode: "only", values },
+			type: { mode: "auto", values: [] },
+			limit,
+		});
+		const check = (target, tags, expected) => {
+			const result = ranker.suggest({ ...target, tags });
+			if (
+				result.tags.join() !== expected ||
+				(result.tagEvidence ?? []).map((e) => e.value).join() !==
+					expected
+			) {
+				throw new Error(
+					`Limit ${limit}, ${target.doc.path}, ${tags.length} present: [${result.tags}]`,
+				);
+			}
+		};
+		const full = Array.from({ length: limit }, (_, i) => "old/" + i);
+		check(coffee, full, "");
+		check(coffee, [...full, "other"], "");
+		check(coffee, full.slice(1), "кофе");
+		check(coffee, [], "кофе");
+		check(coffee, ["КОФЕ"], "");
+		check(coffee, ["напитки/кофе"], "");
+		check(second, ["кофе"], limit > 1 ? "керамика" : "");
+		const result = ranker.suggest({ ...checklist, tags: full });
+		if (result.type !== "чек-лист" || result.tags.length) {
+			throw new Error("Tag limit interfered with a missing note type");
+		}
+	}
+}
+
 function checkProperties() {
+	checkTagLimits();
+	checkTagReview();
 	const cases = [
 		[
 			"Ипотечный календарь",
@@ -714,14 +893,50 @@ function checkProperties() {
 	const auto = { mode: "auto", values: [] };
 	const ranker = new api.PropertyRanker(encoder, {
 		language: "auto",
-		limit: 5,
+		limit: api.defaultTagLimit,
 		tags: auto,
 		type: auto,
 	});
 	for (const [title, body, expected] of cases) {
-		const { tags } = ranker.suggest(note([title, body]));
+		const target = note([title, body]);
+		const { tags } = ranker.suggest(target);
+		// The user supplies the canonical spelling. A declined word without
+		// examples must not produce either a guessed lemma or a raw inflection.
+		const known = new api.PropertyRanker(encoder, {
+			language: "auto",
+			limit: api.defaultTagLimit,
+			tags: { mode: "existing", values: [] },
+		});
+		known.add(
+			note(
+				[
+					"Пример " + expected,
+					body + " Специальные условия.",
+					expected,
+				],
+				true,
+			),
+		);
+		const learned = known.suggest(target);
+		const list = new api.PropertyRanker(encoder, {
+			language: "auto",
+			limit: api.defaultTagLimit,
+			tags: { mode: "only", values: [expected] },
+		});
+		const listed = list.suggest(target);
 		if (
-			!tags.includes(expected) ||
+			!learned.tags.includes(expected) ||
+			!learned.tagEvidence?.[0]?.examplePaths.length ||
+			listed.tags[0] !== expected ||
+			!listed.tagEvidence?.[0]?.reviewOnly
+		) {
+			throw new Error(
+				"Missing user spelling or explanation: " + expected,
+			);
+		}
+
+		if (
+			tags.includes(expected) ||
 			tags.includes(title.toLowerCase().replaceAll(" ", "-")) ||
 			tags.some((t) =>
 				[
@@ -736,11 +951,343 @@ function checkProperties() {
 			throw new Error(`${title} returned [${tags.join(", ")}]`);
 		}
 	}
+	const parcel = note([
+		"Сортировка посылок",
+		"Отправление посылки со склада зарегистрировано утром. Прибытие в пункт выдачи ожидается к вечеру.",
+	]);
+	if (ranker.suggest(parcel).tags.includes("путешествия")) {
+		throw new Error("Unrelated topic inferred from an association");
+	}
+	const phrase = ranker.suggest(
+		note([
+			"Линогравюра дома",
+			"Линогравюра начинается с эскиза. Линогравюра требует терпения. Для оттиска нужна краска.",
+		]),
+	);
+	if (
+		!phrase.tagEvidence?.some(
+			(e) =>
+				e.value === "линогравюра" &&
+				e.source === "phrase" &&
+				e.reviewOnly,
+		)
+	) {
+		throw new Error("Missing literal phrase for review");
+	}
+	const prefix = "[[Manual|" + "caption".repeat(60) + "]] ";
+	const panels = ranker.suggest(
+		note([
+			"Solar panels at home",
+			prefix +
+				"Solar panels are installed on the roof. Solar panels generate electricity for the house.",
+		]),
+	);
+	if (
+		!panels.tagEvidence?.some(
+			(e) =>
+				e.value === "solar-panels" &&
+				e.offset === prefix.length &&
+				e.reviewOnly,
+		)
+	) {
+		throw new Error(
+			"Missing compound phrase or incorrect source offset: " +
+				JSON.stringify(panels),
+		);
+	}
+	const tail = new api.PropertyRanker(encoder, {
+		language: "ru",
+		tags: { mode: "existing", values: [] },
+		limit: api.defaultTagLimit,
+	});
+	tail.add(
+		note(
+			[
+				"Учебная керамика",
+				"На гончарном круге вытянули из глины чашу, обжиг в печи, глазурь.",
+				"Школа/круг",
+			],
+			true,
+		),
+	);
+	tail.add(
+		note(
+			[
+				"Гончарная мастерская",
+				"На круге из глины слепили чашу. Глазурь нанесём перед обжигом в печи.",
+				"Школа/круг",
+			],
+			true,
+		),
+	);
+	// A heading or an unpunctuated paragraph must not connect distant clues.
+	for (const length of [720, 1023, 1024, 1025]) {
+		const first = "На круге из глины";
+		const last = "Глазурь и обжиг в печи";
+		const gap = length - first.length - last.length - 2;
+		const middle = "печи ".repeat(210).slice(0, gap - 1) + "а";
+		for (const separator of [".\n", " "]) {
+			const body = [first, middle, last].join(separator);
+			const result = tail.suggest(note(["Дневник похода", body]));
+			if (result.tags.includes("Школа/круг") !== length <= 1024) {
+				throw new Error(
+					"Unexpected support across " +
+						length +
+						" characters: " +
+						JSON.stringify(result),
+				);
+			}
+		}
+	}
+	const lead =
+		Array.from(
+			{ length: 100 },
+			(_, i) =>
+				"Этап" +
+				i +
+				" маршрута по перевалу с подъёмом на вершину и спуском к озеру.",
+		).join("\n") +
+		"\n## Мастерская\nПосле экскурсии вернулись в город.\n" +
+		prefix;
+	const second = tail.suggest(
+		note([
+			"Дневник похода",
+			lead + "Из глины на круге вытянула чашу. Обжиг в печи и глазурь.",
+		]),
+	);
+	if (
+		!second.tagEvidence?.some(
+			(e) =>
+				e.value === "Школа/круг" &&
+				e.source === "fragment" &&
+				new Set(e.examplePaths).size === 2 &&
+				e.offset >= lead.length,
+		)
+	) {
+		throw new Error(
+			"Missed support at end of a long note: " + JSON.stringify(second),
+		);
+	}
+	// A restricted output list must not erase co-occurrence evidence.
+	// Repeated blocks must be confirmed by distinct documents, including
+	// unlabelled notes in closed modes. A failed refresh must retract the sample.
+	const header =
+		"Школа искусств на набережной\nВернуть экземпляр в канцелярию\n";
+	const source = note(
+		[
+			"101",
+			header +
+				"На круге из глины слепили чашу. Глазурь нанесём перед обжигом в печи.",
+			"Школа/круг",
+		],
+		true,
+	);
+	const template = (other) => {
+		const rank = new api.PropertyRanker(encoder, {
+			language: "ru",
+			tags: { mode: "existing", values: [] },
+			limit: api.defaultTagLimit,
+		});
+		for (const entry of [
+			source,
+			{ ...source, doc: { ...source.doc, path: "102.md" } },
+			note(["103", header + "Сводка с перевала и маршрут домой."]),
+			other,
+		]) {
+			rank.add(entry);
+		}
+		return rank;
+	};
+	if (
+		template(
+			note([
+				"104",
+				"Школа искусств на набережной\n".repeat(3) +
+					"Одна общая строка",
+			]),
+		).prepare().length
+	) {
+		throw new Error(
+			"Copied notes or a repeated line counted as independent templates",
+		);
+	}
+	for (const stale of [false, true]) {
+		const rank = template(
+			note(["105", header + "Срок сдачи годового отчёта."]),
+		);
+		const paths = rank.prepare();
+		if (paths.length !== 1 || paths[0] !== source.doc.path) {
+			throw new Error("Unexpected refresh set");
+		}
+		if (!stale) {
+			rank.refresh(source);
+		}
+		const hit = rank.suggest(
+			note([
+				"106",
+				header +
+					"Из глины на круге слепили новую чашу. Глазурь нанесём перед обжигом в печи.",
+			]),
+		);
+		if (hit.tags.includes("Школа/круг") === stale) {
+			throw new Error("Incorrect refresh of template example");
+		}
+	}
+	const one = note([
+		"201",
+		"Корни орхидеи видны через прозрачный горшок. После полива корни стали зелёными.",
+	]);
+	const copy = note([
+		"202",
+		"Корни орхидеи видны через прозрачный горшок. После полива корни стали зелёными.",
+	]);
+	const other = note([
+		"203",
+		"После полива корни орхидеи стали серебристыми. Видно сквозь прозрачный горшок.",
+	]);
+	for (const group of [[], [one], [one, copy], [one, copy, other]]) {
+		const finder = new api.TopicFinder(encoder);
+		group.forEach((n) => finder.observe(n));
+		group.forEach((n) => finder.add(n));
+		const drafts = finder.drafts();
+		if (
+			group.length < 3
+				? drafts.length
+				: drafts.length !== 1 ||
+					drafts[0].members.length !== 2 ||
+					!drafts[0].members.every((m) =>
+						m.offsets.some(Number.isInteger),
+					) ||
+					drafts[0].names.length < 1 ||
+					drafts[0].names.length > 3
+		) {
+			throw new Error("Topic discovery lost support or counted a copy");
+		}
+	}
+	// With 48 distinct words we have 95 terms. The pair fills the last
+	// slot, so the common word alone must not create a topic.
+	for (const length of [47, 48]) {
+		const finder = new api.TopicFinder({
+			encode: () => Float32Array.of(1),
+		});
+		for (const prefix of ["alpha", "beta"]) {
+			const words = Array.from(
+				{ length },
+				(_, i) =>
+					prefix +
+					String.fromCharCode(97 + (i % 24)) +
+					(i < 24 ? "x" : "y"),
+			);
+			finder.add(note([prefix, [...words, "volcano"].join(" ")]));
+		}
+		const names = finder.drafts().flatMap((draft) => draft.names);
+		if (names.join() !== (length === 47 ? "volcano" : "")) {
+			throw new Error("Topic discovery crossed the term limit");
+		}
+	}
+	const sports = new api.PropertyRanker(encoder, {
+		language: "ru",
+		tags: { mode: "only", values: ["плавание", "бег"] },
+		limit: api.defaultTagLimit,
+	});
+	for (const row of [
+		[
+			"Занятия в бассейне",
+			"Результаты тренировок по плаванию и выводы после месячного цикла. Время на стометровке улучшилось.",
+			"спорт плавание",
+		],
+		[
+			"Разминка пловца",
+			"Тренировка в бассейне. Разминка перед заплывом, отработка гребка и поворота у бортика.",
+			"спорт плавание",
+		],
+		[
+			"Плавание вольным стилем",
+			"Итоги соревнований по плаванию. Результаты команды на дистанции двести метров, выводы тренера.",
+			"спорт плавание",
+		],
+	]) {
+		sports.add(note(row, true));
+	}
+	if (
+		sports
+			.suggest(
+				note([
+					"Финиш полумарафона",
+					"Итоги забега. Результаты участников соревнований по бегу на длинные дистанции. Выводы тренера после финиша.",
+				]),
+			)
+			.tags.includes("плавание")
+	) {
+		throw new Error("Unrelated tag from a hidden bundle");
+	}
+	const keySense = new api.PropertyRanker(encoder, {
+		language: "ru",
+		tags: { mode: "existing", values: [] },
+		limit: api.defaultTagLimit,
+	});
+	keySense.add(
+		note(
+			[
+				"Ключ скрипичный",
+				"Скрипичный ключ указывает положение ноты соль.",
+				"ключ",
+			],
+			true,
+		),
+	);
+	if (
+		keySense.suggest(note(["Ключ", "Ключ от дома. Ключ от квартиры."])).tags
+			.length
+	) {
+		throw new Error("Repeated word overrode an unrelated example");
+	}
+	const keyPair = new api.PropertyRanker(encoder, {
+		language: "ru",
+		tags: { mode: "existing", values: [] },
+		limit: api.defaultTagLimit,
+	});
+	keyPair.add(
+		note(
+			[
+				"Ключ скрипичный",
+				"Скрипичный ключ указывает положение ноты соль.",
+				"ключ",
+			],
+			true,
+		),
+	);
+	keyPair.add(
+		note(
+			[
+				"Скрипичный ключ",
+				"Скрипичный ключ определяет высоту ноты на нотном стане.",
+				"ключ",
+			],
+			true,
+		),
+	);
+	if (
+		keyPair.suggest(note(["Ключ", "Ключ от дома. Ключ от квартиры."])).tags
+			.length
+	) {
+		throw new Error("Repeated word overrode two unrelated examples");
+	}
+	const duplicate = new api.PropertyRanker(encoder, {
+		language: "ru",
+		tags: { mode: "existing", values: [] },
+		limit: api.defaultTagLimit,
+	});
+	const body = "Макросъёмка жуков на лугу после дождя.";
+	duplicate.add(note(["Макросъёмка", body, "макросъёмка"], true));
+	if (duplicate.suggest(note(["Макросъёмка 2", body])).tags.length) {
+		throw new Error("Copy voted for itself");
+	}
 	// A single category should not spread to other documents on the same subject.
 	for (const value of ["plan", "report", "guide"]) {
 		const restricted = new api.PropertyRanker(encoder, {
 			language: "auto",
-			limit: 5,
+			limit: api.defaultTagLimit,
 			type: { mode: "only", values: [value] },
 		});
 		const body =
@@ -765,7 +1312,7 @@ function scale(count) {
 		tags: { mode: "auto", values: [] },
 		type: { mode: "auto", values: [] },
 		language: "auto",
-		limit: 5,
+		limit: api.defaultTagLimit,
 	});
 	function fixture(i) {
 		const [title, body, tags, type] = examples[i % examples.length];
@@ -783,15 +1330,28 @@ function scale(count) {
 	for (let i = 0; i < count; i++) {
 		ranker.add(fixture(i));
 	}
+	const refresh = new Set(ranker.prepare());
+	if (refresh.size) {
+		for (let i = 0; i < count; i++) {
+			const item = fixture(i);
+			if (refresh.has(item.doc.path)) {
+				ranker.refresh(item);
+			}
+		}
+	}
 	const middle = performance.now();
-	let offered = 0;
+	const rows = [];
 	for (let i = 0; i < count; i++) {
 		const result = ranker.suggest(fixture(i));
-		offered += Number(!!result.type || result.tags.length > 0);
+		if (result.type || result.tags.length) {
+			rows.push(result);
+		}
 	}
+	api.finalizeTagReview(rows, api.propertyProfile("blink").review);
 	console.log("scale", {
 		count,
-		offered,
+		offered: rows.filter((row) => row.type || row.tags.length).length,
+		refreshed: refresh.size,
 		learnMs: Math.round(middle - start),
 		suggestMs: Math.round(performance.now() - middle),
 	});
@@ -804,6 +1364,7 @@ if (!process.argv.includes("--tune")) {
 	console.log("blind", evaluateMixed(blind));
 	if (process.argv.includes("--compare")) {
 		for (const mode of ["lexical", "semantic"]) {
+			console.log("mixed", mode, evaluateMixed(mixed, mode));
 			console.log("holdout", mode, evaluateMixed(holdout, mode));
 			console.log("blind", mode, evaluateMixed(blind, mode));
 		}
@@ -812,9 +1373,15 @@ if (!process.argv.includes("--tune")) {
 for (const mode of ["existing", "auto"]) {
 	checkConfusions(mode);
 }
-const dataset = process.argv.includes("--tune") ? tune : check;
+const tuning = process.argv.includes("--tune");
+const dataset = tuning ? tune : check;
 for (const mode of ["existing", "only", "auto"]) {
-	console.log(mode, evaluate(dataset, mode));
+	console.log(
+		"raw",
+		tuning ? "tune" : "check",
+		mode,
+		evaluateRaw(dataset, mode),
+	);
 }
 const count = Number(
 	process.argv.find((arg) => arg.startsWith("--scale="))?.slice(8),

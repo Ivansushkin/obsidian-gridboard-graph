@@ -638,9 +638,13 @@ test("opening a search fragment relocates edited text only in the correct, unamb
 		[11, 15],
 		[11, 15],
 	]);
+	const semantic = { ...match, semantic: true, focusOffset: 5, ranges: [] };
+	await open(paths[1], true, semantic);
+	assert.deepEqual(selections.slice(2), [[11, 15]]);
 	text += "\nblue lake";
 	await open(paths[0], false, match);
-	assert.equal(selections.length, 2);
+	await open(paths[0], false, semantic);
+	assert.equal(selections.length, 3);
 });
 
 test("an open finishing after a replacement cannot select text or report a stale search result", async (t) => {

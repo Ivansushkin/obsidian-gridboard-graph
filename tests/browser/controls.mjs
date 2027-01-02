@@ -1,12 +1,16 @@
+import { defaultAiSearch } from "../../src/settings/ai-search.ts";
 import { AnalysisScheduler } from "../../src/ai/scheduler.ts";
-import { defaultModels } from "../../src/ai/features.ts";
+import { defaultModels, modelCatalog } from "../../src/ai/features.ts";
+import { MODEL_BUNDLES, ModelFailure } from "../../src/ai/manifest.ts";
 import { generateProperties } from "../../src/ai/property-batch.ts";
 import { createPropertySession } from "../../src/obsidian/property-vault.ts";
+import { readProperties } from "../../src/obsidian/property-yaml.ts";
 import { previewProperties } from "../../src/preview-properties.ts";
 import { AiManager } from "../../src/ai/manager.ts";
+import { ModelStore } from "../../src/ai/store.ts";
 import { createDownload } from "../../src/obsidian/model-download.ts";
 import { GraphRenderer } from "../../src/renderer.ts";
-import { getTranslator } from "../../src/i18n.ts";
+import { getTranslator, LANGUAGE_NAMES } from "../../src/i18n.ts";
 import { PaletteControls } from "../../src/rendering/palette-controls.ts";
 import { EMPTY_COLOR_OVERRIDES } from "../../src/settings/palette.ts";
 import { assert, note, pressKey, settle } from "./fixture.mjs";
@@ -688,6 +692,22 @@ export async function runControls({ check, checkGraph }) {
 						panel.scrollWidth <= panel.clientWidth,
 					"AI is not anchored within board at " + width,
 				);
+				const name = panel
+					.querySelector(".gg-ai-choice")
+					.getBoundingClientRect();
+				const description = panel
+					.querySelector(".gg-ai-model-description")
+					.getBoundingClientRect();
+				const size = panel
+					.querySelector(".gg-ai-size")
+					.getBoundingClientRect();
+				assert(
+					description.top >= name.bottom &&
+						(size.top < name.bottom ||
+							size.top >= description.bottom),
+					"model size separates the description from the name at " +
+						width,
+				);
 				if (height < 210) {
 					const install = panel.querySelector(".gg-ai-primary");
 					panel.scrollTop =
@@ -787,88 +807,181 @@ export async function runControls({ check, checkGraph }) {
 			}
 		},
 	);
+	await check(
+		"A slow BGE installation and legacy selection never block or replace Blink",
+		async () => {
+			const previous = ModelStore.prototype.readStatus;
+			const load = ModelStore.prototype.loadVerified;
+			const assignments = [];
+			const settings = {
+				aiEnabledInstallId: "fast",
+				aiBgeInstallId: "slow",
+				aiSearchModel: "bge",
+				aiPropertiesModel: "blink",
+				settingsScopeRevision: 0,
+				async assignAiModel(feature, key) {
+					assignments.push([feature, key]);
+				},
+			};
+			const manager = new AiManager(settings, () => {
+				throw Error("unexpected download");
+			});
+			let state;
+			let release;
+			const pending = new Promise((resolve) => {
+				release = resolve;
+			});
+			try {
+				ModelStore.prototype.readStatus = function () {
+					return this.model.encoding.adapter === "bge"
+						? pending
+						: Promise.resolve({ id: "fast", compatible: true });
+				};
+				manager.subscribe((next) => {
+					state = next;
+				});
+				await new Promise(requestAnimationFrame);
+				assert(
+					state.catalog.blink.phase === "enabled" &&
+						state.catalog.bge.phase === "reading" &&
+						manager.isEnabled("blink") &&
+						!manager.isEnabled("bge"),
+					"Blink waited for BGE",
+				);
+				release({ id: "slow", compatible: true });
+				await pending;
+				assert(
+					manager.isEnabled("bge") &&
+						manager.models.search === modelCatalog.blink &&
+						manager.models.properties === modelCatalog.blink,
+					"legacy search assignment replaced Blink",
+				);
+				settings.aiEnabledInstallId = null;
+				manager.settingsChanged();
+				assert(
+					!manager.isEnabled("blink") &&
+						manager.isEnabled("bge") &&
+						manager.isEnabled() &&
+						manager.models.search === modelCatalog.blink,
+					"BGE must remain independent of Blink",
+				);
+				ModelStore.prototype.loadVerified = async () => {
+					throw new ModelFailure("aiInvalid");
+				};
+				manager.assignModel("properties", "bge");
+				assert(
+					state.assigningProperties,
+					"properties remained available while model was being verified",
+				);
+				await new Promise(requestAnimationFrame);
+				assert(
+					!state.assigningProperties &&
+						!assignments.length &&
+						state.catalog.bge.phase === "damaged",
+					"a matching saved ID allowed assignment of a damaged installation",
+				);
+				const close = manager.refresh();
+				close();
+				await new Promise(requestAnimationFrame);
+				assert(
+					state.catalog.blink.phase === "damaged",
+					"closing before metadata arrived skipped the requested model check",
+				);
+			} finally {
+				ModelStore.prototype.readStatus = previous;
+				ModelStore.prototype.loadVerified = load;
+				manager.dispose();
+			}
+		},
+	);
 	const aiWrites = [];
 	await checkGraph(
-		"AI sliders keep a gesture in its original scope even before the first movement",
+		"AI search controls preserve independent list and card choices in the active scope",
 		({ host, graph }) => {
-			const values = {
-				aiSearchMode: "hybrid",
-				aiSearchWeight: 50,
-				aiSearchStrictness: "medium",
-				aiSearchPreferExact: true,
-			};
+			const values = { ...defaultAiSearch };
 			let revision = 1;
 			const sync = () =>
 				graph.setSearchOptions(true, [], values, revision);
 			sync();
-			for (const [selector, value, field, expected] of [
-				[".gg-aiWeight", "75", "aiSearchWeight", 75],
-				[".gg-aiStrictness", "2", "aiSearchStrictness", "high"],
-			]) {
-				const range = host.querySelector(selector);
-				const base = range.value;
-				const start = () =>
-					range.dispatchEvent(
-						new PointerEvent("pointerdown", { isPrimary: true }),
-					);
-				const move = () => {
-					range.value = value;
-					range.dispatchEvent(new Event("input"));
-				};
-				const commit = () => range.dispatchEvent(new Event("change"));
-				for (const moved of [false, true]) {
-					start();
-					if (moved) {
-						move();
-					}
-					revision++;
-					sync();
-					pressKey(range, "Shift");
-					move();
-					commit();
-					assert(
-						!aiWrites.length && range.value === base,
-						"stale slider committed in another scope",
-					);
-				}
-				start();
-				range.dispatchEvent(new Event("pointerup"));
-				commit();
-				start();
-				move();
-				range.dispatchEvent(new Event("pointercancel"));
-				commit();
+			const mode = host.querySelector(".gg-aiMode");
+			const card = host.querySelector(".gg-aiCardMode");
+			const exact = host.querySelector(".gg-ai-exact");
+			const select = (el, value) => {
+				el.value = value;
+				el.dispatchEvent(new Event("change"));
+				const saved = aiWrites.shift();
+				const key = el === mode ? "aiSearchMode" : "aiCardMode";
 				assert(
-					!aiWrites.length && range.value === base,
-					"empty or cancelled gesture saved",
+					saved?.scope === revision &&
+						!aiWrites.length &&
+						Object.keys(saved.patch).length === 1 &&
+						saved.patch[key] === value,
+					"AI change affected another setting or used the wrong scope",
 				);
-				for (const begin of [
-					start,
-					() => pressKey(range, "ArrowRight"),
-				]) {
-					begin();
-					move();
-					sync();
-					assert(
-						!aiWrites.length && range.value === value,
-						"draft lost or committed too soon",
-					);
-					commit();
-					const saved = aiWrites.shift();
-					assert(
-						saved?.scope === revision &&
-							saved.patch[field] === expected,
-						"next gesture lost",
-					);
-					sync();
-				}
-			}
+				Object.assign(values, saved.patch);
+				sync();
+			};
+			assert(
+				!host.querySelector(
+					'.gg-ai-settings input[type="range"], .gg-ai-settings > button',
+				) &&
+					mode.value === "hybrid" &&
+					card.value === "auto",
+				"search controls exposed scoring or omitted defaults",
+			);
+			exact.click();
+			assert(
+				aiWrites.shift()?.patch.aiSearchPreferExact === false,
+				"exact toggle did not write the preference",
+			);
+			select(card, "manual");
+			revision++;
+			sync();
+			select(mode, "textOnly");
+			assert(
+				card.value === "manual" &&
+					!card.disabled &&
+					exact.disabled &&
+					exact.parentElement.hidden,
+				"text-only list suppressed an on-demand card or kept exact priority",
+			);
+			select(card, "off");
+			assert(
+				!card.disabled &&
+					!card.closest("[hidden].gg-ai-card-settings") &&
+					mode.value === "textOnly",
+				"disabled card hid its own selector",
+			);
+			select(card, "auto");
+			select(mode, "hybrid");
+			assert(
+				!exact.disabled && card.value === "auto",
+				"restoring hybrid changed the card",
+			);
+			select(mode, "semantic");
+			select(card, "off");
+			assert(
+				mode.value === "semantic" && exact.disabled && !card.disabled,
+				"disabling the card changed a semantic list with Blink enabled",
+			);
+			select(card, "manual");
+			assert(
+				mode.value === "semantic" && card.value === "manual",
+				"restoring a card changed list mode",
+			);
 		},
 		undefined,
 		{
 			ai: {
 				subscribe(listener) {
-					listener({ phase: "enabled", id: "synthetic" });
+					listener({
+						phase: "enabled",
+						id: "synthetic",
+						catalog: {
+							blink: { phase: "enabled", id: "synthetic" },
+							bge: { phase: "enabled", id: "deep" },
+						},
+					});
 					return () => {};
 				},
 				refresh() {},
@@ -916,24 +1029,25 @@ export async function runControls({ check, checkGraph }) {
 			host.querySelector(".gg-ai-toggle").click();
 			host.querySelectorAll(".gg-ai-tab")[1].click();
 			const page = host.querySelector(".gg-ai-properties");
-			const beta = page.querySelector(".gg-prop-beta");
-			const tip = page.querySelector('[role="tooltip"]');
-			assert(tip.hidden, "beta warning shown before hover");
-			beta.dispatchEvent(
-				new PointerEvent("pointerenter", { pointerType: "mouse" }),
-			);
-			assert(tip.offsetHeight, "hover did not reveal the beta warning");
-			pressKey(beta, "Escape");
+			const intro = page.querySelector(".gg-prop-model");
 			assert(
-				tip.hidden && page.offsetHeight,
-				"Escape closed the properties panel",
+				intro.querySelector(".gg-prop-intro").offsetHeight &&
+					!intro.querySelector("button, [role=tooltip]"),
+				"property introduction should contain only guidance",
 			);
 			const [tags, type] = page.querySelectorAll(".gg-prop-head input");
 			assert(
-				!page.querySelector(".gg-prop-head button"),
-				"property names should only toggle their checkboxes",
+				!page.querySelector(".gg-prop-head button") &&
+					[tags, type].every(
+						(field) =>
+							field.type === "checkbox" &&
+							!field.hasAttribute("role") &&
+							field.offsetWidth > 1 &&
+							field.offsetHeight > 1,
+					),
+				"tags and type must have visible native checkboxes",
 			);
-			const language = page.querySelector("select");
+			const language = page.querySelector(".gg-prop-form select");
 			const question =
 				language.parentElement.querySelector(".gg-ai-field-help");
 			question.focus();
@@ -993,6 +1107,10 @@ export async function runControls({ check, checkGraph }) {
 			);
 			const automatic = sourceTip.textContent;
 			choose(source, "aiPropExisting");
+			assert(
+				page.querySelector(".gg-prop-discover").hidden,
+				"closed vocabulary offered new topics",
+			);
 			sourceHelp.dispatchEvent(
 				new PointerEvent("pointerenter", { pointerType: "mouse" }),
 			);
@@ -1028,9 +1146,69 @@ export async function runControls({ check, checkGraph }) {
 				"language should not alter literal values",
 			);
 			generate.click();
+			const spinner = host.querySelector(
+				".gg-task-slot .gg-task-spinner",
+			);
+			const caption = host.querySelector(".gg-task-slot .gg-task-badge");
+			const showsAction = (key) =>
+				caption.checkVisibility() &&
+				caption.querySelector(".gg-task-text").innerText ===
+					getTranslator("ru", "ru")(key);
+			assert(
+				showsAction("taskTags") &&
+					!host.querySelector(".gg-prop-done progress"),
+				"tag operation must have one named loader in the header",
+			);
+			const status = host.querySelector(".gg-prop-done strong");
+			const fragments = host.querySelector(".gg-prop-done .gg-ai-hint");
+			const panel = host.querySelector(".gg-ai-panel");
+			const toggle = host.querySelector(".gg-ai-toggle");
+			const close = panel.querySelector(".gg-panel-close");
+			assert(
+				spinner.checkVisibility() &&
+					spinner.offsetWidth === spinner.offsetHeight &&
+					getComputedStyle(spinner).borderRadius === "50%" &&
+					spinner.getAnimations().length > 0 ===
+						matchMedia("(prefers-reduced-motion: no-preference)")
+							.matches &&
+					!caption.querySelector("progress,button:not([hidden])") &&
+					!caption.innerText.includes("%") &&
+					!status.textContent.includes("0 /") &&
+					fragments.checkVisibility() &&
+					fragments.textContent.includes("7"),
+				"a long first note still looks stuck at zero",
+			);
+			close.click();
+			assert(panel.hidden, "generation blocked closing the panel");
+			await Promise.resolve();
+			toggle.click();
+			assert(
+				page.checkVisibility() &&
+					spinner.checkVisibility() &&
+					caption.innerText.includes("<1%") &&
+					status.textContent.includes("1") &&
+					status.textContent.includes("2000"),
+				"reopening lost the first step of a running batch",
+			);
+			pressKey(document.activeElement, "Escape");
 			await new Promise(requestAnimationFrame);
+			assert(
+				panel.hidden && document.activeElement === toggle,
+				"finishing in the background reopened AI or stole focus",
+			);
+			toggle.click();
+			assert(page.checkVisibility(), "reopening lost the finished batch");
 			const skipped = page.querySelector(".gg-prop-report");
 			assert(skipped && !skipped.open, "missing collapsed reasons");
+			assert(
+				page
+					.querySelector(".gg-prop-model .gg-ai-badge")
+					.checkVisibility() &&
+					!page
+						.querySelector(".gg-ai-property-roles")
+						.checkVisibility(),
+				"review must show the confirmed model without a live choice",
+			);
 			skipped.open = true;
 			await new Promise(requestAnimationFrame);
 			assert(
@@ -1060,16 +1238,47 @@ export async function runControls({ check, checkGraph }) {
 					),
 				"custom values ignored",
 			);
+			assert(
+				chips[0].getAttribute("aria-pressed") === "false" &&
+					chips[1].getAttribute("aria-pressed") === "true",
+				"manual suggestion preselected",
+			);
+			const firstRow = list.querySelector(".gg-prop-note");
+			const manualPick = firstRow.querySelector(".gg-prop-title input");
+			assert(
+				manualPick.disabled && !manualPick.checked,
+				"manual-only row appeared selected",
+			);
+			firstRow.querySelector(".gg-prop-expand").click();
+			assert(
+				firstRow
+					.querySelector(".gg-prop-excerpt")
+					.textContent.includes("#demo"),
+				"missing tag explanation",
+			);
+			firstRow.querySelector(".gg-prop-expand").click();
+			chips[0].click();
+			assert(
+				manualPick.checked && !manualPick.disabled,
+				"individual selection did not activate manual-only row",
+			);
 			chips.at(-1).click();
 			list.scrollTop = list.scrollHeight;
 			await new Promise(requestAnimationFrame);
 			assert(
 				list.textContent.includes("199.md") &&
+					!firstRow.isConnected &&
 					list.querySelectorAll(".gg-prop-note").length < 130,
 				"preview did not reach final note",
 			);
 			list.scrollTop = 0;
 			await new Promise(requestAnimationFrame);
+			assert(
+				list
+					.querySelector(".gg-prop-chip.gg-prop-manual")
+					?.getAttribute("aria-pressed") === "true",
+				"manual choice lost on scroll",
+			);
 			assert(
 				list.querySelector('.gg-prop-chip[aria-pressed="false"]'),
 				"selection lost when remounting rows",
@@ -1087,17 +1296,31 @@ export async function runControls({ check, checkGraph }) {
 			all.click();
 			assert(apply.disabled, "allowed empty preview");
 			all.click();
+			assert(
+				list
+					.querySelector(".gg-prop-chip")
+					.getAttribute("aria-pressed") === "false",
+				"bulk action selected manual suggestion",
+			);
+
 			apply.click();
+			assert(
+				showsAction("taskWrite"),
+				"analysis status persisted into writing",
+			);
+			close.click();
+			assert(panel.hidden, "writing blocked dismissal");
 			await new Promise(requestAnimationFrame);
 			const done = host.querySelector(".gg-prop-done");
-			const panel = host.querySelector(".gg-ai-panel");
-			assert(!done.hidden, "missing result");
-			host.querySelector(".gg-ai-toggle").click();
+			toggle.click();
+			assert(done.checkVisibility(), "missing background write result");
 			document.body.click();
-			pressKey(done.querySelector(".gg-prop-primary"), "Escape");
+			assert(panel.hidden, "clicking outside did not hide the report");
+			toggle.click();
 			assert(
-				!panel.hidden &&
-					panel.querySelector(".gg-panel-close").disabled,
+				done
+					.querySelector(".gg-prop-cancel:not([hidden])")
+					?.checkVisibility(),
 				"lost undo on dismissal",
 			);
 			host.querySelectorAll(".gg-ai-tab")[2].click();
@@ -1108,11 +1331,18 @@ export async function runControls({ check, checkGraph }) {
 				"model disabled undo",
 			);
 			done.querySelector(".gg-prop-cancel:not([hidden])").click();
-			await new Promise(requestAnimationFrame);
 			assert(
-				!done.hidden &&
-					!panel.querySelector(".gg-panel-close").disabled,
-				"undo did not unlock",
+				showsAction("taskUndo"),
+				"undo has no distinct progress status",
+			);
+			toggle.click();
+			assert(panel.hidden, "undo blocked dismissal");
+			await new Promise(requestAnimationFrame);
+			toggle.click();
+			assert(
+				done.checkVisibility() &&
+					!done.querySelector(".gg-prop-cancel:not([hidden])"),
+				"background undo did not finish",
 			);
 			done.querySelector(".gg-prop-primary").click();
 			assert(panel.hidden, "done did not close");
@@ -1136,24 +1366,123 @@ export async function runControls({ check, checkGraph }) {
 		undefined,
 		{
 			ai: Object.assign(ai, {
-				async generateProperties(options) {
+				async generateProperties(options, signal, progress) {
+					progress(0, 2000, 7);
+					await Promise.resolve();
+					progress(1, 2000, 9);
 					const plan = await previewProperties(options);
 					const source = plan.rows;
-					plan.rows = Array.from({ length: 200 }, (_, i) => ({
-						...source[i % source.length],
-						path: "Synthetic/" + i + ".md",
-					}));
+					plan.rows = Array.from({ length: 200 }, (_, i) => {
+						const original = source[i % source.length];
+						const value = original.tags[0];
+						return {
+							...original,
+							path: "Synthetic/" + i + ".md",
+							tagEvidence: [
+								{
+									value,
+									source: i === 0 ? "list" : "examples",
+									examplePaths:
+										i === 0 ? [] : ["Samples/Folded.md"],
+									reviewOnly: i === 0,
+								},
+							],
+						};
+					});
 					return plan;
 				},
 			}),
 		},
 	);
+	await check(
+		"AI language changes preserve selected suggestions, expanded reasons and undo",
+		async () => {
+			const host = document.createElement("div");
+			host.style.cssText = "width:640px;height:660px";
+			document.body.append(host);
+			let t = getTranslator("en", "en");
+			const localAi = { ...ai, generateProperties: previewProperties };
+			const graph = new GraphRenderer(
+				host,
+				{ open() {}, ai: localAi },
+				(...args) => t(...args),
+			);
+			const el = (selector) => host.querySelector(selector);
+			const change = (language) => {
+				t = getTranslator(language, "en");
+				graph.localize();
+			};
+			try {
+				localAi.setEnabled(true);
+				el(".gg-ai-toggle").click();
+				host.querySelectorAll(".gg-ai-tab")[1].click();
+				el(".gg-prop-head input").click();
+				el(".gg-prop-editor > .gg-prop-footer button").click();
+				await new Promise(requestAnimationFrame);
+				const report = el(".gg-prop-report");
+				report.open = true;
+				await new Promise(requestAnimationFrame);
+				const expand = el(".gg-prop-expand");
+				expand.click();
+				const chip = el(".gg-prop-review .gg-prop-chip");
+				chip.click();
+				chip.focus();
+				for (const language of Object.keys(LANGUAGE_NAMES)) {
+					change(language);
+					assert(
+						expand.title === t("aiPropWhy") &&
+							expand.getAttribute("aria-expanded") === "true" &&
+							el(".gg-prop-explanation span").textContent ===
+								t("aiPropFromText") &&
+							el(".gg-prop-all").textContent ===
+								t("aiPropRecommended") &&
+							chip.textContent.includes(t("aiPropManual")) &&
+							el(".gg-prop-count").textContent ===
+								t("aiSelected", { count: 4, total: 6 }) &&
+							report.open &&
+							report.textContent.includes(t("aiPropNone")) &&
+							document.activeElement === chip &&
+							chip.getAttribute("aria-pressed") === "true",
+						language + ": review retained old text or lost state",
+					);
+				}
+				el(".gg-prop-review .gg-prop-primary").click();
+				await new Promise(requestAnimationFrame);
+				change("ru");
+				const undo = el(".gg-prop-done .gg-prop-cancel:not([hidden])");
+				assert(
+					el(".gg-prop-done strong").textContent ===
+						t("aiPropApplied", { count: 4, total: 4 }) &&
+						el(".gg-prop-feedback").textContent.includes(
+							t("aiPropUndoAvailable", { count: 4 }),
+						) &&
+						undo.textContent === t("aiPropUndo"),
+					"the write result and undo action kept the previous language",
+				);
+				undo.click();
+				await new Promise(requestAnimationFrame);
+				change("en");
+				assert(
+					el(".gg-prop-done strong").textContent ===
+						t("aiPropReverted", { count: 4, total: 4 }),
+					"undo lost selected notes or retained the previous language",
+				);
+			} finally {
+				graph.dispose();
+				host.remove();
+			}
+		},
+	);
 	{
 		const originals = [
-			"---\nTags: [manual]\n---\nBody",
-			"Second body",
+			"---\nTags: [manual]\n---\n#Manual #inline [Link](https://example.org) First clue " +
+				"middle ".repeat(65) +
+				"\n## Details\nSecond clue",
+			"Second body " + "middle ".repeat(65) + "Later detail",
 			"Third body",
 			"---\ntags: [\n---\n",
+			"Only a weak tag",
+			"A weak tag and a valid type",
 		];
 		const files = originals.map((text, i) => ({
 			text,
@@ -1174,23 +1503,110 @@ export async function runControls({ check, checkGraph }) {
 			},
 		};
 		let used = "";
+		let clients = 0;
+		const completed = [];
 		const backend = {
-			...defaultModels.properties,
+			...modelCatalog.bge,
 			name: "Test model",
 			languages: ["de", "fr"],
 			createClient() {
+				clients++;
 				return {
 					async load(bundle) {
 						used = bundle;
 					},
-					async startProperties() {},
-					async learn() {},
-					async suggest(notes) {
-						return notes.map(({ doc }) => ({
-							path: doc.path,
-							tags: ["new", "other"],
-							type: "plan",
+					async startProperties(options, profile) {
+						assert(
+							profile === modelCatalog.bge.propertyProfile &&
+								options.supportedLanguages ===
+									backend.languages,
+							"property worker did not receive the chosen model profile",
+						);
+					},
+					async learn(notes) {
+						assert(notes.length, "empty batch sent to the model");
+					},
+					async prepareProperties() {
+						return [files[0].path];
+					},
+					async refreshProperties(notes) {
+						assert(
+							notes.length === 1 &&
+								notes[0].doc.path === files[0].path,
+							"unexpected template refresh",
+						);
+					},
+					async collectTopics(notes) {
+						assert(
+							notes.length && notes.every((n) => !n.tags.length),
+							"topic search received an empty batch or a tagged note",
+						);
+					},
+					async topicDrafts() {
+						return ["Draft", "Concept"].map((name) => ({
+							names: [name, "Detail"],
+							members: files.slice(1, 3).map((file) => ({
+								path: file.path,
+								offsets: [0, file.text.indexOf("Later detail")],
+							})),
 						}));
+					},
+					async suggest(notes) {
+						return notes.map(({ doc }) => {
+							const other = {
+								value: "other",
+								source: "fragment",
+								examplePaths: ["Ideas/Second.md"],
+								reviewOnly: false,
+								weak: true,
+							};
+							if (
+								doc.path === files[4].path ||
+								doc.path === files[5].path
+							) {
+								return {
+									path: doc.path,
+									tags: ["other"],
+									tagEvidence: [other],
+									type:
+										doc.path === files[5].path
+											? "plan"
+											: undefined,
+								};
+							}
+							return {
+								path: doc.path,
+								tags: ["new", "other", "review"],
+								tagEvidence: [
+									{
+										value: "new",
+										source: "examples",
+										examplePaths: ["Ideas/Source.md"],
+										reviewOnly: false,
+										offset:
+											doc.path === files[0].path
+												? originals[0].indexOf(
+														"First clue",
+													)
+												: undefined,
+									},
+									other,
+									{
+										value: "review",
+										source: "phrase",
+										examplePaths: [],
+										reviewOnly: true,
+										offset:
+											doc.path === files[0].path
+												? originals[0].indexOf(
+														"Second clue",
+													)
+												: undefined,
+									},
+								],
+								type: "plan",
+							};
+						});
 					},
 					dispose() {},
 				};
@@ -1204,6 +1620,7 @@ export async function runControls({ check, checkGraph }) {
 			models: { ...defaultModels, properties: backend },
 			scheduler: new AnalysisScheduler(),
 			generateProperties(options, signal, progress) {
+				this.options = options;
 				const session = createPropertySession({
 					vault,
 					metadataCache: { getFileCache() {} },
@@ -1214,13 +1631,16 @@ export async function runControls({ check, checkGraph }) {
 					session,
 					options,
 					signal,
-					progress,
+					(done, total) => {
+						completed.push(done);
+						progress(done, total);
+					},
 				);
 			},
 		};
 		await checkGraph(
 			"AI property model binding, stale files, partial undo and retry preserve later edits",
-			async ({ host }) => {
+			async ({ host, graph }) => {
 				const el = (sel) => host.querySelector(sel);
 				const wait = async (ready) => {
 					for (let i = 0; i < 100; i++) {
@@ -1241,14 +1661,13 @@ export async function runControls({ check, checkGraph }) {
 					).join("|") === "tags|type",
 					"property names changed with the interface language",
 				);
-				const badges = Array.from(
-					host.querySelectorAll(".gg-ai-badge"),
-					(el) => el.textContent,
-				);
 				assert(
-					badges.join("|") ===
-						"Blink Multilingual|Test model|Blink Multilingual|Test model",
-					"model badges disconnected",
+					el(".gg-prop-model .gg-ai-badge").textContent ===
+						"Test model" &&
+						el(
+							".gg-ai-properties .gg-ai-property-roles span.gg-ai-role:not([hidden])",
+						).title === "Test model",
+					"the property selector and review badge must name the bound model",
 				);
 				assert(
 					el(".gg-prop-form select").options.length === 3,
@@ -1259,8 +1678,191 @@ export async function runControls({ check, checkGraph }) {
 				)) {
 					input.click();
 				}
+				const discover = el(".gg-prop-discover");
+				const activeAction = () =>
+					el(".gg-task-slot .gg-task-badge .gg-task-text").innerText;
+				const actionLabel = getTranslator("ru", "ru");
+				const next = () =>
+					el(".gg-prop-review .gg-prop-primary:not([hidden])");
+				const back = () =>
+					el(
+						".gg-prop-review > .gg-prop-footer .gg-prop-cancel",
+					).click();
+				discover.click();
+				assert(
+					activeAction() === actionLabel("taskTopics"),
+					"topic discovery was labelled as ordinary tag generation",
+				);
+				await wait(() => !!el(".gg-topic-name"));
+				assert(next().disabled, "a name alone queued changes");
+				const cards = host.querySelectorAll(".gg-topic");
+				cards[0].querySelector("summary").click();
+				await wait(() => cards[0].textContent.includes("Second body"));
+				cards[0].querySelectorAll(".gg-prop-chip")[1].click();
+				cards[0].querySelector("summary").click();
+				await wait(() => cards[0].textContent.includes("Later detail"));
+				assert(
+					!cards[0].textContent.includes("Second body"),
+					"renamed topic retained another excerpt",
+				);
+				const rename = cards[0].querySelector(".gg-topic-name");
+				rename.value = "узлы/17";
+				rename.dispatchEvent(new Event("input"));
+				for (const card of cards) {
+					card.querySelector(".gg-topic-member input").click();
+				}
+				graph.localize();
+				assert(
+					el(".gg-prop-review > strong").textContent ===
+						actionLabel("aiPropTopics") && !next().disabled,
+					"localization reset the topic heading or selection",
+				);
+				next().click();
+				await wait(() => !!el(".gg-prop-path"));
+				assert(
+					host.querySelectorAll(".gg-prop-path").length === 1 &&
+						el(".gg-prop-note").textContent.includes("узлы/17") &&
+						el(".gg-prop-note").textContent.includes("Concept"),
+					"explicit topic choices did not merge",
+				);
+				back();
+				const [source, rule] = host.querySelectorAll(
+					".gg-prop-section select",
+				);
+				const set = (select, value) => {
+					select.value = value;
+					select.dispatchEvent(new Event("change"));
+				};
+				set(source, "aiPropList");
+				set(rule, "aiPropOnly");
+				const custom = el(".gg-prop-input input");
+				custom.value = "узлы/17";
+				custom.dispatchEvent(new Event("input"));
+				const limit = el(".gg-prop-stepper input");
+				const initialLimit = limit.value;
+				limit.value = "2";
+				limit.dispatchEvent(new Event("input"));
+				const beforeManual = clients;
+				completed.length = 0;
+				discover.click();
+				assert(
+					activeAction() === actionLabel("taskReadNotes"),
+					"manual selection announced model analysis",
+				);
+				await wait(() => !!el(".gg-topic-name"));
+				assert(
+					clients === beforeManual &&
+						completed[0] === 0 &&
+						completed.at(-1) === files.length,
+					"manual selection started a model or skipped reading progress",
+				);
+				assert(
+					el(".gg-topic-member input").disabled,
+					"manual selection ignored existing YAML and inline tags",
+				);
+				back();
+				limit.value = "3";
+				limit.dispatchEvent(new Event("input"));
+				discover.click();
+				await wait(() => !!el(".gg-topic-name"));
+				const name = el(".gg-topic-name");
+				name.value = "forbidden";
+				name.dispatchEvent(new Event("input"));
+				assert(
+					next().disabled && el(".gg-topic-member input").disabled,
+					"list restrictions lost",
+				);
+				name.value = "УЗЛЫ/17";
+				name.dispatchEvent(new Event("input"));
+				assert(
+					!el(".gg-topic-member input").disabled,
+					"the same tag in YAML and prose used two slots",
+				);
+				el(".gg-topic-member input").click();
+				next().click();
+				await wait(() => !!el(".gg-prop-path"));
+				assert(
+					el(".gg-prop-note").textContent.includes("узлы/17"),
+					"owner spelling lost",
+				);
+				back();
+				limit.value = initialLimit;
+				limit.dispatchEvent(new Event("input"));
+				for (const [first, variant] of [
+					["QA", "qa"],
+					["qa", "QA"],
+					["Cafe\u0301", "Café"],
+				]) {
+					el(".gg-prop-input .gg-prop-chip").click();
+					custom.value = [first, variant].join(",");
+					custom.dispatchEvent(new Event("input"));
+					const entries = host.querySelectorAll(
+						".gg-prop-input .gg-prop-chip",
+					);
+					assert(
+						entries.length === 1 &&
+							entries[0].firstChild.textContent === "#" + first,
+						"duplicate or respelled tag in the field",
+					);
+					el(".gg-prop-editor > .gg-prop-footer button").click();
+					await wait(() => !el(".gg-prop-review").hidden);
+					assert(
+						actions.options.tags.values.join(",") === first,
+						"automatic analysis received a different tag list",
+					);
+					back();
+					discover.click();
+					await wait(() => !!el(".gg-topic-name"));
+					const topic = el(".gg-topic-name");
+					assert(
+						topic.value === first,
+						"manual selection received a different spelling",
+					);
+					topic.value = variant;
+					topic.dispatchEvent(new Event("input"));
+					el('.gg-topic-member input[aria-label="1/A.md"]').click();
+					next().click();
+					await wait(() => !!el(".gg-prop-path"));
+					assert(
+						el(".gg-prop-chip.gg-prop-manual") === null &&
+							el(".gg-prop-note .gg-prop-chip").firstChild
+								.textContent ===
+								"#" + first,
+						"review lost the first spelling of a manually chosen tag",
+					);
+					next().click();
+					const finish = el(".gg-prop-done .gg-prop-primary");
+					await wait(() => !finish.hidden);
+					const written = readProperties(files[1].text).fields.tags
+						?.values;
+					assert(
+						written?.length === 1 && written[0] === first,
+						"YAML differs from the preview",
+					);
+					el(".gg-prop-done .gg-prop-cancel:not([hidden])").click();
+					await wait(() => !finish.hidden);
+					assert(
+						files[1].text === originals[1],
+						"tag undo changed the original file",
+					);
+					finish.click();
+					el(".gg-ai-toggle").click();
+					host.querySelectorAll(".gg-ai-tab")[1].click();
+				}
+				set(source, "aiPropAuto");
+				completed.length = 0;
 				el(".gg-prop-editor > .gg-prop-footer button").click();
+				assert(
+					el(".gg-task-slot .gg-task-spinner").checkVisibility() &&
+						el(".gg-task-slot .gg-task-counter").hidden &&
+						activeAction() === actionLabel("taskTagsTypes"),
+					"model startup lost the selected operations or reported a stalled percentage",
+				);
 				await wait(() => !el(".gg-prop-review").hidden);
+				assert(
+					completed.find((n) => n > 0) === 1,
+					"BGE-M3 withheld progress until a whole batch finished",
+				);
 				assert(
 					used === "Test model" &&
 						files.every((file, i) => file.text === originals[i]),
@@ -1274,7 +1876,56 @@ export async function runControls({ check, checkGraph }) {
 					el(".gg-prop-values > .gg-ai-hint").textContent === "Tags",
 					"preview lost the original YAML key",
 				);
+				const visible = [...host.querySelectorAll(".gg-prop-note")];
+				assert(
+					visible.length === 4 &&
+						visible.every(
+							(row) =>
+								!row.textContent.includes("other") &&
+								!row.textContent.includes("Ideas/Second.md") &&
+								!row.textContent.includes(files[4].path),
+						) &&
+						visible.at(-1).querySelectorAll(".gg-prop-chip")
+							.length === 1 &&
+						visible.at(-1).textContent.includes("plan"),
+					"weak tag, supporting evidence or empty row survived filtering",
+				);
+				el(".gg-prop-expand").click();
+				assert(
+					el(".gg-prop-excerpt").textContent.includes(
+						"Ideas/Source.md",
+					),
+					"preview lost supporting paths",
+				);
+				const reasons = el(".gg-prop-note").querySelectorAll(
+					".gg-prop-explanation",
+				);
+				assert(
+					reasons[0].textContent.includes("First clue") &&
+						!reasons[0].textContent.includes("Second clue") &&
+						reasons[1].textContent.includes("Second clue") &&
+						!reasons[1].textContent.includes("First clue"),
+					"each tag must show its own excerpt",
+				);
+				el(".gg-prop-all input").click();
+				el(".gg-prop-all input").click();
+				const pick = el(".gg-prop-note .gg-prop-title input");
+				pick.click();
+				pick.click();
+				assert(
+					el(".gg-prop-note .gg-prop-chip:last-child").getAttribute(
+						"aria-pressed",
+					) === "false",
+					"row selected manual suggestion",
+				);
 				el(".gg-prop-note .gg-prop-chip").click();
+				const manualTag = el(".gg-prop-note .gg-prop-manual");
+				assert(
+					manualTag.getAttribute("aria-pressed") === "false" &&
+						manualTag.textContent.includes("review"),
+					"bulk selection included a manual phrase",
+				);
+				manualTag.click();
 				files[2].text = "Changed since preview";
 				el(".gg-prop-review .gg-prop-primary").click();
 				const finish = el(".gg-prop-done .gg-prop-primary");
@@ -1283,15 +1934,21 @@ export async function runControls({ check, checkGraph }) {
 				await wait(() => !finish.hidden);
 				assert(
 					files[0].text.includes("Tags:") &&
-						files[0].text.includes("other") &&
+						files[0].text.includes("review") &&
+						!files[1].text.includes("review") &&
+						!files[0].text.includes("other") &&
 						!files[0].text.includes("new") &&
 						files[1].text.includes("new") &&
+						!files[1].text.includes("other") &&
+						files[4].text === originals[4] &&
+						files[5].text.includes("plan") &&
+						!files[5].text.includes("other") &&
 						files[2].text === "Changed since preview",
 					"selection or stale check failed",
 				);
 				files[0].text =
 					files[0].text
-						.replace('"other"', '"other","later"')
+						.replace('"review"', '"review","later"')
 						.replace('"plan"', '"edited"') + " manual";
 				fail = true;
 				undo();
@@ -1299,23 +1956,32 @@ export async function runControls({ check, checkGraph }) {
 				assert(
 					files[0].text.includes("later") &&
 						files[0].text.includes("edited") &&
-						!files[0].text.includes("other") &&
+						!files[0].text.includes("review") &&
 						files[0].text.endsWith(" manual"),
 					"manual changes lost",
 				);
+				el(".gg-ai-panel .gg-panel-close").click();
 				assert(
-					el(".gg-panel-close:disabled") &&
-						files[1].text.includes("new"),
-					"failed rollback lost journal",
+					el(".gg-ai-panel").hidden && files[1].text.includes("new"),
+					"failed rollback blocked dismissal or changed the note",
 				);
 				fail = false;
+				actions.emit({ phase: "enabled", id: "replacement" });
+				el(".gg-ai-toggle").click();
+				assert(
+					el(
+						".gg-prop-done .gg-prop-cancel:not([hidden])",
+					)?.checkVisibility(),
+					"replacing the model discarded the partial undo journal",
+				);
 				files[0].text += " again";
 				undo();
 				await wait(() => !finish.hidden);
 				assert(
 					files[0].text.endsWith(" again") &&
 						files[1].text === originals[1] &&
-						!el(".gg-ai-panel .gg-panel-close").disabled,
+						files[5].text === originals[5] &&
+						!el(".gg-prop-done .gg-prop-cancel:not([hidden])"),
 					"retry did not finish undo",
 				);
 				finish.click();
@@ -1325,7 +1991,7 @@ export async function runControls({ check, checkGraph }) {
 		);
 	}
 	await checkGraph(
-		"Blink breathes only in the button icon and finishes the current cycle without a flash",
+		"AI activity follows the visible brain and finishes a cycle without a flash",
 		async ({ host }) => {
 			const button = host.querySelector(".gg-ai-toggle");
 			const icon = button.querySelector("svg");
@@ -1380,6 +2046,17 @@ export async function runControls({ check, checkGraph }) {
 			await new Promise(requestAnimationFrame);
 			assert(!animations().length, "kept breathing while idle");
 			ai.activity("index");
+			const large = host.querySelector(".gg-ai-emblem svg");
+			button.click();
+			assert(
+				!animations().length && large.getAnimations().length === 1,
+				"activity did not move to the open panel",
+			);
+			button.click();
+			assert(
+				animations().length === 1 && !large.getAnimations().length,
+				"activity did not return to the toolbar",
+			);
 			ai.setEnabled(false);
 			assert(!animations().length, "kept breathing when disabled");
 		},
@@ -1486,9 +2163,919 @@ export async function runControls({ check, checkGraph }) {
 		undefined,
 		{ ai },
 	);
+	const catalog = {
+		blink: { phase: "initial" },
+		bge: { phase: "initial" },
+	};
+	const requests = [];
+	const modelsAi = {
+		...ai,
+		models: { ...defaultModels },
+		subscribe(fn) {
+			this.emit = fn;
+			this.publish();
+			return () => {};
+		},
+		retrySearch(key) {
+			requests.push("retry=" + key);
+		},
+		publish(properties = "blink") {
+			this.models = {
+				search: modelCatalog.blink,
+				properties: modelCatalog[properties],
+			};
+			this.emit({ ...catalog[properties], catalog: { ...catalog } });
+		},
+		install(keys) {
+			requests.push(keys.join("+"));
+		},
+		setEnabled(enabled, key) {
+			requests.push([key, enabled].join("="));
+		},
+		assignModel(feature, key) {
+			requests.push(feature + "=" + key);
+		},
+		remove(id) {
+			requests.push("remove=" + id);
+		},
+	};
+	await checkGraph(
+		"AI dropdowns keep a single arrow in Obsidian's dark theme",
+		({ host }) => {
+			host.classList.add("theme-dark");
+			const style = host.appendChild(document.createElement("style"));
+			style.textContent =
+				".theme-dark .dropdown { background-image: linear-gradient(red, red); }";
+			host.querySelector(".gg-ai-toggle").click();
+			const fields = host.querySelectorAll(".gg-ai-select-field select");
+			assert(fields.length >= 2, "missing AI dropdowns");
+			for (const field of fields) {
+				assert(
+					getComputedStyle(field).backgroundImage === "none" &&
+						getComputedStyle(field.parentElement, "::after")
+							.content !== "none",
+					"the theme's background arrow overlaps the AI dropdown label or the custom arrow is missing",
+				);
+			}
+		},
+		undefined,
+		{ ai: modelsAi, changeAiSearch() {} },
+	);
+	let transferActivity;
+	await checkGraph(
+		"AI roles stay stable while a single badge reports separate model tasks",
+		async ({ host, graph }) => {
+			host.querySelector(".gg-ai-toggle").click();
+			const panel = host.querySelector(".gg-ai-panel");
+			const [blink, bge, extra] = panel.querySelectorAll(".gg-ai-entry");
+			const slot = panel.querySelector(".gg-task-slot");
+			const t = getTranslator("ru", "ru");
+			const showsStatus = (key) => slot.innerText.trim() === t(key);
+			assert(
+				showsStatus("taskNoModels"),
+				"empty catalog should be distinct from disabled models",
+			);
+			const [searchTab, propsTab, modelsTab] =
+				panel.querySelectorAll(".gg-ai-tab");
+			const picker = panel.querySelector(
+				".gg-ai-properties select.gg-ai-property-roles",
+			);
+			const roles = panel.querySelector(
+				".gg-ai-search .gg-ai-search-roles",
+			);
+			assert(
+				picker &&
+					roles &&
+					panel.querySelectorAll(".gg-ai-role-summary").length ===
+						2 &&
+					panel.querySelector(
+						".gg-ai-models > .gg-ai-model-intro:first-child + .gg-ai-privacy + .gg-ai-footer",
+					) &&
+					!panel.querySelector(".gg-ai-models .gg-ai-roles"),
+				"Models should show setup guidance, privacy and the catalog, with model choices on each feature tab",
+			);
+			const locked = () => picker.disabled;
+			const propertyStatus = (model, key) =>
+				picker.querySelector(`option[value="${model}"] .gg-ai-state`)
+					.textContent === t(key);
+			const [blinkPick, bgePick] = panel.querySelectorAll(".gg-ai-pick");
+			const install = panel.querySelector(".gg-ai-install");
+			const size = (bytes) =>
+				t("aiSize", {
+					value: (bytes / 1e6)
+						.toFixed(2)
+						.replace(".", t("aiDecimal")),
+				});
+			const modelStatus = (card) =>
+				card.querySelector(".gg-ai-status").textContent;
+			const roleStates = (model, expected) => {
+				const row = roles.querySelector(
+					'button[data-model="' + model + '"]',
+				);
+				return (
+					!roles.hidden &&
+					!row.hidden &&
+					row.getAttribute("aria-pressed") ===
+						String(expected === "aiRoleEnabled") &&
+					row.querySelector(".gg-ai-state").textContent ===
+						t(expected)
+				);
+			};
+			const heading = panel.querySelector(".gg-ai-caption strong");
+			const headingText = heading.textContent;
+			const lists = [roles, picker];
+			const searchKeys = (filter) =>
+				Array.from(
+					roles.querySelectorAll(
+						".gg-ai-role:not([hidden])" + filter,
+					),
+					(row) => row.dataset.model,
+				).join("|");
+			const searchShows = (keys) =>
+				searchKeys('[aria-pressed="true"]') === keys;
+			const listMode = panel.querySelector(".gg-aiMode");
+			const cardMode = panel.querySelector(".gg-aiCardMode");
+			const bound = (keys, property, active = keys) =>
+				picker.value === property &&
+				picker.selectedOptions[0]?.getAttribute("aria-label") ===
+					modelCatalog[property].name &&
+				picker.querySelector("button .gg-ai-role:not([hidden])")
+					?.dataset.model === property &&
+				!roles.hidden &&
+				searchKeys("") === keys &&
+				searchShows(active) &&
+				propertyStatus(property, "aiPropChosen") &&
+				panel.querySelector(".gg-prop-model .gg-ai-badge")
+					.textContent === modelCatalog[property].name;
+			assert(
+				blink.dataset.model === "blink" &&
+					!extra &&
+					bge.dataset.model === "bge" &&
+					!bgePick.checked &&
+					blinkPick.checked &&
+					!requests.length &&
+					install.textContent.includes(
+						size(MODEL_BUNDLES.blink.size),
+					),
+				"BGE-M3 must be an explicit opt-in",
+			);
+			const body = panel.querySelector(".gg-ai-body");
+			body.scrollTop =
+				blink.getBoundingClientRect().top -
+				body.getBoundingClientRect().top;
+			const modelLayout = () =>
+				[
+					body.scrollTop,
+					body.scrollHeight,
+					blink.offsetHeight,
+					bge.getBoundingClientRect().top,
+				].join();
+			const beforeHelp = modelLayout();
+			blink
+				.querySelector(".gg-ai-help")
+				.dispatchEvent(
+					new PointerEvent("pointerenter", { pointerType: "mouse" }),
+				);
+			assert(
+				blink.querySelector(".gg-ai-tip:popover-open") &&
+					modelLayout() === beforeHelp,
+				"hovering the first model near the scroll boundary shifted the catalog",
+			);
+			bge.querySelector(".gg-ai-help").click();
+			const page = bge.querySelector(".gg-ai-tip a");
+			assert(
+				!blink.querySelector(".gg-ai-tip:popover-open") &&
+					bge.querySelector(".gg-ai-tip:popover-open") &&
+					modelLayout() === beforeHelp &&
+					page.href === MODEL_BUNDLES.bge.url,
+				"BGE help must replace Blink help without moving the catalog or losing its link",
+			);
+			pressKey(page, "Escape");
+			bgePick.click();
+			assert(
+				install.textContent.includes(
+					size(MODEL_BUNDLES.blink.size + MODEL_BUNDLES.bge.size),
+				),
+				"incorrect total download size",
+			);
+			install.click();
+			blinkPick.click();
+			install.click();
+			assert(
+				requests.join("|") === "blink+bge|bge" &&
+					install.textContent.includes(size(MODEL_BUNDLES.bge.size)),
+				"single or combined installation included an unselected model",
+			);
+			catalog.bge = {
+				phase: "installing",
+				received: MODEL_BUNDLES.bge.size / 2,
+			};
+			modelsAi.publish("bge");
+			assert(
+				slot.innerText.includes("50%") &&
+					slot.querySelector(".gg-task-spinner").checkVisibility() &&
+					!blink.querySelector("progress") &&
+					!bge.querySelector("progress") &&
+					picker.hidden &&
+					roles.hidden &&
+					heading.textContent === headingText,
+				"download progress changed unrelated model controls",
+			);
+			const help = bge.querySelector(".gg-ai-help");
+			assert(
+				help.checkVisibility(),
+				"BGE help disappeared during download",
+			);
+			body.scrollTop = body.scrollHeight;
+			help.click();
+			assert(
+				bge.querySelector(".gg-ai-tip").getBoundingClientRect().top >=
+					body.getBoundingClientRect().top,
+				"download help is clipped above the scrollable panel",
+			);
+			page.focus();
+			for (const state of [
+				{ phase: "installing", received: MODEL_BUNDLES.bge.size },
+				{ phase: "verifying" },
+				{ phase: "saving" },
+			]) {
+				catalog.bge = state;
+				modelsAi.publish("bge");
+				assert(
+					help.checkVisibility() &&
+						page.checkVisibility() &&
+						document.activeElement === page &&
+						help.getAttribute("aria-expanded") === "true",
+					"model help lost focus or closed while " + state.phase,
+				);
+			}
+			pressKey(page, "Escape");
+			assert(
+				document.activeElement === help &&
+					!page.checkVisibility() &&
+					!panel.hidden,
+				"dismissing model help during installation closed the panel",
+			);
+			catalog.bge = { phase: "enabled", id: "two" };
+			modelsAi.publish("bge");
+			assert(
+				bound("bge", "bge") &&
+					listMode.value === "textOnly" &&
+					!cardMode.disabled &&
+					locked() &&
+					roleStates("bge", "aiRoleEnabled") &&
+					modelStatus(bge) === t("aiEnabled") &&
+					install.disabled,
+				"BGE-M3-only installation failed",
+			);
+			catalog.blink = { phase: "enabled", id: "one" };
+			modelsAi.publish("bge");
+			propsTab.click();
+			assert(
+				picker.checkVisibility() &&
+					bound("blink|bge", "bge") &&
+					!locked() &&
+					propertyStatus("blink", "aiPropChoose") &&
+					[...picker.options]
+						.map((option) => option.value)
+						.join("|") === "blink|bge" &&
+					picker.getAttribute("aria-label") ===
+						t("aiNoteProperties") &&
+					picker.querySelector("button").innerText.includes("BGE") &&
+					!picker
+						.querySelector("button")
+						.innerText.includes("Blink") &&
+					[...picker.options].every(
+						(option) => !option.checkVisibility(),
+					),
+				"Properties should show only the confirmed model until the picker opens",
+			);
+			const descriptions = lists.flatMap((list) =>
+				[...list.querySelectorAll(".gg-ai-role-description")].map(
+					(el) => el.firstChild,
+				),
+			);
+			const stable = () =>
+				heading.textContent === headingText &&
+				descriptions.every((node) => node.isConnected) &&
+				roles.isConnected &&
+				picker.isConnected;
+			searchTab.click();
+			const [firstRole, secondRole] =
+				roles.querySelectorAll(".gg-ai-role");
+			assert(
+				firstRole.offsetHeight &&
+					firstRole.offsetTop + firstRole.offsetHeight <=
+						secondRole.offsetTop + 1 &&
+					roleStates("blink", "aiRoleEnabled") &&
+					roleStates("bge", "aiRoleEnabled"),
+				"search models should have separate rows with explicit statuses",
+			);
+			const rowY = secondRole.offsetTop;
+			const modes = {
+				...defaultAiSearch,
+				aiSearchMode: "semantic",
+				aiCardMode: "manual",
+			};
+			graph.setSearchOptions(true, [], modes, 2);
+			const beforeToggle = requests.length;
+			firstRole.click();
+			secondRole.click();
+			assert(
+				requests.slice(beforeToggle).join("|") ===
+					"aiSearchMode=textOnly|aiCardMode=off" &&
+					bound("blink|bge", "bge"),
+				"search badges changed a model installation, assignment or unconfirmed status",
+			);
+			const paused = {
+				...modes,
+				aiSearchMode: "textOnly",
+				aiCardMode: "off",
+			};
+			graph.setSearchOptions(true, [], paused, 2);
+			assert(
+				bound("blink|bge", "bge", "") &&
+					!firstRole.disabled &&
+					!secondRole.disabled,
+				"turning off search hid the controls needed to turn it back on",
+			);
+			firstRole.click();
+			secondRole.click();
+			assert(
+				requests.slice(-2).join("|") ===
+					"aiSearchMode=semantic|aiCardMode=manual",
+				"the search badges forgot the chosen modes",
+			);
+			graph.setSettingsState(true, true);
+			const pending = requests.length;
+			firstRole.click();
+			secondRole.click();
+			assert(
+				firstRole.disabled &&
+					secondRole.disabled &&
+					requests.length === pending,
+				"search badges bypassed the settings lock",
+			);
+			graph.setSettingsState(true, false);
+			graph.setSearchOptions(true, [], paused, 3);
+			firstRole.click();
+			secondRole.click();
+			assert(
+				requests.slice(pending).join("|") ===
+					"aiSearchMode=hybrid|aiCardMode=auto",
+				"a different settings scope inherited the previous scope's modes",
+			);
+			graph.setSearchOptions(true, [], {
+				...defaultAiSearch,
+				aiCardMode: "off",
+			});
+			assert(
+				stable() &&
+					searchShows("blink") &&
+					roleStates("blink", "aiRoleEnabled") &&
+					roleStates("bge", "aiSearchOff") &&
+					!locked() &&
+					propertyStatus("bge", "aiPropChosen") &&
+					modelStatus(bge) === t("aiEnabled"),
+				"disabling the card looked like an installation change",
+			);
+			assert(
+				!cardMode.disabled &&
+					cardMode.value === "off" &&
+					!cardMode.closest(".gg-ai-card-settings").hidden,
+				"missing BGE recovery in search",
+			);
+			const beforeCard = requests.length;
+			cardMode.value = "auto";
+			cardMode.dispatchEvent(new Event("change"));
+			assert(
+				requests.slice(beforeCard).join("|") === "aiCardMode=auto" &&
+					searchShows("blink"),
+				"restoring BGE changed another setting or anticipated confirmation",
+			);
+			for (const [mode, text, cards, expected] of [
+				["textOnly", true, "auto", "bge"],
+				["textOnly", true, "off", ""],
+				["semantic", true, "off", "blink"],
+				["semantic", true, "manual", "blink|bge"],
+				["hybrid", false, "auto", ""],
+			]) {
+				graph.setSearchOptions(text, [], {
+					...defaultAiSearch,
+					aiSearchMode: mode,
+					aiCardMode: cards,
+				});
+				assert(
+					bound("blink|bge", "bge", expected) &&
+						firstRole.disabled === !text &&
+						secondRole.disabled === !text &&
+						panel.querySelector(".gg-ai-exact-row").hidden,
+					"search and property summaries diverged for " +
+						[mode, text, cards],
+				);
+			}
+			graph.setSearchOptions(true, [], defaultAiSearch);
+			assert(
+				stable() &&
+					roleStates("bge", "aiRoleEnabled") &&
+					secondRole.offsetTop === rowY,
+				"restoring search changed role descriptions or placement",
+			);
+			propsTab.click();
+			picker.value = "blink";
+			picker.dispatchEvent(new Event("change"));
+			assert(
+				requests.at(-1) === "properties=blink" &&
+					bound("blink|bge", "bge"),
+				"an unconfirmed assignment changed the badge or selector",
+			);
+			modelsAi.publish("blink");
+			assert(
+				bound("blink|bge", "blink") &&
+					modelStatus(bge) === t("aiEnabled") &&
+					modelStatus(blink) === t("aiEnabled"),
+				"assigning features changed the enabled status of a model",
+			);
+			picker.value = "bge";
+			picker.dispatchEvent(new Event("change"));
+			assert(
+				requests.at(-1) === "properties=bge" &&
+					bound("blink|bge", "blink"),
+				"the property badge should allow switching back without anticipating confirmation",
+			);
+			modelsAi.publish("bge");
+			assert(
+				bound("blink|bge", "bge") &&
+					stable() &&
+					roleStates("blink", "aiRoleEnabled") &&
+					roleStates("bge", "aiRoleEnabled"),
+				"switching property models changed search or unrelated text",
+			);
+			panel.querySelector(".gg-prop-head input").click();
+			panel
+				.querySelector(".gg-prop-editor > .gg-prop-footer button")
+				.click();
+			assert(
+				locked() && picker.parentElement.hidden,
+				"generating suggestions must lock the property selector",
+			);
+			panel.querySelector(".gg-prop-done .gg-prop-cancel").click();
+			assert(
+				!locked() &&
+					!picker.parentElement.hidden &&
+					bound("blink|bge", "bge"),
+				"cancelling generation must restore the property selector",
+			);
+			searchTab.click();
+			modelsAi.publish("blink");
+			const badge = host.querySelector(".gg-task-badge");
+			const spinner = badge.querySelector(".gg-task-spinner");
+			const retry = (model) =>
+				badge.querySelector(
+					'.gg-task-action[data-model="' + model + '"]:not([hidden])',
+				);
+			const geometry = () =>
+				[
+					...panel.querySelectorAll(
+						".gg-ai-heading,.gg-ai-emblem,.gg-panel-close,.gg-ai-tabs",
+					),
+					firstRole,
+					secondRole,
+				]
+					.map((el) => {
+						const { x, y, width, height } =
+							el.getBoundingClientRect();
+						return [x, y, width, height].join();
+					})
+					.join("|");
+			const originalWidth = host.style.width;
+			catalog.blink.index = "ready";
+			catalog.bge.index = "idle";
+			modelsAi.publish();
+			assert(
+				showsStatus("taskModelsEnabled"),
+				"an unconfirmed model was announced as ready",
+			);
+			catalog.bge.index = "ready";
+			modelsAi.publish();
+			for (const width of [originalWidth, "388px"]) {
+				host.style.width = width;
+				const idle = geometry();
+				assert(
+					showsStatus("taskModelsReady"),
+					"missing readiness summary at " + width,
+				);
+				catalog.bge.index = "preparing";
+				modelsAi.publish();
+				await new Promise((resolve) => setTimeout(resolve, 550));
+				assert(
+					badge.checkVisibility() &&
+						spinner.checkVisibility() &&
+						badge.title.includes(t("aiPreparingIndex")) &&
+						geometry() === idle,
+					"preparation moved the title, tabs or rows at " + width,
+				);
+				catalog.bge.index = { done: 2, total: 71 };
+				modelsAi.publish();
+				assert(
+					badge.textContent.includes("2/71") &&
+						badge.innerText.includes(t("taskDeepSearch")) &&
+						spinner.checkVisibility() &&
+						!roles.querySelector("progress,.gg-ai-role-status"),
+					"progress inside a model row or missing header count",
+				);
+				badge.click();
+				assert(
+					!badge.matches("button,[aria-expanded],[aria-controls]") &&
+						badge.tabIndex < 0 &&
+						!host.querySelector(".gg-task-details") &&
+						!badge.querySelector("progress,button:not([hidden])") &&
+						badge.title.includes(t("taskFastReady")) &&
+						geometry() === idle,
+					"task status opened a menu or lost model information",
+				);
+				await graph.setLayoutBalance(width === originalWidth ? 30 : 40);
+				assert(
+					panel.contains(badge) &&
+						spinner.checkVisibility() &&
+						geometry() === idle,
+					"short layout displaced the AI status",
+				);
+				catalog.bge.index = { done: 12345, total: 20000 };
+				modelsAi.publish();
+				assert(
+					badge.textContent.includes("61%") &&
+						badge.title.includes("12345") &&
+						geometry() === idle,
+					"large index counts lost precision or moved the title",
+				);
+				catalog.blink.index = { done: 3, total: 7 };
+				modelsAi.publish();
+				assert(
+					spinner.checkVisibility() &&
+						badge.innerText.includes(t("taskBothSearch")) &&
+						!badge.innerText.includes("%") &&
+						badge.title.includes(
+							t("aiIndexing", { done: 3, total: 7 }),
+						) &&
+						badge.title.includes("12345") &&
+						geometry() === idle,
+					"overlapping indexes merged or moved rows",
+				);
+				catalog.bge.index = catalog.blink.index = "ready";
+				modelsAi.publish();
+				assert(
+					badge.hidden &&
+						showsStatus("taskModelsReady") &&
+						geometry() === idle,
+					"idle header changed after completion",
+				);
+			}
+			host.style.width = originalWidth;
+			const aiToggle = host.querySelector(".gg-ai-toggle");
+			modelsAi.activity("warm");
+			await new Promise((resolve) => setTimeout(resolve, 550));
+			assert(
+				badge.checkVisibility() &&
+					badge.title.includes(t("aiWarmQuotes")),
+				"ready search lost quote preparation",
+			);
+			aiToggle.click();
+			assert(
+				badge.hidden && aiToggle.title.includes(t("aiWarmQuotes")),
+				"background quote preparation should only use the brain",
+			);
+			modelsAi.activity("idle");
+			catalog.bge.index = { done: 2, total: 71 };
+			modelsAi.publish();
+			assert(badge.hidden, "short background work flashed on the board");
+			transferActivity(true, false);
+			await new Promise((resolve) => setTimeout(resolve, 2050));
+			const dock = host.querySelector(".gg-task-dock");
+			assert(
+				dock.contains(badge) &&
+					badge.checkVisibility() &&
+					badge.textContent.includes(t("taskImport")) &&
+					badge.title.includes(
+						t("aiIndexing", { done: 2, total: 71 }),
+					) &&
+					spinner.checkVisibility(),
+				"long transfer and indexing did not share the dock",
+			);
+			aiToggle.click();
+			assert(
+				dock.contains(badge) &&
+					panel.getBoundingClientRect().bottom <=
+						badge.getBoundingClientRect().top,
+				"board activity covered the AI panel",
+			);
+			transferActivity(false, false);
+			assert(
+				panel.contains(badge) &&
+					badge.checkVisibility() &&
+					badge.textContent.includes("2/71"),
+				"transfer completion suppressed active search work",
+			);
+			catalog.bge.index = "failed";
+			catalog.blink.index = { done: 3, total: 7 };
+			modelsAi.publish();
+			aiToggle.click();
+			assert(
+				host.querySelector(".gg-task-dock").contains(badge) &&
+					badge.checkVisibility() &&
+					aiToggle.classList.contains("has-task-error"),
+				"failure vanished when closing AI",
+			);
+			aiToggle.click();
+			modelsTab.click();
+			assert(
+				!spinner.checkVisibility() &&
+					badge.title.includes(
+						t("aiIndexing", { done: 3, total: 7 }),
+					) &&
+					!retry("blink") &&
+					retry("bge")?.checkVisibility() &&
+					badge.title.includes(t("aiIndexError")),
+				"model progress and errors should stay separate",
+			);
+			assert(
+				stable() &&
+					roleStates("bge", "aiSearchOff") &&
+					searchShows("blink") &&
+					!cardMode.disabled &&
+					!cardMode.closest(".gg-ai-card-settings").hidden,
+				"failed index looked active or hid card preferences",
+			);
+			retry("bge").click();
+			assert(
+				requests.at(-1) === "retry=bge",
+				"retry targeted the wrong model",
+			);
+			catalog.bge.index = "partial";
+			catalog.bge.coverage = { done: 64, total: 65, missing: 1 };
+			modelsAi.publish();
+			const recover = retry("bge");
+			assert(
+				searchShows("blink|bge") &&
+					recover?.checkVisibility() &&
+					badge.title.includes("64"),
+				"partial BGE lost coverage or retry",
+			);
+			recover.click();
+			assert(
+				requests.at(-1) === "retry=bge",
+				"partial retry targeted the wrong model",
+			);
+			catalog.blink.index = "ready";
+			delete catalog.bge.coverage;
+			for (const index of ["partial", "off", "ready"]) {
+				catalog.bge.index = index;
+				modelsAi.publish();
+				assert(
+					searchShows(index === "ready" ? "blink|bge" : "blink"),
+					"stale search controls after index transition to " + index,
+				);
+			}
+			bge.querySelector(".gg-ai-model-toggle").click();
+			assert(requests.at(-1) === "bge=false", "disabled the wrong model");
+			catalog.bge = { phase: "disabled", id: "two" };
+			modelsAi.publish();
+			assert(
+				modelStatus(bge) === t("aiDisabled") &&
+					showsStatus("taskModelReady") &&
+					modelStatus(blink) === t("aiEnabled") &&
+					bound("blink|bge", "blink", "blink") &&
+					cardMode.disabled &&
+					cardMode.closest(".gg-ai-card-settings").hidden &&
+					locked() &&
+					stable() &&
+					roleStates("blink", "aiRoleEnabled") &&
+					roleStates("bge", "aiRoleDisabled") &&
+					propertyStatus("bge", "aiRoleDisabled"),
+				"disabling BGE-M3 did not update its status and the property selector",
+			);
+			bge.querySelector(".gg-ai-model-toggle").click();
+			assert(requests.at(-1) === "bge=true", "enabled the wrong model");
+			catalog.bge = { phase: "enabled", id: "two" };
+			modelsAi.publish("bge");
+			const remove = bge.querySelector(".gg-ai-remove");
+			remove.click();
+			assert(
+				!bge.querySelector(".gg-ai-warning").hidden &&
+					blink.querySelector(".gg-ai-warning").hidden,
+				"removal warning shown on the wrong model",
+			);
+			pressKey(panel.querySelector(".gg-ai-cancel"), "Escape");
+			assert(
+				document.activeElement === remove &&
+					requests.at(-1) === "bge=true",
+				"cancelled removal lost focus or affected the model",
+			);
+			remove.click();
+			bge.querySelector(".gg-ai-danger").click();
+			assert(
+				requests.at(-1) === "remove=two",
+				"removing BGE-M3 targeted another installation",
+			);
+			catalog.bge = { phase: "initial" };
+			modelsAi.publish();
+			assert(
+				bound("blink", "blink") &&
+					!bgePick.hidden &&
+					modelStatus(blink) === t("aiEnabled") &&
+					install.disabled,
+				"removal did not update the picker, badges and model cards",
+			);
+			bgePick.click();
+			assert(
+				install.textContent.includes(size(MODEL_BUNDLES.bge.size)),
+				"wrong BGE size",
+			);
+			install.click();
+			assert(requests.at(-1) === "bge", "BGE installed another bundle");
+			catalog.bge = { phase: "enabled", id: "three" };
+			modelsAi.publish("bge");
+			assert(
+				bound("blink|bge", "bge") &&
+					modelStatus(bge) === t("aiEnabled"),
+				"BGE property assignment",
+			);
+			catalog.bge = { phase: "disabled", id: "three" };
+			modelsAi.publish("blink");
+			assert(
+				bound("blink|bge", "blink", "blink") &&
+					modelStatus(bge) === t("aiDisabled"),
+				"stale BGE assignment after disable",
+			);
+			catalog.blink = { phase: "disabled", id: "one" };
+			modelsAi.publish();
+			assert(
+				stable() &&
+					showsStatus("taskModelsDisabled") &&
+					searchShows("") &&
+					roles.parentElement.querySelector("p").textContent ===
+						t("aiNeedModelTab") &&
+					firstRole.disabled &&
+					secondRole.disabled &&
+					roleStates("blink", "aiRoleDisabled") &&
+					roleStates("bge", "aiRoleDisabled") &&
+					locked() &&
+					picker.hidden &&
+					picker.selectedIndex === -1,
+				"disabling the last model changed unrelated text",
+			);
+		},
+		undefined,
+		{
+			ai: modelsAi,
+			subscribeTransfers(listener) {
+				transferActivity = listener;
+				return () => {
+					transferActivity = undefined;
+				};
+			},
+			changeAiSearch(patch) {
+				for (const [field, value] of Object.entries(patch)) {
+					requests.push(field + "=" + value);
+				}
+			},
+		},
+	);
+	const draftAi = {
+		...modelsAi,
+		generateProperties(options, signal) {
+			this.last = { options, signal };
+			return previewProperties(options);
+		},
+	};
+	await checkGraph(
+		"Property drafts keep the language and protect their installation through review",
+		async ({ host }) => {
+			const el = (selector) => host.querySelector(selector);
+			catalog.blink = { phase: "enabled", id: "fast" };
+			catalog.bge = { phase: "enabled", id: "deep" };
+			draftAi.publish("blink");
+			el(".gg-ai-toggle").click();
+			const [, props, models] = host.querySelectorAll(".gg-ai-tab");
+			props.click();
+			const language = el(".gg-prop-form select");
+			language.value = "ru";
+			language.dispatchEvent(new Event("change"));
+			el(".gg-prop-head input").click();
+			models.click();
+			draftAi.publish("bge");
+			draftAi.publish("blink");
+			const generate = el(".gg-prop-editor > .gg-prop-footer button");
+			const fast = el('.gg-ai-entry[data-model="blink"]');
+			const deep = el('.gg-ai-entry[data-model="bge"]');
+			const toggle = (card) => card.querySelector(".gg-ai-model-toggle");
+			const remove = (card) => card.querySelector(".gg-ai-remove");
+			remove(fast).click();
+			const confirm = el(".gg-ai-danger");
+			const before = requests.length;
+			// A delayed action can start while an earlier confirmation is still open.
+			generate.click();
+			confirm.dispatchEvent(new Event("click"));
+			assert(
+				draftAi.last.options.language === "ru" &&
+					confirm.disabled &&
+					requests.length === before,
+				"the model transition reset the language or allowed a stale removal",
+			);
+			el(".gg-ai-cancel").click();
+			const checkLocked = () => {
+				const count = requests.length;
+				toggle(deep).click();
+				remove(deep).click();
+				assert(
+					requests.length === count &&
+						toggle(deep).getAttribute("aria-disabled") === "true" &&
+						remove(deep).disabled &&
+						el("select.gg-ai-property-roles").disabled &&
+						toggle(fast).getAttribute("aria-disabled") ===
+							"false" &&
+						!remove(fast).disabled,
+					"only the installation in use must be protected",
+				);
+			};
+			el(".gg-ai-panel .gg-panel-close").click();
+			assert(
+				!draftAi.last.signal.aborted && el(".gg-ai-panel").hidden,
+				"closing AI stopped property analysis",
+			);
+			catalog.blink = { phase: "enabled", id: "replacement" };
+			draftAi.publish("blink");
+			await new Promise(requestAnimationFrame);
+			el(".gg-ai-toggle").click();
+			assert(
+				draftAi.last.signal.aborted &&
+					el(".gg-prop-review").hidden &&
+					el(".gg-ai-body > [role=status]:not([hidden])")
+						?.textContent,
+				"external replacement left a stale calculation or silently reset the draft",
+			);
+			draftAi.publish("bge");
+			props.click();
+			el(".gg-prop-discover").click();
+			models.click();
+			checkLocked();
+			await new Promise(requestAnimationFrame);
+			props.click();
+			const member = el(".gg-topic-member input");
+			member.click();
+			el(".gg-settings-toggle").click();
+			assert(el(".gg-ai-panel").hidden, "settings did not replace AI");
+			el(".gg-ai-toggle").click();
+			assert(
+				member.checkVisibility() && member.checked,
+				"switching panels lost the topic selection",
+			);
+			models.click();
+			checkLocked();
+			toggle(fast).click();
+			assert(
+				requests.at(-1) === "blink=false",
+				"unrelated model is locked",
+			);
+			catalog.blink = { phase: "disabled", id: "replacement" };
+			draftAi.publish("bge");
+			props.click();
+			assert(
+				member.isConnected && member.checked,
+				"switching tabs or Blink lost the draft",
+			);
+			el(".gg-prop-review .gg-prop-primary:not([hidden])").click();
+			await new Promise(requestAnimationFrame);
+			models.click();
+			checkLocked();
+			props.click();
+			assert(
+				el(".gg-prop-path") && language.value === "ru",
+				"review or language lost on return",
+			);
+			el(".gg-prop-review .gg-prop-cancel").click();
+			generate.click();
+			el(".gg-ai-toggle").click();
+			el(".gg-ai-toggle").click();
+			el(".gg-prop-done .gg-prop-cancel").click();
+			await new Promise(requestAnimationFrame);
+			assert(
+				draftAi.last.signal.aborted && el(".gg-prop-review").hidden,
+				"Stop after reopening allowed a late preview",
+			);
+			models.click();
+			assert(
+				!remove(deep).disabled &&
+					toggle(deep).getAttribute("aria-disabled") === "false",
+				"cancelling review left model controls locked",
+			);
+		},
+		undefined,
+		{ ai: draftAi },
+	);
 	await checkGraph(
 		"AI drives installation independently of dropdown visibility and preserves the query",
-		({ host }) => {
+		async ({ host }) => {
 			const button = host.querySelector(".gg-ai-toggle");
 			const panel = host.querySelector(".gg-ai-panel");
 			const input = host.querySelector(".gg-search");
@@ -1497,6 +3084,20 @@ export async function runControls({ check, checkGraph }) {
 			const install = panel.querySelector(".gg-ai-primary");
 			const [search, properties, models] =
 				panel.querySelectorAll('[role="tab"]');
+			const checkAssignments = (expected) => {
+				const field = panel.querySelector(
+					".gg-ai-properties select.gg-ai-property-roles",
+				);
+				assert(
+					field.disabled &&
+						(field.selectedOptions[0]?.getAttribute("aria-label") ??
+							"") === expected &&
+						(field.querySelector("span.gg-ai-role:not([hidden])")
+							?.title ?? "") === expected,
+					"incorrect single-model bindings during " +
+						panel.dataset.state,
+				);
+			};
 			const locked = () =>
 				search.disabled &&
 				properties.disabled &&
@@ -1506,6 +3107,7 @@ export async function runControls({ check, checkGraph }) {
 				locked() && document.activeElement === models,
 				"missing model did not lock feature tabs",
 			);
+			checkAssignments("");
 			pressKey(models, "Home");
 			assert(
 				locked() && document.activeElement === models,
@@ -1523,32 +3125,38 @@ export async function runControls({ check, checkGraph }) {
 			install.click();
 			button.click();
 			button.click();
+			const status = panel.querySelector(".gg-task-badge");
 			assert(
 				locked() &&
-					panel.querySelector(".gg-ai-models progress").position ===
-						0.5,
+					status.innerText.includes("50%") &&
+					status.querySelector(".gg-task-spinner").checkVisibility(),
 				"actual progress lost on reopen",
 			);
-			const meter = panel.querySelector(".gg-ai-models progress");
-			assert(
-				meter.offsetHeight >= 10 &&
-					getComputedStyle(meter).appearance === "none",
-				"AI progress reverted to a thin native track",
-			);
+			checkAssignments("");
 			panel.querySelector(".gg-ai-cancel").click();
 			assert(!install.hidden, "cannot retry after cancellation");
 			install.click();
+			ai.emit({ phase: "verifying", remote: true });
+			await new Promise((resolve) => setTimeout(resolve, 550));
+			assert(
+				panel.querySelector(".gg-ai-cancel").hidden &&
+					!host.querySelector(".gg-task-action:not([hidden])"),
+				"other window's installation could be cancelled",
+			);
 			ai.emit({ phase: "verifying" });
 			assert(
-				!panel.querySelector(".gg-ai-cancel").hidden,
+				panel.querySelector(".gg-ai-cancel").checkVisibility(),
 				"cannot cancel verification",
 			);
 			ai.emit({ phase: "saving" });
 			assert(
-				panel.querySelector(".gg-ai-cancel").hidden,
-				"cancel allowed during commit",
+				panel.querySelector(".gg-ai-cancel").hidden &&
+					!host.querySelector(".gg-task-action:not([hidden])") &&
+					status.querySelector(".gg-task-counter").hidden,
+				"cancel or percentage offered during commit",
 			);
 			ai.setEnabled(true);
+			checkAssignments(defaultModels.search.name);
 			assert(
 				!search.disabled &&
 					!properties.disabled &&
@@ -1574,13 +3182,14 @@ export async function runControls({ check, checkGraph }) {
 				...panel.querySelectorAll(
 					".gg-ai-settings :is(select, input, [role=switch])",
 				),
-			];
+			].filter((field) => !field.closest(".gg-ai-card-settings[hidden]"));
 			assert(
-				fields.length === 4 && fields.every((field) => !field.disabled),
+				fields.length === 2 && fields.every((field) => !field.disabled),
 				"search controls not ready",
 			);
 			toggle.focus();
 			toggle.click();
+			checkAssignments("");
 			assert(
 				panel.dataset.state === "disabled" &&
 					fields.every((field) => field.disabled) &&
@@ -1593,6 +3202,7 @@ export async function runControls({ check, checkGraph }) {
 				"disabling replaced the toggle or moved focus to Remove",
 			);
 			toggle.click();
+			checkAssignments(defaultModels.search.name);
 			assert(
 				panel.dataset.state === "enabled" &&
 					fields.every((field) => !field.disabled),
@@ -1607,6 +3217,7 @@ export async function runControls({ check, checkGraph }) {
 			ai.setEnabled(true);
 			panel.querySelector(".gg-ai-remove").click();
 			panel.querySelector(".gg-ai-danger").click();
+			checkAssignments("");
 			assert(
 				locked() && !install.hidden && input.value === "one",
 				"remove affected search or left model installed",
@@ -1615,11 +3226,13 @@ export async function runControls({ check, checkGraph }) {
 			search.click();
 			panel.querySelector(".gg-aiMode").focus();
 			ai.emit({ phase: "removing" });
+			checkAssignments("");
 			assert(
 				locked() && document.activeElement === models,
 				"remote removal stranded focus in hidden search",
 			);
 			ai.emit({ phase: "damaged", id: "broken" });
+			checkAssignments("");
 			assert(
 				locked() && !install.hidden,
 				"damaged model did not offer repair",

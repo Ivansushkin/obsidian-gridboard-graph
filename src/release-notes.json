@@ -1,66 +1,76 @@
 {
-	"version": "1.9.0",
+	"version": "1.10.0",
 	"en": [
 		{
-			"title": "Suggestions for tags and type (Beta)",
+			"title": "Quotes from your notes",
 			"points": [
-				"Open AI → Properties. Blink checks all Markdown notes in this vault locally, including notes excluded from search.",
-				"Reuse values from your vault, supply a list or allow new suggestions. Grid Board keeps existing tags and fills only empty type fields.",
-				"Review the suggestions and choose Apply. You can undo the changes before choosing Done."
+				"Install BGE-M3 Q8 in AI → Models to find quotes. Blink is optional.",
+				"The “By meaning” card can show a loose match even when the list is empty. Click the quote to open the note.",
+				"Quotes appear automatically by default. In “On demand” mode, click “Search by meaning” in the results."
 			]
 		},
 		{
-			"title": "How Grid Board chooses values",
+			"title": "Search settings",
 			"points": [
-				"A checklist and an estimate can both get #renovation. Grid Board considers tags on similar notes and filters out near duplicates.",
-				"For type, checkboxes suggest a checklist. Prices and a total suggest an estimate. If the scores are too close, the field stays empty."
+				"In AI → Search, toggle Blink and BGE separately. Your model for note properties stays the same.",
+				"“AI influence” and “Strictness” were removed. If you used 0% influence, choose “Text only” to skip Blink. Turn off the card to skip BGE too.",
+				"Blink lists weaker matches last. In “Text and meaning”, it gives semantic matches more weight for questions.",
+				"With “Prefer exact matches” on, a single #tag or a unique alias can bring a note to the top if no title matches exactly."
 			]
 		},
 		{
-			"title": "Properties on the board",
+			"title": "Tags and topics",
 			"points": [
-				"Use the properties button under a folder name to change just that folder’s cards. The global switch resets all folder choices.",
-				"Property names keep their spelling from Obsidian when you switch interface languages."
+				"Choose Blink or BGE in AI → Properties. Tags now come from your vault, your list and the note itself. The built-in topic catalog is gone.",
+				"When new tags are allowed, “Find new topics” groups untagged notes by content.",
+				"With a custom list, use “Choose notes for a tag” even if no note uses that tag yet.",
+				"Expand a note in the preview to see why a tag was suggested. Select tags marked “Review” individually.",
+				"The default limit is six distinct tags per note. Four tags in properties or text leave room for two more."
 			]
 		},
 		{
-			"title": "Changes to search",
+			"title": "Background tasks",
 			"points": [
-				"Blink can find a long note from a single passage. Text search favors nearby words and recognizes swapped letters in longer words.",
-				"In Text and meaning, exact title matches stay at the top by default. Related notes can still appear below them.",
-				"Reorder only and When no matches now default to Text only. To use Blink again, choose AI → Search → Text and meaning."
+				"Search indexes rebuild after the update. If indexing fails, retry just the affected model.",
+				"Downloads, indexing and property updates continue with the AI panel closed. Track progress at the bottom of the board.",
+				"Reopen AI on the same board to review or undo changes. Undo is available until you select “Done” or close the board."
 			]
 		}
 	],
 	"ru": [
 		{
-			"title": "Подбор значений tags и type (Beta)",
+			"title": "Цитаты из заметок",
 			"points": [
-				"Откройте AI → Свойства. Blink локально проверит все Markdown-заметки хранилища, включая исключённые из поиска.",
-				"Выберите значения из хранилища, задайте список или разрешите новые варианты. Прежние теги и заполненное поле type сохранятся.",
-				"Проверьте предложения и нажмите «Применить». Изменения можно отменить, пока вы не нажали «Готово»."
+				"Установите BGE-M3 Q8 в AI → Модели для поиска цитат. Blink для этого не нужна.",
+				"Даже при пустом списке карточка «По смыслу» может показать слабое совпадение. Нажмите на цитату, чтобы открыть заметку.",
+				"По умолчанию цитаты появляются автоматически. В режиме «По запросу» нажмите «Искать по смыслу» в результатах."
 			]
 		},
 		{
-			"title": "Как Grid Board выбирает значения",
+			"title": "Настройки поиска",
 			"points": [
-				"Смета и чек-лист могут получить общий тег #ремонт. Grid Board учитывает теги похожих заметок и отсеивает близкие по смыслу повторы.",
-				"Для type важна структура. Флажки в списке указывают на чек-лист, а цены и итоговая сумма — на смету. При близких оценках поле останется пустым."
+				"В AI → Поиск включайте Blink и BGE по отдельности. Модель для подбора свойств при этом не меняется.",
+				"Настройки «Влияние AI» и «Строгость поиска» убрали. Для поиска без Blink выберите «Только по тексту» вместо 0 %. Чтобы отключить и BGE, выключите карточку.",
+				"Blink показывает слабые совпадения в конце списка. В режиме «По тексту и смыслу» для вопросов растёт вес смысловых совпадений.",
+				"Включите «Приоритет точных совпадений». Если точного названия нет, запрос по одному #тегу или уникальному псевдониму может вывести заметку на первое место."
 			]
 		},
 		{
-			"title": "Свойства на доске",
+			"title": "Теги и темы",
 			"points": [
-				"Под названием папки можно включить свойства только для её карточек. Общий переключатель сбрасывает выбор для всех папок.",
-				"Имена свойств остаются такими же, как в Obsidian, даже при смене языка интерфейса."
+				"В AI → Свойства выберите Blink или BGE. Встроенный каталог тем убрали. Плагин учитывает теги хранилища, ваш список и текст заметки.",
+				"Если разрешены новые теги, нажмите «Найти новые темы». Плагин сгруппирует заметки без тегов по содержанию.",
+				"Кнопка «Выбрать заметки для тега» позволяет назначить тег из своего списка, даже если его ещё нет в хранилище.",
+				"Раскройте заметку в предпросмотре, чтобы узнать, почему предложен тег. Теги с пометкой «Проверить» выбирайте по отдельности.",
+				"Лимит по умолчанию — шесть разных тегов на заметку. Четыре тега в свойствах или тексте оставляют место ещё для двух."
 			]
 		},
 		{
-			"title": "Что изменилось в поиске",
+			"title": "Фоновые задачи",
 			"points": [
-				"Blink может найти длинную заметку по одному отрывку. Текстовый поиск учитывает близость слов и распознаёт перестановку соседних букв.",
-				"В режиме «По тексту и смыслу» точные совпадения названий по умолчанию идут первыми. Похожие заметки остаются в выдаче.",
-				"После обновления «Только сортировка» и «Если ничего не найдено» перейдут в «Только по тексту». Чтобы вернуть Blink, выберите AI → Поиск → По тексту и смыслу."
+				"После обновления плагин перестроит поисковые индексы. При сбое можно повторить индексацию для одной модели.",
+				"Загрузка моделей, индексация, подбор и запись свойств продолжаются при закрытой панели AI. Ход работы виден внизу доски.",
+				"Откройте AI на той же доске, чтобы проверить или отменить изменения. Отмена доступна до нажатия «Готово» или закрытия доски."
 			]
 		}
 	]

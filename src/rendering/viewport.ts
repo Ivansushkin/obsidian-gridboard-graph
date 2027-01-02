@@ -109,7 +109,7 @@ export class GraphViewport {
 		const padding = Math.min(6, viewport.width / 4, viewport.height / 4);
 		let areas: ScreenBounds[] = [insetBounds(viewport, padding)];
 		const overlays = this.controls.overlay.querySelectorAll(
-			".gg-search-panel, .gg-quick-actions-panel, .gg-settings-toggle, .gg-zoom-controls, .gg-panel:not([hidden])",
+			".gg-search-panel, .gg-quick-actions-panel, .gg-settings-toggle, .gg-zoom-controls, .gg-panel:not([hidden]), .gg-task-dock:not([hidden])",
 		);
 		for (const overlay of overlays) {
 			const box = overlay.getBoundingClientRect();

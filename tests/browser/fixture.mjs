@@ -1,5 +1,10 @@
 import { GraphRenderer } from "../../src/renderer.ts";
 import { getTranslator } from "../../src/i18n.ts";
+
+export function readyModels(...keys) {
+	return (key) => (keys.includes(key) ? "ready" : "off");
+}
+
 export async function settle(target) {
 	const start = performance.now();
 	while (

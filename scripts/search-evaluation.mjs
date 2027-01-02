@@ -25,16 +25,78 @@ const grade = (c, path) =>
 const relevant = (c) => [...c.targets, ...c.related];
 const decimal = (n) => n.toFixed(3).replace(".", ",");
 
+/** Offline fixtures store searchable fields instead of raw Markdown. Give them stable UTF-16 offsets. */
+function project(doc) {
+	let body = "";
+	const fields = doc.fields.map((field) => {
+		const offset = body.length;
+		body += field.text + "\n";
+		return { ...field, offset };
+	});
+	return { body, projected: { ...doc, fields } };
+}
+
+/** Project each used document once per corpus. Keep original fields for diagnostics. */
+export function excerptSources(docs) {
+	return new Map(docs.map((doc) => [doc.path, { doc }]));
+}
+
+/** Only lexical matches and the same model passage can be shared across modes. */
+export function queryExcerpts(api, encoder, sources, query, terms, textHits) {
+	const paths = new Set(textHits.map((hit) => hit.path));
+	const snippets = new Map();
+	const anchors = new WeakMap();
+	function firstExcerpt(hit, reason, refine) {
+		const source = sources.get(hit.path);
+		const { body, projected } = (source.projection ??= project(source.doc));
+		if (paths.has(hit.path) && !snippets.has(hit.path)) {
+			snippets.set(hit.path, api.searchMatches(terms, projected));
+		}
+		const text = snippets.get(hit.path) ?? [];
+		if (reason && !anchors.has(reason)) {
+			anchors.set(
+				reason,
+				api.bestExcerpt(encoder, projected, query, reason.passage),
+			);
+		}
+		const {
+			matches,
+			semantic,
+			anchor,
+			refine: eligible,
+		} = api.prepareHybridExcerpt(
+			query,
+			terms,
+			hit,
+			text,
+			reason,
+			anchors.get(reason),
+			body,
+		);
+		const first = matches[0]?.text ?? "";
+		const span =
+			refine && eligible
+				? api.selectSearchExcerpt(encoder, projected, query, anchor)
+				: undefined;
+		const excerpt = span
+			? (api.promoteExcerpt(matches, span, body, !!reason)[0]?.text ??
+				first)
+			: first;
+		return { excerpt, semanticExcerpt: semantic?.text };
+	}
+	return { firstExcerpt, paths };
+}
+
 /** Reproduce the renderer's order of excerpts without filesystem or UI access. */
 function evaluate({ api, encoder, features }, lexical, name, { docs, cases }) {
 	const search = lexical(api, docs);
-	const map = new Map(docs.map((doc) => [doc.path, doc]));
+	const sources = excerptSources(docs);
 	const vectors = docs
 		.filter((doc) => api.isSemanticFile(doc.path, doc.kind === "file"))
 		.map((doc) => ({ path: doc.path, stamp: "", ...features(doc) }));
 	const byPath = new Map(vectors.map((v) => [v.path, v]));
 	const ids = new Set();
-	if (map.size !== docs.length) {
+	if (sources.size !== docs.length) {
 		throw new Error("Duplicate synthetic document");
 	}
 	const rows = cases.map(
@@ -52,30 +114,45 @@ function evaluate({ api, encoder, features }, lexical, name, { docs, cases }) {
 			if (
 				ids.has(id) ||
 				new Set(labels).size !== labels.length ||
-				labels.some((p) => !map.has(p)) ||
+				labels.some((p) => !sources.has(p)) ||
 				targets.some(
 					(p) =>
 						excerpt &&
-						![p, ...map.get(p).fields.map((f) => f.text)].some(
-							(t) => t.includes(excerpt),
-						),
+						![
+							p,
+							...sources.get(p).doc.fields.map((f) => f.text),
+						].some((t) => t.includes(excerpt)),
 				)
 			) {
 				throw new Error("Invalid synthetic labels: " + id);
 			}
 			ids.add(id);
 			const terms = api.parseQuery(query);
-			const { raw, text } = search(terms);
+			const { raw, text, allowed } = search(terms, query);
 			const v = api.allowSemantic(query, terms, api.defaultAiSearch)
 				? encoder.encode(query, "query")
 				: undefined;
 			const candidates = api.rankSemantic(v, vectors);
-			const snippets = new Map(
-				text.map((h) => [
-					h.path,
-					api.searchMatches(terms, map.get(h.path)),
-				]),
+			const { firstExcerpt, paths } = queryExcerpts(
+				api,
+				encoder,
+				sources,
+				query,
+				terms,
+				text,
 			);
+			// Projected offsets can change deduplication. Judge availability on the original fields.
+			const snippets = new Map();
+			if (excerpt) {
+				for (const path of targets) {
+					if (paths.has(path)) {
+						snippets.set(
+							path,
+							api.searchMatches(terms, sources.get(path).doc),
+						);
+					}
+				}
+			}
 			const results = {};
 			for (const mode of Object.keys(modes)) {
 				const options = {
@@ -83,41 +160,31 @@ function evaluate({ api, encoder, features }, lexical, name, { docs, cases }) {
 					aiSearchMode: mode === "text" ? "textOnly" : mode,
 				};
 				const use = api.allowSemantic(query, terms, options);
+				const hybrid = use && options.aiSearchMode === "hybrid";
 				const merged = use
-					? api.mergeHits(query, text, candidates, options)
+					? api.mergeHits(
+							query,
+							text,
+							candidates,
+							options,
+							hybrid ? allowed : undefined,
+						)
 					: { hits: text, reasons: new Map() };
-				const hits = merged.hits.map((hit) => {
+				const hits = merged.hits.map((hit, index) => {
 					const reason = merged.reasons.get(hit);
-					const snippetsForHit = snippets.get(hit.path);
-					const semanticExcerpt = reason
-						? api.bestExcerpt(
-								encoder,
-								map.get(hit.path),
-								query,
-								reason.passage,
-							)
-						: undefined;
+					const hasText = paths.has(hit.path);
 					return {
 						path: hit.path,
 						source: reason
-							? mode === "hybrid" && snippetsForHit
+							? hybrid && hasText
 								? "both"
 								: "semantic"
 							: "text",
-						excerpt:
-							(reason
-								? api.mergeExcerpts(
-										query,
-										snippetsForHit ?? [],
-										{
-											kind: "text",
-											semantic: true,
-											text: semanticExcerpt ?? "",
-											ranges: [],
-										},
-									)
-								: snippetsForHit)?.[0]?.text ?? "",
-						semanticExcerpt,
+						...firstExcerpt(
+							hit,
+							reason,
+							hybrid && index < api.EXCERPT_WINDOW,
+						),
 						similarity: reason?.similarity,
 					};
 				});
@@ -132,7 +199,9 @@ function evaluate({ api, encoder, features }, lexical, name, { docs, cases }) {
 					const lexicalRank = pos(text, path);
 					const candidateRank = use ? pos(candidates, path) : null;
 					const stages = [];
-					if (!position) {
+					if (!position && hybrid && allowed && !allowed.has(path)) {
+						stages.push("нет точного номера");
+					} else if (!position) {
 						if (!use || mode !== "semantic") {
 							stages.push(
 								pos(raw, path)
@@ -145,11 +214,6 @@ function evaluate({ api, encoder, features }, lexical, name, { docs, cases }) {
 								stages.push("нет вектора");
 							} else if (!candidateRank) {
 								stages.push("ниже порога кандидатов");
-							} else if (
-								similarity <
-								api.thresholds[options.aiSearchStrictness]
-							) {
-								stages.push("отсечён строгостью");
 							} else {
 								stages.push(
 									"отсечён при объединении или лимитом",
@@ -166,7 +230,8 @@ function evaluate({ api, encoder, features }, lexical, name, { docs, cases }) {
 					const available = check
 						? !!(
 								hit &&
-								(hit.semanticExcerpt?.includes(excerpt) ||
+								(first ||
+									hit.semanticExcerpt?.includes(excerpt) ||
 									snippets
 										.get(path)
 										?.some((t) => t.text.includes(excerpt)))
@@ -285,7 +350,7 @@ function snapshot(model, lexical) {
 		revision: api.BLINK.revision,
 		encoding: api.BLINK_ENCODING,
 		options: api.defaultAiSearch,
-		thresholds: api.thresholds,
+		ranking: api.searchProfiles.blink,
 		words: api.WINDOW_WORDS,
 		suites: [
 			evaluate(model, lexical, "development", searchScenarios()),
@@ -393,10 +458,11 @@ function table(header, rows) {
 const names = { text: "Т", semantic: "С", both: "ТС" };
 
 function markdown(snapshot, baseline) {
+	const { ranking } = snapshot;
 	const lines = [
 		"# Проверка поиска Grid Board",
 		"",
-		`${snapshot.model}, ревизия \`${snapshot.revision}\`. Окно ${snapshot.words} слов. Влияние модели в гибридном режиме ${snapshot.options.aiSearchWeight} %. Порог кандидатов ${decimal(snapshot.thresholds.low)}, рабочий порог ${decimal(snapshot.thresholds[snapshot.options.aiSearchStrictness])}. Приоритет точного имени ${snapshot.options.aiSearchPreferExact ? "включён" : "выключен"}.`,
+		`${snapshot.model}, ревизия \`${snapshot.revision}\`. Окно ${snapshot.words} слов. Базовое влияние модели в гибридном режиме ${ranking.weight * 100} %. Для вопросов вес растёт до ${ranking.question * 100} или ${ranking.confident * 100} %. Порог показа ${decimal(ranking.candidate)}, порог участия в ранжировании ${decimal(ranking.minimum)}. Приоритет точного имени ${snapshot.options.aiSearchPreferExact ? "включён" : "выключен"}.`,
 		"",
 		"Стенд запускает локальные алгоритмы плагина с проверенной моделью на двух независимых синтетических хранилищах. Время ответа интерфейса, актуальность при изменениях и видимость элементов в Obsidian здесь не проверяются.",
 		"",
@@ -411,7 +477,7 @@ function markdown(snapshot, baseline) {
 	];
 	if (baseline) {
 		lines.push(
-			`Предыдущий прогон использовал ${safe(baseline.model)}, ревизия ${safe(baseline.revision)}. Настройки и пороги ${hash([snapshot.options, snapshot.words, snapshot.thresholds]) === hash([baseline.options, baseline.words, baseline.thresholds]) ? "совпадают" : "отличаются, учитывайте это при сравнении"}.`,
+			`Предыдущий прогон использовал ${safe(baseline.model)}, ревизия ${safe(baseline.revision)}. Настройки и пороги ${hash([snapshot.options, snapshot.words, snapshot.ranking]) === hash([baseline.options, baseline.words, baseline.ranking]) ? "совпадают" : "отличаются, учитывайте это при сравнении"}.`,
 			"",
 		);
 	}

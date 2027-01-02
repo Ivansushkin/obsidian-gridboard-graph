@@ -4,8 +4,15 @@ import {
 	type AiSearchPreferences,
 } from "./settings/ai-search";
 import type { AiActions, AiState } from "./ai/manager";
-import { MODEL_SIZE } from "./ai/manifest";
+import { MODEL_BUNDLES, type ModelKey } from "./ai/manifest";
+import { modelCatalog, modelKeys, resolveModel } from "./ai/features";
 import { displayTitle } from "./file-types";
+import type {
+	ModelState,
+	SearchMatch,
+	SearchUpdate,
+	SemanticHit,
+} from "./search/types";
 import { PreviewSearchSource } from "./search/preview-source";
 import { extractFields } from "./search/extract";
 import releaseNotes from "./release-notes.json";
@@ -207,7 +214,17 @@ const container = document.getElementById("graph");
 if (!container) {
 	throw new Error("Missing preview container");
 }
+const stayPath = "Поездки/Маршрут.md";
+const stayQuote =
+	resolveLanguage(language, navigator.language) === "en"
+		? "The guesthouse by the lake has two rooms. We can pick up the keys at the café until 10 pm."
+		: "В гостевом доме у озера есть две свободные комнаты. Ключи можно забрать в кафе до десяти вечера.";
+const ideaPath = "Проекты/Идеи.md";
+const ideaQuote = "Где остановиться по дороге к озеру, чтобы снять закат?";
+const overnight = /ночлег|overnight|переночевать/iu;
 const demoText = new Map([
+	[stayPath, stayQuote],
+	[ideaPath, ideaQuote],
 	[
 		"Проекты/План.md",
 		"# Подготовка\nСверить замеры кухни.\nСогласовать план работ и смету.",
@@ -243,83 +260,173 @@ const demoSource = new PreviewSearchSource([
 // A standalone demo never opens the profile database or downloads model files.
 let options: AiSearchPreferences = defaultAiSearch;
 let active = false;
-const listeners = new Set<() => void>();
+let deepActive = false;
+const listeners = new Set<(update?: SearchUpdate) => void>();
 const searchSource = {
 	pending: false,
 	error: false,
-	subscribe(fn: () => void) {
+	subscribe(fn: (update?: SearchUpdate) => void) {
 		listeners.add(fn);
 		return () => listeners.delete(fn);
 	},
 	search: demoSource.search.bind(demoSource),
 	verify: demoSource.verify.bind(demoSource),
+	numberedPaths: demoSource.numberedPaths.bind(demoSource),
 	details: demoSource.details.bind(demoSource),
-	semanticAvailable: () => active,
-	semantic: (query: string) =>
+	modelState: (key: ModelKey): ModelState =>
+		(key === "blink" ? active : deepActive) ? "ready" : "off",
+	deep: (query: string, signal: AbortSignal) =>
 		Promise.resolve(
-			/budget|ремонт|kitchen|renovation|расходы|кухн/iu.test(query)
-				? [{ path: "Проекты/План.md", stamp: "demo", similarity: 0.28 }]
+			!signal.aborted && overnight.test(query)
+				? [{ path: stayPath, stamp: "demo", similarity: 0.74 }]
 				: [],
 		),
-	semanticDetails: () =>
+	deepDetails: (): Promise<SearchMatch[]> =>
+		Promise.resolve([
+			{
+				kind: "text",
+				semantic: true,
+				text: stayQuote,
+				offset: 0,
+				ranges: [],
+			},
+		]),
+	semantic: (query: string) => {
+		const path = overnight.test(query)
+			? ideaPath
+			: /budget|ремонт|kitchen|renovation|расходы|кухн/iu.test(query)
+				? "Проекты/План.md"
+				: undefined;
+		return Promise.resolve(
+			path ? [{ path, stamp: "demo", similarity: 0.28 }] : [],
+		);
+	},
+	semanticDetails: (
+		_query: string,
+		item: SemanticHit,
+	): Promise<SearchMatch> =>
 		Promise.resolve({
-			kind: "text" as const,
+			kind: "text",
 			semantic: true,
-			text: "Сверить замеры кухни.",
-			ranges: [] as [number, number][],
+			text: item.path === ideaPath ? ideaQuote : "Сверить замеры кухни.",
+			ranges: [],
 		}),
 	dispose() {
 		demoSource.dispose();
 	},
 };
-function setActive(enabled: boolean) {
-	active = enabled;
-	graph.setSearchOptions(true, [], options);
-	for (const listener of listeners) {
-		listener();
-	}
-}
+const previewCatalog: Record<ModelKey, AiState> = {
+	blink: { phase: "initial" },
+	bge: { phase: "initial" },
+};
+let properties: ModelKey = "blink";
 let previewTimer: number | undefined;
 let showAi: (state: AiState) => void = () => {};
+function updateModels() {
+	const enabled = modelKeys.filter(
+		(key) => previewCatalog[key].phase === "enabled",
+	);
+	properties = resolveModel(properties, enabled);
+	const current =
+		previewCatalog[
+			enabled[0] ??
+				modelKeys.find(
+					(key) => previewCatalog[key].phase !== "initial",
+				) ??
+				"blink"
+		];
+	showAi({ ...current, catalog: { ...previewCatalog } });
+	const blinkChanged = active !== enabled.includes("blink");
+	const deepChanged = deepActive !== enabled.includes("bge");
+	active = enabled.includes("blink");
+	deepActive = enabled.includes("bge");
+	if (blinkChanged || deepChanged) {
+		for (const listener of listeners) {
+			listener({ kind: blinkChanged ? "reset" : "deep" });
+		}
+	}
+}
 const previewAi: AiActions = {
 	generateProperties: previewProperties,
 	preview: true,
+	get models() {
+		return {
+			search: modelCatalog.blink,
+			properties: modelCatalog[properties],
+		};
+	},
 	subscribe(listener) {
 		showAi = listener;
-		listener({ phase: "initial" });
+		updateModels();
 		return () => {
 			window.clearInterval(previewTimer);
 			showAi = () => {};
 		};
 	},
 	refresh() {},
-	install() {
-		let percent = 0;
-		showAi({ phase: "installing", received: 0 });
-		previewTimer = window.setInterval(() => {
-			percent += 2;
-			if (percent === 100) {
-				window.clearInterval(previewTimer);
-				this.setEnabled(true);
-			} else {
-				showAi({
-					phase: "installing",
-					received: Math.ceil((percent * MODEL_SIZE) / 100),
-				});
+	install(keys = ["blink"]) {
+		const queue = keys.filter(
+			(key) => previewCatalog[key].phase === "initial",
+		);
+		const step = () => {
+			const key = queue.shift();
+			if (!key) {
+				return;
 			}
-		}, 100);
+			let percent = 0;
+			previewCatalog[key] = { phase: "installing", received: 0 };
+			updateModels();
+			previewTimer = window.setInterval(() => {
+				percent += 2;
+				if (percent === 100) {
+					window.clearInterval(previewTimer);
+					this.setEnabled(true, key);
+					step();
+				} else {
+					previewCatalog[key] = {
+						phase: "installing",
+						received: Math.ceil(
+							(percent * MODEL_BUNDLES[key].size) / 100,
+						),
+					};
+					updateModels();
+				}
+			}, 100);
+		};
+		step();
 	},
 	cancel() {
-		setActive(false);
 		window.clearInterval(previewTimer);
-		showAi({ phase: "initial" });
+		for (const key of modelKeys) {
+			if (previewCatalog[key].phase === "installing") {
+				previewCatalog[key] = { phase: "initial" };
+			}
+		}
+		updateModels();
 	},
-	setEnabled(enabled) {
-		setActive(enabled);
-		showAi({ phase: enabled ? "enabled" : "disabled", id: "demo" });
+	setEnabled(enabled, key = "blink") {
+		previewCatalog[key] = {
+			phase: enabled ? "enabled" : "disabled",
+			id: "demo-" + key,
+			index: enabled ? "ready" : undefined,
+		};
+		updateModels();
 	},
-	remove() {
-		this.cancel();
+	remove(id) {
+		const key = modelKeys.find((key) => previewCatalog[key].id === id);
+		if (key) {
+			previewCatalog[key] = { phase: "initial" };
+			updateModels();
+		}
+	},
+	assignModel(feature, key) {
+		if (
+			feature === "properties" &&
+			previewCatalog[key].phase === "enabled"
+		) {
+			properties = key;
+			updateModels();
+		}
 	},
 };
 const graph = new GraphRenderer(

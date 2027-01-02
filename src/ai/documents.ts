@@ -1,5 +1,6 @@
 import { displayTitle } from "../file-types";
-import type { SearchDocument, SearchField } from "../search/types";
+import type { SearchDocument, SearchField, SearchMatch } from "../search/types";
+import { EXCERPT_LENGTH } from "./search-excerpt";
 import { normalize, similarity, type TextEncoderModel } from "./encoder";
 
 export const WINDOW_WORDS = 80;
@@ -108,6 +109,7 @@ function* encodeDocument(
 ) {
 	const sum = new Float32Array(encoder.dimensions);
 	let count = 0;
+	let pending = false;
 	for (const part of passages(doc, width, encoder.maxPassageChars)) {
 		const v = encoder.encode(part.text, "document");
 		if (v) {
@@ -118,8 +120,18 @@ function* encodeDocument(
 			for (let i = 0; i < sum.length; i++) {
 				sum[i] = sum[i]! + v[i]!;
 			}
+		} else if (
+			encoder.adapter &&
+			encoder.adapter !== "blink" &&
+			part.text.trim()
+		) {
+			// A planning pass cannot rank a partial centroid or request an unnecessary title.
+			pending = true;
 		}
 		yield v;
+	}
+	if (pending) {
+		return undefined;
 	}
 	return count
 		? normalize(sum)
@@ -185,12 +197,14 @@ export function* buildFeatures(
 			}
 		: { vector };
 }
+
+/** Keep the exact occurrence of the middle token, even when another line has identical text. */
 export function bestExcerpt(
 	encoder: TextEncoderModel,
 	doc: SearchDocument,
 	query: string,
 	passage?: number,
-) {
+): SearchMatch | undefined {
 	const target =
 		passage === undefined ? encoder.encode(query, "query") : undefined;
 	let best = 0;
@@ -217,13 +231,36 @@ export function bestExcerpt(
 	if (!anchor) {
 		return;
 	}
-	const line = anchor.field.text;
-	let start = Math.max(0, anchor.offset - 140);
+	const { field, offset } = anchor;
+	const line = field.text;
+	let start = Math.max(
+		0,
+		Math.min(offset - EXCERPT_LENGTH / 2, line.length - EXCERPT_LENGTH),
+	);
 	if (start > 0) {
-		const next = line.indexOf(" ", start);
-		if (next >= start && next < anchor.offset) {
+		const next = start + line.slice(start, offset).indexOf(" ");
+		if (next >= start && next < offset) {
 			start = next + 1;
+		} else if (/[\uDC00-\uDFFF]/u.test(line.charAt(start))) {
+			start++;
 		}
 	}
-	return line.slice(start, start + 300).trim();
+	let end = start + EXCERPT_LENGTH;
+	if (/[\uDC00-\uDFFF]/u.test(line.charAt(end))) {
+		end--;
+	}
+	const slice = line.slice(start, end);
+	const text = slice.trim();
+	return {
+		kind: field.kind,
+		text,
+		offset:
+			field.offset === undefined
+				? undefined
+				: field.offset + start + slice.indexOf(text),
+		focusOffset:
+			field.offset === undefined ? undefined : field.offset + offset,
+		semantic: true,
+		ranges: [],
+	};
 }

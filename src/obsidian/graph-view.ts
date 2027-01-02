@@ -9,7 +9,6 @@ import {
 	TFile,
 	TFolder,
 	getLanguage,
-	parseLinktext,
 	type TAbstractFile,
 	type ViewStateResult,
 	type WorkspaceLeaf,
@@ -29,6 +28,7 @@ import type { SettingsController } from "../settings/controller";
 import type { LayoutSliderKey } from "../settings/layout-sliders";
 import { GRIDBOARD_ICON_ID } from "./icon";
 import { FolderMenu } from "./folder-menu";
+import { NativeFileMenu } from "./native-file-menu";
 import { isSplitTab, splitFilePath, watchSplitFile } from "./split-file";
 import type { FileTransfer } from "./file-transfer";
 import type { VaultGraphSource } from "./vault-graph-source";
@@ -69,6 +69,7 @@ export class GridBoardView extends ItemView {
 	private graph: GraphRenderer | undefined;
 	private contextMenu?: { menu: Menu; finish(): void };
 	private readonly folderMenu: FolderMenu;
+	private readonly nativeMenu: NativeFileMenu;
 	private unsubscribe?: () => void;
 	private splitGroup?: WorkspaceParent;
 	private splitGroupState?: SplitGroupState;
@@ -91,6 +92,7 @@ export class GridBoardView extends ItemView {
 		private readonly ai?: AiActions,
 	) {
 		super(leaf);
+		this.nativeMenu = new NativeFileMenu(this.app, this.t);
 		this.folderMenu = new FolderMenu(this.app, this.t, (file) => {
 			if (this.settings.splitOnOpen) {
 				this.openFile(file, false);
@@ -284,6 +286,7 @@ export class GridBoardView extends ItemView {
 						this.openFile(file, newLeaf, match, search);
 					}
 				},
+				subscribeTransfers: transfers?.subscribeActivity,
 				importFiles: transfers
 					? (data, path) => {
 							const reveal = this.captureDropReveal(path);
@@ -462,6 +465,22 @@ export class GridBoardView extends ItemView {
 		match?: SearchMatch,
 		search?: SearchOpenContext,
 	): void {
+		// Semantic matches have no literal highlighting. Select the verified sentence only when opening.
+		if (
+			match?.semantic &&
+			match.kind === "text" &&
+			match.offset !== undefined &&
+			!match.ranges.length
+		) {
+			const from = (match.focusOffset ?? match.offset) - match.offset;
+			if (
+				Number.isInteger(from) &&
+				from >= 0 &&
+				from < match.text.length
+			) {
+				match = { ...match, ranges: [[from, match.text.length]] };
+			}
+		}
 		const revision = ++this.openRevision;
 		const { path } = file;
 		const { vault } = this.app;
@@ -725,77 +744,59 @@ export class GridBoardView extends ItemView {
 		if (!target) {
 			return;
 		}
-		const { fileManager, metadataCache, vault, workspace } = this.app;
+		const { vault } = this.app;
 		const { path, parent } = target;
 		// The desktop system popup cannot be dismissed through Menu.hide().
 		const menu = new Menu().setUseNativeMenu(false);
-		if (target instanceof TFolder) {
-			const graph = this.graph;
-			this.folderMenu.populate(menu, target, () => {
-				const reveal = graph?.captureCreationReveal(
-					() => this.source.refreshAfterEdit(),
-					{ kind: "folder", path },
-				);
-				return (created) => {
-					if (this.graph === graph) {
-						reveal?.({
-							kind:
-								created instanceof TFolder ? "folder" : "file",
-							path: created.path,
-						});
-					}
-				};
-			});
-		} else {
-			const link = parseLinktext(path);
-			const usesLinkMenu =
-				target instanceof TFile &&
-				!link.subpath &&
-				metadataCache.getFirstLinkpathDest(link.path, "") === target &&
-				workspace.handleLinkContextMenu(menu, path, "", this.leaf);
-			if (!usesLinkMenu) {
-				workspace.trigger(
-					"file-menu",
-					menu,
-					target,
-					"gridboard-context-menu",
-					this.leaf,
-				);
-			}
-		}
-		if (parent) {
-			menu.addItem((item) => {
-				item.setTitle(this.t("deleteGraphItem"))
-					.setSection("danger")
-					.setIcon("lucide-trash-2")
-					.setWarning(true)
-					.onClick(async () => {
-						if (vault.getAbstractFileByPath(path) !== target) {
-							return;
-						}
-						const graph = this.graph;
-						const reveal = this.capturePanReveal();
-						let confirmed: boolean;
-						try {
-							confirmed =
-								await fileManager.promptForDeletion(target);
-						} catch {
-							new Notice(this.t("graphItemDeletionFailed"));
-							return;
-						}
-						if (
-							confirmed &&
-							this.graph === graph &&
-							!vault.getAbstractFileByPath(path) &&
-							(parent.isRoot()
-								? vault.getRoot()
-								: vault.getFolderByPath(parent.path)) === parent
-						) {
-							reveal?.([{ kind: "folder", path: parent.path }]);
-						}
+		const graph = this.graph;
+		const beginCreation = () => {
+			const reveal = graph?.captureCreationReveal(
+				() => this.source.refreshAfterEdit(),
+				{ kind: "folder", path },
+			);
+			return (created: TAbstractFile) => {
+				if (this.graph === graph) {
+					reveal?.({
+						kind: created instanceof TFolder ? "folder" : "file",
+						path: created.path,
 					});
-			});
+				}
+			};
+		};
+		if (target instanceof TFolder) {
+			this.folderMenu.populate(menu, target, beginCreation);
 		}
+		this.nativeMenu.addItems(
+			menu,
+			target,
+			this.leaf,
+			beginCreation,
+			async (run) => {
+				if (!parent || vault.getAbstractFileByPath(path) !== target) {
+					return;
+				}
+				const reveal = this.capturePanReveal();
+				let confirmed: unknown;
+				try {
+					confirmed = await run();
+				} catch {
+					new Notice(this.t("graphItemDeletionFailed"));
+					return;
+				}
+				// A native menu callback may finish without returning the prompt's boolean.
+				if (
+					(confirmed === true || confirmed === undefined) &&
+					target.path === path &&
+					this.graph === graph &&
+					!vault.getAbstractFileByPath(path) &&
+					(parent.isRoot()
+						? vault.getRoot()
+						: vault.getFolderByPath(parent.path)) === parent
+				) {
+					reveal?.([{ kind: "folder", path: parent.path }]);
+				}
+			},
+		);
 		const document = keyboard?.document ?? this.contentEl.ownerDocument;
 		const keyboardMenu = keyboard ? new AbortController() : undefined;
 		const releaseHover = holdHover?.();
@@ -865,6 +866,7 @@ export class GridBoardView extends ItemView {
 		this.openRevision++;
 		this.dismissContextMenu();
 		this.folderMenu.dispose();
+		this.nativeMenu.dispose();
 		this.unsubscribe?.();
 		this.unsubscribe = undefined;
 		this.sliderEdits.clear();

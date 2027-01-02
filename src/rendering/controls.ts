@@ -60,7 +60,6 @@ export class GraphControls {
 	readonly searchPanel: HTMLElement;
 	readonly zoomLabel: HTMLElement;
 	readonly palette: PaletteControls;
-	private readonly layoutStatus: HTMLElement;
 	readonly searchDropdown: SearchDropdown;
 	private readonly empty: HTMLElement;
 	private readonly labels: (() => void)[] = [];
@@ -286,12 +285,6 @@ export class GraphControls {
 		this.label(scene, "canvasLabel", "aria-label");
 		this.empty = this.dom.html("div", "gg-empty", this.viewport);
 		this.label(this.empty, "emptyGraph");
-		this.layoutStatus = this.dom.html(
-			"div",
-			"gg-layout-status",
-			this.viewport,
-		);
-		this.layoutStatus.setAttribute("role", "status");
 	}
 
 	/** Resolve translucent theme colors over the painted backgrounds behind the graph. */
@@ -356,8 +349,9 @@ export class GraphControls {
 		if (this.focusSearch()) {
 			this.searchDropdown.restoreSelection(hit, match);
 		}
-		this.layoutStatus.textContent =
-			hit.kind === "folder" ? this.t("searchFolderUnavailable") : "";
+		this.panels.tasks.layout(
+			hit.kind === "folder" ? "searchFolderUnavailable" : undefined,
+		);
 	}
 
 	/** Reveal search on short viewports before giving its field keyboard focus. */
@@ -507,12 +501,13 @@ export class GraphControls {
 		this.displayStatus = display;
 		this.gridIcons = gridIcons;
 		this.updateDisplayControls();
-		this.layoutStatus.textContent =
+		this.panels.tasks.layout(
 			state === "ready"
-				? ""
-				: this.t(
-						state === "busy" ? "layoutCalculating" : "layoutFailed",
-					);
+				? undefined
+				: state === "busy"
+					? "layoutCalculating"
+					: "layoutFailed",
+		);
 	}
 
 	setEmpty(empty: boolean): void {

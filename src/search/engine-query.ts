@@ -25,6 +25,21 @@ export interface SearchTerm {
 	stem: string;
 }
 
+const ask =
+	/^(как|когда|где|како\S*|как[аи]\S*|почему|кем|кого|что|во сколько|сколько|зачем|кто|чем|кому|куда|откуда|можно|чего|на ч[её]м|when|who|where|why|what|how|do|does|can|which|is|was|are)(?:\s|$)/iu;
+
+export function isSearchQuestion(query: string): boolean {
+	return query.includes("?") || ask.test(query);
+}
+
+/** A free-standing number or an explicit series ID can constrain the whole result. */
+export function requiredNumbers(terms: readonly SearchTerm[]): string[] {
+	const numbers = terms.filter((t) => t.numbered).map((t) => t.text);
+	return terms.length === 1 || numbers.some((t) => /[-_]/u.test(t))
+		? numbers
+		: [];
+}
+
 const eastAsian =
 	/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
 const glyphs = new RegExp(eastAsian.source, "gu");
@@ -248,6 +263,7 @@ export function visitMatches(
 	term: SearchTerm,
 	substring: boolean,
 	visit?: Visit,
+	metadata = false,
 ): number {
 	let best = 0;
 	if (term.literal || substring) {
@@ -286,8 +302,14 @@ export function visitMatches(
 		}
 	}
 	const source = eastAsian.test(text) ? separateScripts(text) : text;
+	const normalized = metadata ? fold(term.text.normalize("NFC")) : undefined;
 	for (const token of source.matchAll(word)) {
-		const precision = quality(term, token[0]);
+		// Metadata lookup also accepts NFC-equivalent values. Highlight the
+		// original token including all of its combining marks.
+		const precision =
+			metadata && fold(token[0].normalize("NFC")) === normalized
+				? EXACT
+				: quality(term, token[0]);
 		if (precision && !(substring && precision >= 3)) {
 			const length = precision === 3 ? term.text.length : token[0].length;
 			best = Math.max(best, precision);

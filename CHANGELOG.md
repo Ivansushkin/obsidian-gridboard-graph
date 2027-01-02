@@ -1,5 +1,85 @@
 # Changelog
 
+## 1.10.0
+
+### Added
+
+- Added optional support for BGE-M3 Q8 in **AI → Models**. Install it alone
+  or alongside Blink. It runs locally with WebGPU when available and falls
+  back to the CPU.
+- BGE picks a quote independently of the main list, even in **Text only**.
+  The **By meaning** card can show a loosely related passage when the list
+  is empty. Press Tab to reach the card and Enter to open the source.
+- The card defaults to **Automatic**. In **On demand** mode, click
+  **Search by meaning** in the results. Choose **Off** to skip BGE in search.
+- When you allow new tags, **Find new topics** groups untagged notes by
+  content. Read excerpts, choose or edit a tag, then select notes to preview.
+- With a custom tag list, **Choose notes for a tag** lets you filter notes
+  by path and preview a tag assignment even if no note uses that tag yet.
+- A status line tracks model downloads, indexing, property updates, file
+  imports and moves on the board. If indexing skips notes or fails, you can
+  retry the affected model separately.
+
+### Changed
+
+#### Search
+
+- In **AI → Search**, click the Blink or BGE row to turn that model on or off
+  for search. Your choice of model for note properties stays the same.
+- Removed the AI influence and strictness controls. Saved values no longer
+  affect results. If you used 0% influence to skip Blink, choose **Text only**.
+- Blink appends weaker matches without reordering other results. The limit
+  of 20 semantic matches still applies.
+- In **Text and meaning**, Blink gives semantic matches more weight for
+  questions. With **Prefer exact matches** on, exact titles still come first.
+  If no title matches, a single `#tag` or a unique alias of at least four
+  characters can bring one note to the top.
+- In hybrid search, a query like `FR-38` or `72` requires that exact code
+  or number in the note, file name or path.
+- Search can show a matching sentence with nearby context. In the Markdown
+  editor, Grid Board selects the passage when it can verify its location.
+- BGE can show quotes while its index is incomplete. The card shows how many
+  notes it covers. Grid Board automatically retries skipped files.
+
+#### Background tasks
+
+- Grid Board rebuilds old search indexes on first use after the update.
+  Installed models stay on the device. With full-text search on, models
+  enabled for search prepare their indexes while a board is open, even
+  before you type a query.
+- Model downloads, startup, indexing and property analysis continue when
+  you close the AI panel. Saving or undoing changes also continues. Reopen
+  the panel on the same board to check progress or review the results.
+  Undo stays available until you choose **Done** or close the board.
+
+#### Note properties
+
+- Choose Blink or BGE for tags and `type` in **AI → Properties**,
+  independently of the models used for search.
+- Tag suggestions draw on similar notes in the vault, your list and phrases
+  in the note. The built-in topic catalog is gone. Each model filters out
+  weak suggestions when the same tag recurs across many notes.
+- Expand a note in the preview to see examples or the passage behind a tag.
+  Tags suggested from phrases in the note and custom tags without examples
+  start unchecked and carry a **Review** label. **Select recommended** leaves
+  them for individual review.
+- The default limit is now six distinct tags in total per note. Tags in
+  properties and in the text count together. Existing tags are preserved
+  even if the note already exceeds the limit.
+
+### Fixed
+
+- A word like “check” in one section no longer prevents a checklist
+  suggestion when checkboxes appear throughout the note.
+- Switching the interface language now updates the property preview and
+  undo messages in place, keeping your selections and expanded explanations.
+- While a new query is pending, results from the previous query can no longer
+  open the wrong note. Late model replies cannot reorder a list you are browsing.
+- When restoring a saved index, Grid Board detects edits to Markdown files
+  even if their size and modification time stayed the same.
+- File and folder menus no longer show a second **Delete** command when
+  Obsidian already provides one.
+
 ## 1.9.0
 
 ### Added

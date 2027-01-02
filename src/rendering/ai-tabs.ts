@@ -1,15 +1,14 @@
 import type { Messages, Translate } from "../i18n";
 import type { GraphDom } from "./dom";
 
-export const searchIcon =
-	"M18 10.5a7.5 7.5 0 1 1-15 0 7.5 7.5 0 0 1 15 0M16 16l5 5";
-export const propertiesIcon =
+const searchIcon = "M18 10.5a7.5 7.5 0 1 1-15 0 7.5 7.5 0 0 1 15 0M16 16l5 5";
+const propertiesIcon =
 	"M5 4h14q2 0 2 2v12q0 2-2 2H5q-2 0-2-2V6q0-2 2-2M3 10h18M3 15h18M10 10v10";
 export const modelIcon = "m12 2 9 5v10l-9 5-9-5V7zM3 7l9 5 9-5m-9 5v10";
 export const lockIcon =
 	"M7 10V7a5 5 0 0 1 10 0v3M6 10h12q2 0 2 2v7q0 2-2 2H6q-2 0-2-2v-7q0-2 2-2M12 14v3";
 
-/** Keep Models reachable even when another window removes or replaces Blink. */
+/** Keep Models reachable even when another window removes or replaces a model. */
 export function createAiTabs(
 	dom: GraphDom,
 	body: HTMLElement,
@@ -111,8 +110,9 @@ export function createAiTabs(
 				item.text.textContent = t(item.label);
 			}
 		},
-		open() {
-			select(search.button.disabled ? models : search);
+		open(preferred: "search" | "properties" | "models") {
+			const target = { search, properties, models }[preferred];
+			select(target.button.disabled ? models : target);
 		},
 		installed(ready: boolean) {
 			const focused = body.ownerDocument.activeElement;

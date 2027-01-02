@@ -22,14 +22,54 @@ export const previewProperties: GenerateProperties = async (options) => {
 		return source.values[index % source.values.length] ?? fallback;
 	}
 	return {
+		topics: options.topics
+			? options.tags?.mode === "only"
+				? []
+				: [
+						{
+							names: ["Design", "Lighting"],
+							members: paths
+								.slice(0, 2)
+								.map((path) => ({ path })),
+						},
+					]
+			: undefined,
 		rows: paths.map((path, i) => {
 			const tag = sample(options.tags, i, "demo");
+			const manual = options.tags?.mode !== "existing" && i % 2 === 0;
+			const listed =
+				options.tags?.mode === "only" || options.tags?.mode === "more";
 			return {
 				path,
 				tags: tag ? [tag] : [],
+				tagEvidence: tag
+					? [
+							{
+								value: tag,
+								source: manual
+									? listed
+										? ("list" as const)
+										: ("phrase" as const)
+									: ("examples" as const),
+								reviewOnly: manual,
+								excerpt:
+									manual && !listed
+										? path.slice(0, -3)
+										: undefined,
+								examplePaths: manual
+									? []
+									: [
+											paths[
+												(i + paths.length - 1) %
+													paths.length
+											]!,
+										],
+							},
+						]
+					: [],
 				type: sample(options.type, i, "note"),
 				old: [],
-				excerpt: path.slice(0, -3),
+				excerpt: tag && manual && !listed ? "" : path.slice(0, -3),
 			};
 		}),
 		skipped: [{ path: "Archive/Index.md", reason: "none" }],
@@ -39,6 +79,22 @@ export const previewProperties: GenerateProperties = async (options) => {
 		session: {
 			paths,
 			async read(path) {
+				if (options.topics) {
+					return {
+						doc: {
+							path,
+							kind: "file",
+							fields: [
+								{
+									kind: "text",
+									text: path.slice(0, -3),
+									offset: 0,
+								},
+							],
+						},
+						tags: [],
+					};
+				}
 				return { path, reason: "missing" };
 			},
 			async apply(change) {

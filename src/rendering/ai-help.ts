@@ -9,7 +9,7 @@ export type FieldHelp = (
 	key: keyof Messages,
 ) => (hint: string) => void;
 
-/** Share a single open hint across the panel, including model and beta help. */
+/** Share a single open hint across the panel, including model and field help. */
 export function createAiHelp(
 	dom: GraphDom,
 	body: HTMLElement,
@@ -28,6 +28,8 @@ export function createAiHelp(
 	}
 	/** Show help on hover or keyboard focus and let a click keep it open. */
 	function bind(button: HTMLButtonElement, tip: HTMLElement) {
+		const group = button.parentElement!;
+		tip.popover = "manual";
 		let pinned = false;
 		const show = () => {
 			if (!tip.hidden) {
@@ -36,9 +38,7 @@ export function createAiHelp(
 			close();
 			active = hide;
 			tip.hidden = false;
-			if (tip.popover) {
-				tip.showPopover();
-			}
+			tip.showPopover();
 			button.setAttribute("aria-expanded", "true");
 		};
 		const hide = () => {
@@ -64,7 +64,6 @@ export function createAiHelp(
 				{ signal },
 			);
 		}
-		const group = button.parentElement!;
 		group.addEventListener(
 			"pointerleave",
 			() => {
@@ -136,7 +135,6 @@ export function createAiHelp(
 		);
 		const tip = dom.html("span", "gg-ai-field-tip", group);
 		tip.id = control.id + "-hint";
-		tip.popover = "manual";
 		tip.setAttribute("role", "tooltip");
 		button.setAttribute("aria-describedby", tip.id);
 		const hide = bind(button, tip);

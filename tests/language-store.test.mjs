@@ -27,6 +27,254 @@ function fixture(t) {
 	};
 }
 
+test("a stale picker cannot assign a disabled or replaced installation across shared vaults", async (t) => {
+	const { create } = fixture(t);
+	const first = create();
+	const second = create("/synthetic/second");
+	await first.write({ aiEnabledInstallId: "legacy" }, 0);
+	await second.write({ aiBgeInstallId: "q8" }, 0);
+	await first.assignAiModel("aiPropertiesModel", "bge", "q8", 0);
+	assertFields(await second.read(), {
+		aiEnabledInstallId: "legacy",
+		aiSearchModel: undefined,
+		aiPropertiesModel: "bge",
+	});
+	await assert.rejects(first.assignAiModel("aiSearchModel", "bge", "q8", 0));
+	for (const id of [null, "new"]) {
+		await second.write(
+			{ aiBgeInstallId: id, aiPropertiesModel: "blink" },
+			0,
+		);
+		await assert.rejects(
+			first.assignAiModel("aiPropertiesModel", "bge", "q8", 0),
+		);
+		assert.equal((await second.read()).aiPropertiesModel, "blink");
+	}
+	await first.assignAiModel("aiPropertiesModel", "bge", "new", 0);
+	await assert.rejects(
+		first.assignAiModel("aiPropertiesModel", "blink", "new", 0),
+	);
+	await first.setShared(false, 0);
+	await first.assignAiModel("aiPropertiesModel", "blink", "legacy", 1);
+	assert.equal((await second.read()).aiPropertiesModel, "bge");
+	assert.equal((await first.read()).aiPropertiesModel, "blink");
+});
+
+test("installation changes reconcile both IDs with the current assignment in one scope", async (t) => {
+	const { create } = fixture(t);
+	const first = create();
+	const second = create("/synthetic/second");
+	const blink = {
+		key: "blink",
+		id: "fast",
+		expected: null,
+		alternate: "deep",
+		verifyAlternate: async (id) => id === "deep",
+	};
+	const disable = {
+		key: "bge",
+		id: null,
+		expected: "deep",
+		alternate: null,
+		verifyAlternate: async (id) => id === "fast",
+	};
+	const enable = {
+		...disable,
+		id: "deep",
+		expected: null,
+		alternate: "fast",
+	};
+	const start = {
+		aiBgeInstallId: "deep",
+		aiEnabledInstallId: null,
+		aiPropertiesModel: "bge",
+	};
+	for (const parallel of [false, true]) {
+		for (const reverse of [false, true]) {
+			await first.write(start, 0);
+			const operations = [
+				() => first.setAiEnabledInstallId(disable, 0),
+				() => second.setAiEnabledInstallId(blink, 0),
+			];
+			if (reverse) {
+				operations.reverse();
+			}
+			if (parallel) {
+				await Promise.all(operations.map((run) => run()));
+			} else {
+				await operations[0]();
+				await operations[1]();
+			}
+			assertFields(await second.read(), {
+				aiEnabledInstallId: "fast",
+				aiBgeInstallId: null,
+				aiPropertiesModel: "blink",
+			});
+			assert.equal(
+				(await first.setAiEnabledInstallId(enable, 0))
+					.aiPropertiesModel,
+				"blink",
+			);
+		}
+	}
+	await second.assignAiModel("aiPropertiesModel", "bge", "deep", 0);
+	await first.write({ aiEnabledInstallId: null }, 0);
+	assert.equal(
+		(await first.setAiEnabledInstallId(blink, 0)).aiPropertiesModel,
+		"bge",
+	);
+	await second.write({ aiBgeInstallId: "replacement" }, 0);
+	await assert.rejects(first.setAiEnabledInstallId(disable, 0));
+	assert.equal((await first.read()).aiBgeInstallId, "replacement");
+	await first.write(start, 0);
+	const checked = [];
+	const replaced = await first.setAiEnabledInstallId(
+		{
+			...blink,
+			async verifyAlternate(id) {
+				checked.push(id);
+				if (id === "deep") {
+					await second.write({ aiBgeInstallId: "broken" }, 0);
+					return true;
+				}
+				return false;
+			},
+		},
+		0,
+	);
+	assert.deepEqual(checked, ["deep", "broken"]);
+	assertFields(replaced, {
+		aiBgeInstallId: "broken",
+		aiPropertiesModel: "blink",
+	});
+	// Disabling and removing an installation both clear its ID, even if the other database fails.
+	const both = { aiEnabledInstallId: "fast", aiBgeInstallId: "deep" };
+	for (const [change, other, field] of [
+		[blink, enable, "aiEnabledInstallId"],
+		[enable, blink, "aiBgeInstallId"],
+	]) {
+		const { key, id } = change;
+		const unavailable = {
+			...change,
+			async verifyAlternate() {
+				throw new DOMException("Cannot read metadata", "UnknownError");
+			},
+		};
+		await first.write({ ...both, aiPropertiesModel: key }, 0);
+		await first.setAiEnabledInstallId(
+			{ ...unavailable, expected: id, id: null },
+			0,
+		);
+		assertFields(await second.read(), {
+			...both,
+			[field]: null,
+			aiPropertiesModel: key,
+		});
+		await second.write({ aiPropertiesModel: other.key }, 0);
+		await first.setAiEnabledInstallId(unavailable, 0);
+		assertFields(await second.read(), { ...both, aiPropertiesModel: key });
+	}
+	await first.write(start, 0);
+	await assert.rejects(
+		first.setAiEnabledInstallId(
+			{
+				...blink,
+				async verifyAlternate() {
+					throw new DOMException("Cancelled", "AbortError");
+				},
+			},
+			0,
+		),
+		{ name: "AbortError" },
+	);
+	assertFields(await second.read(), start);
+	await assert.rejects(
+		first.setAiEnabledInstallId(
+			{
+				...blink,
+				async verifyAlternate() {
+					await second.setShared(false, 0);
+					return true;
+				},
+			},
+			0,
+		),
+		/scope changed/iu,
+	);
+	await assert.rejects(first.setAiEnabledInstallId(disable, 0));
+	await Promise.all([
+		first.setAiEnabledInstallId(disable, 1),
+		second.setAiEnabledInstallId(blink, 1),
+	]);
+	assertFields(await first.read(), {
+		aiEnabledInstallId: null,
+		aiBgeInstallId: null,
+	});
+	assertFields(await second.read(), {
+		aiEnabledInstallId: "fast",
+		aiBgeInstallId: "deep",
+		aiPropertiesModel: "bge",
+	});
+});
+
+test("retiring a model migrates both scopes and removes only its private database after commit", async (t) => {
+	const { create, factory } = fixture(t);
+	const store = create();
+	const local = ["vault", "/synthetic/first"];
+	const retired = "gridboard-ai-gemma";
+	const remaining = ["gridboard-ai", "gridboard-ai-bge"];
+	for (const name of [retired, ...remaining]) {
+		(await requestResult(factory.open(name, 1))).close();
+	}
+	const previous = {
+		...(await store.read()),
+		aiSearchModel: "gemma",
+		aiPropertiesModel: "bge",
+		aiGemmaInstallId: "old",
+		aiBgeInstallId: "q8",
+		aiCardMode: "manual",
+	};
+	await seedProfile(factory, [
+		["preferences", previous],
+		[
+			local,
+			{
+				...previous,
+				aiEnabledInstallId: "fast",
+				aiSearchModel: "bge",
+				aiPropertiesModel: "gemma",
+			},
+		],
+	]);
+	const aborted = abortAfterPut(t, "preferences");
+	await assert.rejects(store.read(), /aborted/iu);
+	aborted.mock.restore();
+	const names = async () => (await factory.databases()).map((db) => db.name);
+	assert.ok((await names()).includes(retired));
+	assertFields(await store.read(), {
+		aiSearchModel: undefined,
+		aiPropertiesModel: "bge",
+		aiCardMode: "manual",
+	});
+	assertFields(await store.setShared(false, 0), {
+		aiSearchModel: undefined,
+		aiPropertiesModel: "blink",
+		aiEnabledInstallId: "fast",
+		aiCardMode: "manual",
+	});
+	for (const key of ["preferences", local]) {
+		const fields = await readProfile(factory, key);
+		assert.ok(!Object.hasOwn(fields, "aiSearchModel"));
+		assert.ok(
+			!Object.keys(fields).some((field) => field.startsWith("aiGemma")),
+		);
+	}
+	assert.deepEqual(
+		(await names()).sort(),
+		["gridboard", ...remaining].sort(),
+	);
+});
+
 function requestResult(request) {
 	return new Promise((resolve, reject) => {
 		request.onsuccess = () => resolve(request.result);
@@ -333,24 +581,71 @@ test("an aborted promotion leaves scope and shared preferences unchanged", async
 	assertFields(await readProfile(factory, "preferences"), local);
 });
 
-test("retired modes keep text-only results and manual tuning", async (t) => {
-	const tuning = {
-		aiSearchWeight: 75,
-		aiSearchStrictness: "low",
+test("the list, card and exact matches stay independent across scopes", async (t) => {
+	const { create, factory } = fixture(t);
+	const store = create();
+	const local = {
+		aiSearchMode: "hybrid",
+		aiCardMode: "off",
+		aiSearchPreferExact: true,
+	};
+	await seedProfile(factory, [
+		[
+			"preferences",
+			{ aiSearchMode: "textOnly", aiSearchPreferExact: false },
+		],
+		[["vault", "/synthetic/first"], local],
+	]);
+	assertFields(await store.read(), {
+		aiSearchMode: "textOnly",
+		aiCardMode: "auto",
+		aiSearchPreferExact: false,
+	});
+	await store.write({ aiCardMode: "manual" }, 0);
+	await store.write({ aiSearchMode: "semantic" }, 0);
+	assertFields(await store.setShared(false, 0), local);
+	assertFields(await readProfile(factory, "preferences"), {
+		aiSearchMode: "semantic",
+		aiCardMode: "manual",
+		aiSearchPreferExact: false,
+	});
+	await assert.rejects(store.write({ aiCardMode: "invalid" }, 1));
+});
+
+test("unsupported search fields are ignored on read and write without changing models", async (t) => {
+	const { create, factory } = fixture(t);
+	const store = create();
+	const saved = {
+		aiEnabledInstallId: "fast",
+		aiBgeInstallId: "deep",
+		aiPropertiesModel: "bge",
 		aiSearchPreferExact: false,
 	};
+	const unknown = {
+		aiBgeWeight: 0,
+		aiBgeStrictness: "high",
+		aiSearchWeight: 0,
+		aiSearchStrictness: "low",
+		aiSearchModel: "bge",
+	};
 	for (const aiSearchMode of ["fallback", "rerank"]) {
-		const { create, factory } = fixture(t);
 		await seedProfile(factory, [
-			["preferences", { ...tuning, aiSearchMode }],
+			["preferences", { ...saved, ...unknown, aiSearchMode }],
 		]);
-		const store = create();
-		assertFields(await store.read(), {
-			...tuning,
-			aiSearchMode: "textOnly",
+		const snapshot = await store.read();
+		assertFields(snapshot, {
+			...saved,
+			aiSearchMode: "hybrid",
+			aiCardMode: "auto",
 		});
-		await store.write({ aiSearchMode: "hybrid" }, 0);
-		assertFields(await store.read(), { ...tuning, aiSearchMode: "hybrid" });
+		await assert.rejects(store.write({ aiSearchMode }, 0));
+		await store.write({ ...unknown, aiCardMode: "manual" }, 0);
+		const recorded = await readProfile(factory, "preferences");
+		assertFields(recorded, { ...saved, aiCardMode: "manual" });
+		for (const key of Object.keys(unknown)) {
+			assert.ok(!Object.hasOwn(snapshot, key), key);
+			assert.ok(!Object.hasOwn(recorded, key), key);
+		}
 	}
 });
 

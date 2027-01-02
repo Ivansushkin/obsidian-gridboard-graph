@@ -1,5 +1,5 @@
 import type { RequestUrlParam, RequestUrlResponse } from "obsidian";
-import { BLINK, MODEL_URL, ModelFailure, type ModelFile } from "../ai/manifest";
+import { MODEL_BUNDLES, ModelFailure, type ModelFile } from "../ai/manifest";
 
 type Request = (
 	params: RequestUrlParam,
@@ -39,7 +39,8 @@ export function createDownload(request: Request) {
 		signal: AbortSignal,
 		onBytes: (received: number) => void,
 	): Promise<ArrayBuffer> {
-		const url = MODEL_URL + "/resolve/" + BLINK.revision + "/" + file.name;
+		const model = MODEL_BUNDLES[file.model];
+		const url = model.url + "/resolve/" + model.revision + "/" + file.name;
 		let buffer: Uint8Array<ArrayBuffer> | undefined;
 		for (let start = 0; start < file.size; start += CHUNK) {
 			const end = Math.min(start + CHUNK, file.size) - 1;

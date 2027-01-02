@@ -20,6 +20,13 @@ export class PreviewSearchSource implements SearchSource {
 		}
 		return this.client.search(query);
 	}
+	async numberedPaths(tokens: string[], signal: AbortSignal) {
+		signal.throwIfAborted();
+		if (!this.client) {
+			throw new Error("Index not ready");
+		}
+		return this.client.numberedPaths(tokens);
+	}
 	async verify(query: string, hit: SearchHit) {
 		const doc = this.documents.get(hit.path);
 		return doc && this.client?.verify(query, doc);

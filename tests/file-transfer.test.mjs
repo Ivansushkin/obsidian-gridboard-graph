@@ -95,6 +95,9 @@ async function transferFixture(
 		}
 	}
 	class Element {
+		createDiv(options) {
+			return this.createEl("div", options);
+		}
 		createEl(tag, options) {
 			const element = new Element();
 			if (tag === "form" || tag === "input") {
@@ -376,6 +379,48 @@ test("the folder menu immediately creates and opens notes and numbers both kinds
 	assert.deepEqual(opened, ["A/Черновик.md", "A/Черновик 2.md"]);
 });
 
+test("Explorer and file menus keep only Obsidian's delete command and reveal the parent after confirmation", async (t) => {
+	const { app, openMenu, entries, revealed } = await transferFixture(t);
+	const selected = [];
+	app.workspace.trigger = (_name, menu, target) => {
+		menu.addItem((item) =>
+			item
+				.setSection("danger")
+				.setTitle("nativeDelete")
+				.setIcon("lucide-trash-2")
+				.setWarning(true)
+				.onClick(async () => {
+					selected.push(target);
+					if (selected.length === 1) {
+						return target instanceof TFile ? undefined : false;
+					}
+					entries.delete(target.path);
+					target.parent = null;
+					return target instanceof TFile ? undefined : true;
+				}),
+		);
+	};
+	for (const [kind, path] of [
+		["folder", "A/Empty"],
+		["file", "A/image.png"],
+	]) {
+		const target = entries.get(path);
+		const { items } = openMenu(undefined, { kind, path });
+		assert.ok(!items.has("deleteGraphItem"));
+		const remove = items.get("nativeDelete");
+		const before = revealed.length;
+		await remove();
+		assert.equal(revealed.length, before);
+		await remove();
+		assert.deepEqual(selected, [target, target]);
+		assert.equal(revealed.length, before + 1);
+		assert.deepEqual(revealed.at(-1).targets, [
+			{ kind: "folder", path: "A" },
+		]);
+		selected.length = 0;
+	}
+});
+
 test("deletion reveals the original parent only after the selected file or folder disappears", async (t) => {
 	const { app, openMenu, entries, revealed } = await transferFixture(t);
 	for (const [kind, path] of [
@@ -404,13 +449,16 @@ test("deletion reveals the original parent only after the selected file or folde
 	}
 });
 
-test("a failed deletion or replacement parent cannot move the camera", async (t) => {
-	const { app, openMenu, entries, revealed, notices } =
+test("the link menu uses FileManager when Delete is absent and skips a failed deletion or replacement parent", async (t) => {
+	const { app, openMenu, entries, revealed, notices, events } =
 		await transferFixture(t);
 	const path = "A/image.png";
+	app.metadataCache.getFirstLinkpathDest = () => entries.get(path);
+	app.workspace.handleLinkContextMenu = () => true;
 	const remove = openMenu(undefined, { kind: "file", path }).items.get(
 		"deleteGraphItem",
 	);
+	assert.deepEqual(events, []);
 	app.fileManager.promptForDeletion = async () => {
 		throw new Error("failed");
 	};

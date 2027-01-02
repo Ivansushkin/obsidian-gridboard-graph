@@ -106,7 +106,7 @@ export function createPropertyCard(
 	grid: boolean,
 	t: Translate,
 ): HTMLElement {
-	const card = doc.createElement("div");
+	const card = GraphDom.detached(doc, "div");
 	card.className = "gg-note-properties-summary";
 	card.classList.toggle("is-square", grid);
 	const dom = new GraphDom(card);
@@ -185,7 +185,7 @@ export class CardMeasurer {
 	private deferred = false;
 
 	constructor(private readonly host: HTMLElement) {
-		this.area = host.ownerDocument.createElement("div");
+		this.area = GraphDom.detached(host.ownerDocument, "div");
 		this.area.className = "gg-property-measure";
 		this.area.setAttribute("aria-hidden", "true");
 	}

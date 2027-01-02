@@ -7,6 +7,7 @@ export type EncodingRole = "query" | "document" | "label";
 /** Encoders return unit vectors in a shared space. Roles may have different tokenization. */
 export interface TextEncoderModel {
 	readonly dimensions: number;
+	readonly adapter?: EncodingProfile["adapter"];
 	readonly maxPassageChars?: number;
 	encode(text: string, role?: EncodingRole): Float32Array | undefined;
 }
@@ -35,6 +36,7 @@ export function similarity(a: Float32Array, b: Float32Array) {
 
 /** Decode the pinned, verified INT8 table without expanding it to floating point. */
 export class BlinkEncoder implements TextEncoderModel {
+	readonly adapter = "blink";
 	readonly dimensions = DIMENSIONS;
 	readonly maxPassageChars = TOKEN_LIMIT;
 	private readonly tokenizer: Tokenizer;
@@ -65,19 +67,30 @@ export class BlinkEncoder implements TextEncoderModel {
 }
 
 /** The worker only accepts built-in providers and a locally verified model bundle. */
-const providers: Record<
-	EncodingProfile["adapter"],
-	(bundle: Bundle) => Promise<TextEncoderModel>
-> = {
+const providers = {
 	blink: async (bundle) =>
 		new BlinkEncoder(
 			JSON.parse(await bundle.get("tokenizer.json")!.text()) as object,
 			await bundle.get("model.safetensors")!.arrayBuffer(),
 		),
-};
+	bge: async (bundle, wasm) => {
+		if (!wasm) {
+			throw new Error("Missing embedded wllama runtime");
+		}
+		const { BgeEncoder } = await import("./bge");
+		return BgeEncoder.open(bundle, wasm);
+	},
+} satisfies Record<
+	EncodingProfile["adapter"],
+	(bundle: Bundle, wasm?: string) => Promise<TextEncoderModel>
+>;
 
-export async function createEncoder(profile: EncodingProfile, bundle: Bundle) {
-	const encoder = await providers[profile.adapter](bundle);
+export async function createEncoder(
+	profile: EncodingProfile,
+	bundle: Bundle,
+	wasm?: string,
+) {
+	const encoder = await providers[profile.adapter](bundle, wasm);
 	if (encoder.dimensions !== profile.dimensions) {
 		throw new Error("Invalid model dimensions");
 	}

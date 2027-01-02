@@ -9,18 +9,33 @@ export class GraphDom {
 
 	constructor(readonly root: HTMLElement) {}
 
-	/** Mount an HTML element using the helpers available in its parent document. */
+	/** Use Obsidian's helper when present and the native DOM in the standalone preview. */
+	private static createHtml<K extends keyof HTMLElementTagNameMap>(
+		document: Document,
+		tag: K,
+	): HTMLElementTagNameMap[K] {
+		const fragment = GraphDom.fragmentFor(document);
+		return typeof fragment.createEl === "function"
+			? fragment.createEl(tag)
+			: document.createElement(tag);
+	}
+
+	/** Keep cards and measurement elements off the shared fragment until mounted. */
+	static detached<K extends keyof HTMLElementTagNameMap>(
+		document: Document,
+		tag: K,
+	): HTMLElementTagNameMap[K] {
+		const element = GraphDom.createHtml(document, tag);
+		element.remove();
+		return element;
+	}
+
 	static mount<K extends keyof HTMLElementTagNameMap>(
 		parent: Element,
 		tag: K,
 		className: string,
 	): HTMLElementTagNameMap[K] {
-		const document = parent.ownerDocument;
-		const fragment = GraphDom.fragmentFor(document);
-		const element =
-			typeof fragment.createEl === "function"
-				? fragment.createEl(tag)
-				: document.createElement(tag);
+		const element = GraphDom.createHtml(parent.ownerDocument, tag);
 		element.className = className;
 		parent.append(element);
 		return element;
@@ -28,12 +43,7 @@ export class GraphDom {
 
 	/** Create an off-DOM canvas in the document that owns the graph or settings. */
 	static canvas(owner: HTMLElement): HTMLCanvasElement {
-		const document = owner.ownerDocument;
-		const fragment = GraphDom.fragmentFor(document);
-		if (typeof fragment.createEl === "function") {
-			return fragment.removeChild(fragment.createEl("canvas"));
-		}
-		return document.createElement("canvas");
+		return GraphDom.detached(owner.ownerDocument, "canvas");
 	}
 
 	/** Use helpers from the destination realm even when an adopted parent retains its original prototype. */

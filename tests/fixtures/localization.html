@@ -36,9 +36,15 @@
 				}
 			}
 			const hint = (control) =>
-				control.ownerDocument.getElementById(
-					control.getAttribute("aria-describedby"),
-				)?.textContent;
+				control
+					.getAttribute("aria-describedby")
+					?.split(/\s+/)
+					.map(
+						(id) =>
+							control.ownerDocument.getElementById(id)
+								?.textContent,
+					)
+					.join(" ");
 			let translate = getTranslator("en", "en");
 			const t = (...args) => translate(...args);
 			const graph = new GraphRenderer(
@@ -185,9 +191,46 @@
 							t("aiTitle") &&
 							host.querySelector(".gg-ai-heading").textContent ===
 								t("aiTitle") &&
+							host.querySelector(".gg-ai-model-intro")
+								.textContent === t("aiModelIntro") &&
 							host.querySelector(".gg-ai-privacy").textContent ===
 								t("aiPrivacy"),
 						language + ": AI panel language",
+					);
+					const picker = host.querySelector(
+						".gg-ai-properties select.gg-ai-property-roles",
+					);
+					assert(
+						picker.hidden &&
+							picker.getAttribute("aria-label") ===
+								t("aiNoteProperties") &&
+							picker.parentElement.querySelector("p")
+								.textContent === t("aiNoModels") &&
+							picker.querySelector(
+								'[data-model="blink"] .gg-ai-role-description',
+							).textContent === t("aiPropFast") &&
+							picker.querySelector(
+								'[data-model="bge"] .gg-ai-role-description',
+							).textContent === t("aiPropContext") &&
+							host
+								.querySelector(
+									".gg-ai-search .gg-ai-search-roles",
+								)
+								.getAttribute("aria-label") === t("aiSearch") &&
+							hint(host.querySelector(".gg-ai-pick")) ===
+								t("aiBlinkDescription") &&
+							hint(
+								host.querySelector(
+									'[data-model="bge"] .gg-ai-pick',
+								),
+							) ===
+								t("aiBgeDescription") +
+									" " +
+									t("aiBgeWarning") &&
+							host.querySelector(
+								'[data-model="bge"] .gg-ai-tip p',
+							).textContent === t("aiBgeAbout"),
+						language + ": model selectors and download description",
 					);
 					const properties = host.querySelector(".gg-ai-properties");
 					const languageHelp = properties.querySelector(
@@ -226,16 +269,17 @@
 								".gg-prop-footer .gg-prop-primary",
 							).textContent === t("aiPropGenerate") &&
 							properties.querySelector(".gg-ai-badge")
-								.textContent ===
-								host.querySelector(".gg-ai-search .gg-ai-badge")
-									.textContent,
+								.textContent &&
+							host.querySelector(
+								".gg-ai-search .gg-ai-role-summary p",
+							).textContent === t("aiNeedModelTab"),
 						language + " AI property demo and model badges",
 					);
 					assert(
 						host.querySelectorAll(".gg-ai-settings select")
-							.length === 1 &&
+							.length === 2 &&
 							hint(host.querySelector(".gg-aiMode")) ===
-								t("hybridHint") &&
+								t("textOnlyHint") &&
 							hint(host.querySelector(".gg-ai-exact")) ===
 								t("aiExactHint") &&
 							[...host.querySelectorAll(".gg-ai-tab")]
@@ -247,22 +291,22 @@
 									t("aiModels"),
 								].join("|") &&
 							host.querySelector(
-								".gg-ai-features .gg-ai-feature:last-child strong",
-							).textContent === t("aiNoteProperties") &&
+								".gg-ai-models .gg-ai-caption strong",
+							).textContent === t("aiModels") &&
 							[
-								...host.querySelectorAll(
-									".gg-ai-settings option",
-								),
+								...host.querySelectorAll(".gg-aiMode option"),
 							].every(
 								(option) =>
 									option.textContent === t(option.value) &&
 									option.title === t(option.value + "Hint"),
 							) &&
 							host.querySelector(".gg-aiMode").selectedOptions[0]
-								.textContent === t("hybrid") &&
-							host
-								.querySelector(".gg-aiStrictness")
-								.getAttribute("aria-valuetext") === t("medium"),
+								.textContent === t("textOnly") &&
+							host.querySelector(".gg-aiCardMode")
+								.selectedOptions[0].textContent ===
+								t("aiCardAuto") &&
+							hint(host.querySelector(".gg-aiCardMode")) ===
+								t("aiCardHint"),
 						language + " AI search settings",
 					);
 					assert(
@@ -403,8 +447,7 @@
 						language: "ja",
 						aiEnabledInstallId: "first-install",
 						aiSearchMode: "semantic",
-						aiSearchWeight: 25,
-						aiSearchStrictness: "high",
+						aiCardMode: "manual",
 						aiSearchPreferExact: true,
 						layoutBalance: 3,
 						blockSpacing: 224,
@@ -445,24 +488,24 @@
 				assert(
 					committed.aiEnabledInstallId === "first-install" &&
 						committed.aiSearchMode === "semantic" &&
-						committed.aiSearchWeight === 25 &&
-						committed.aiSearchStrictness === "high" &&
+						committed.aiCardMode === "manual" &&
 						committed.aiSearchPreferExact,
 					"installed model preference missing from shared settings",
 				);
 				const { searchRevision: revisionBefore } =
 					await writer.setShared(false, 0);
 				await writer.write(
-					{ aiEnabledInstallId: null, aiSearchWeight: 80 },
+					{ aiEnabledInstallId: null, aiCardMode: "off" },
 					1,
 				);
 				const localReader = await reader.read();
 				const localWriter = await writer.read();
 				assert(
-					localReader.aiSearchWeight === 25 &&
-						localWriter.aiSearchWeight === 80 &&
+					localReader.aiCardMode === "manual" &&
+						localWriter.aiCardMode === "off" &&
+						localWriter.aiSearchMode === "semantic" &&
 						localWriter.searchRevision === revisionBefore,
-					"local AI weight reused text index without touching another vault",
+					"local card preference affected the list, text index or another vault",
 				);
 				assert(
 					localReader.aiEnabledInstallId === "first-install" &&
@@ -592,8 +635,7 @@
 					".gg-ai-panel .gg-ai-search .gg-ai-settings",
 				);
 				const mode = aiSettings.querySelector(".gg-aiMode"),
-					weight = aiSettings.querySelector(".gg-aiWeight"),
-					threshold = aiSettings.querySelector(".gg-aiStrictness"),
+					cardMode = aiSettings.querySelector(".gg-aiCardMode"),
 					exact = aiSettings.querySelector(".gg-ai-exact");
 				previewDoc.querySelector(".gg-ai-primary").click();
 				const installDeadline = Date.now() + 15000;
@@ -613,49 +655,30 @@
 						",",
 					) === "hybrid,textOnly,semantic" &&
 						mode.value === "hybrid" &&
-						weight.value === "50" &&
-						threshold.value === "1" &&
+						cardMode.disabled &&
+						cardMode.closest(".gg-ai-card-settings").hidden &&
 						exact.getAttribute("aria-checked") === "true",
-					"default AI settings",
+					"default AI settings with Blink only",
 				);
-				update(weight, "75");
-				update(threshold, "0");
 				exact.click();
 				update(mode, "textOnly");
 				assert(
-					weight.disabled &&
-						exact.disabled &&
-						threshold.disabled &&
+					exact.disabled &&
+						exact.parentElement.hidden &&
 						!mode.disabled &&
-						[weight, exact, threshold].every(
-							(el) =>
-								hint(el) &&
-								!el.parentElement.querySelector(
-									".gg-ai-field-help",
-								).disabled,
-						) &&
 						hint(mode) === mode.selectedOptions[0].title,
-					"text-only mode locks AI settings and preserves help",
+					"text-only mode hides exact priority and preserves help",
 				);
 				update(mode, "semantic");
 				assert(
-					weight.disabled && !threshold.disabled && exact.disabled,
-					"semantic mode ignores influence and exact priority",
+					exact.disabled && !mode.disabled,
+					"semantic mode ignores exact priority",
 				);
 				update(mode, "hybrid");
 				assert(
-					!weight.disabled &&
-						!threshold.disabled &&
-						!exact.disabled &&
-						weight.value === "75" &&
-						threshold.value === "0" &&
+					!exact.disabled &&
 						exact.getAttribute("aria-checked") === "false",
-					"switching modes preserves tuning",
-				);
-				update(weight, "0");
-				assert(
-					!weight.disabled && threshold.disabled && exact.disabled,
-					"zero weight bypass",
+					"switching modes preserves exact priority",
 				);
 				const automatic = getTranslator(
 					"system",

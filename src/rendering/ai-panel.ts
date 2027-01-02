@@ -1,20 +1,22 @@
-import { defaultModels, type AiFeature } from "../ai/features";
+import { defaultModels, modelKeys } from "../ai/features";
+import { canCancelInstallation } from "../ai/installation";
 import type { Messages, Translate } from "../i18n";
-import type { ChangeAiSearch } from "../settings/ai-search";
+import { defaultAiSearch, type ChangeAiSearch } from "../settings/ai-search";
+import {
+	createPropertyRoles,
+	createSearchRoles,
+	enabledModel,
+	setModelText,
+} from "./ai-roles";
+import { createTaskStatus, formatModelSize } from "./task-status";
 import { createAiHelp } from "./ai-help";
 import { createAiSettings } from "./ai-settings";
 import { createProperties } from "./ai-properties";
-import {
-	createAiTabs,
-	modelIcon,
-	propertiesIcon,
-	searchIcon,
-	lockIcon,
-} from "./ai-tabs";
+import { createAiTabs, modelIcon, lockIcon } from "./ai-tabs";
 import type { GraphDom } from "./dom";
 
 import type { AiActions, AiActivity, AiState } from "../ai/manager";
-import { MODEL, MODEL_URL, MODEL_SIZE } from "../ai/manifest";
+import { MODEL_BUNDLES, type ModelKey } from "../ai/manifest";
 
 /** Keep the smaller toolbar icon legible by omitting the two inner folds. */
 export function aiIcon(dom: GraphDom, target: "button" | "emblem") {
@@ -41,10 +43,11 @@ export function aiIcon(dom: GraphDom, target: "button" | "emblem") {
 /** Finish a short request's breath and coalesce adjacent batches without restarting mid-cycle. */
 function bindBrain(
 	trigger: HTMLButtonElement,
-	ai: AiActions,
+	emblem: SVGSVGElement,
 	signal: AbortSignal,
 ) {
-	const icon = trigger.querySelector<SVGSVGElement>(".gg-ai-brain")!;
+	const small = trigger.querySelector<SVGSVGElement>(".gg-ai-brain")!;
+	let icon = small;
 	let motion: MediaQueryList | undefined;
 	let activity: AiActivity = "idle";
 	let cycle: Animation | undefined;
@@ -69,17 +72,13 @@ function bindBrain(
 				{ transform: "scale(1.11)", easing: "ease-in-out" },
 				{ transform: "scale(1)" },
 			],
-			activity === "index" ? 2150 : 700,
+			activity === "query" ? 700 : 2150,
 		);
 		cycle.onfinish = () => {
 			cycle = undefined;
 			play();
 		};
 	};
-	const unsubscribe = ai.subscribeActivity?.((next) => {
-		activity = next;
-		play();
-	});
 	const syncDocument = () => {
 		cancel();
 		motion?.removeEventListener("change", play);
@@ -92,16 +91,25 @@ function bindBrain(
 	signal.addEventListener(
 		"abort",
 		() => {
-			unsubscribe?.();
 			cancel();
 		},
 		{ once: true },
 	);
 	return {
 		syncDocument,
-		stop() {
-			activity = "idle";
-			cancel();
+		update(
+			this: void,
+			next: AiActivity,
+			open: boolean,
+			immediate: boolean,
+		) {
+			const target = open ? emblem : small;
+			if (icon !== target || immediate) {
+				cancel();
+				icon = target;
+			}
+			activity = next;
+			play();
 		},
 	};
 }
@@ -146,6 +154,7 @@ function constellation(dom: GraphDom) {
 /** Render the search-anchored panel. GraphPanels owns focus and visibility. */
 export function createAiPanel(
 	dom: GraphDom,
+	overlay: HTMLElement,
 	panel: {
 		element: HTMLElement;
 		body: HTMLElement;
@@ -163,7 +172,8 @@ export function createAiPanel(
 	body.setAttribute("aria-labelledby", heading.id);
 	const header = heading.parentElement!;
 	const emblem = dom.html("div", "gg-ai-emblem", header);
-	emblem.append(aiIcon(dom, "emblem"));
+	const large = aiIcon(dom, "emblem");
+	emblem.append(large);
 	header.prepend(emblem, constellation(dom));
 	const labels = new Map<HTMLElement, keyof Messages>();
 
@@ -181,27 +191,74 @@ export function createAiPanel(
 		return el;
 	};
 	const tabs = createAiTabs(dom, body, heading, t, signal, () => reset());
-	const badges = new Map<HTMLElement, AiFeature>();
-	function modelBadge(parent: HTMLElement, feature: AiFeature) {
-		const badge = dom.html("span", "gg-ai-badge", parent);
-		badge.append(glyph(modelIcon));
-		badges.set(dom.html("span", "", badge), feature);
-	}
-	modelBadge(tabs.search, "search");
-	const propertyModel = dom.html("div", "gg-prop-model", tabs.properties);
-	modelBadge(propertyModel, "properties");
-	const betaHelp = dom.html("div", "gg-prop-help", propertyModel);
-	const beta = button(betaHelp, "gg-prop-beta");
-	beta.textContent = "Beta";
-	const betaTip = dom.html("div", "gg-prop-tip", betaHelp);
-	betaTip.id = tabs.properties.id + "-beta";
-	betaTip.setAttribute("role", "tooltip");
-	beta.setAttribute("aria-describedby", betaTip.id);
-	labels.set(betaTip, "aiPropBeta");
+	let state: AiState = { phase: "initial" };
+	const currentModels = () => state.catalog ?? { blink: state };
+	let searchOptions = defaultAiSearch;
+	let fullText = true;
+	let rolesLocked = false;
 	const hints = createAiHelp(dom, body, t, glyph, signal);
-	hints.bind(beta, betaTip);
+	const brain = bindBrain(trigger, large, signal);
+	const tasks = createTaskStatus(
+		dom,
+		overlay,
+		panel,
+		t,
+		signal,
+		ai,
+		brain.update,
+		tabs.currentTab,
+	);
+
+	let searchEditable = !!changeAiSearch;
+	const searchRoles = createSearchRoles(
+		dom,
+		tabs.search,
+		t,
+		glyph,
+		signal,
+		(model) => {
+			search?.toggleModel(model);
+		},
+	);
+	function renderRoles() {
+		searchRoles(
+			currentModels(),
+			searchOptions,
+			fullText,
+			rolesLocked || !searchEditable,
+		);
+		tasks.models(currentModels(), searchOptions, fullText, rolesLocked);
+	}
+	const propertyList = createPropertyRoles(
+		dom,
+		tabs.properties,
+		t,
+		glyph,
+		signal,
+		ai,
+	);
+	let inSession = false;
+	const propertyModel = dom.html("div", "gg-prop-model", tabs.properties);
+	const propertyBadge = dom.html("span", "gg-ai-badge", propertyModel);
+	propertyBadge.hidden = true;
+	propertyBadge.append(glyph(modelIcon));
+	const propertyName = dom.html("span", "", propertyBadge);
+	const intro = dom.html("span", "gg-prop-intro", propertyModel);
+	labels.set(intro, "aiPropIntro");
 	const search = changeAiSearch
-		? createAiSettings(tabs.search, t, changeAiSearch, hints.field)
+		? createAiSettings(
+				tabs.search,
+				t,
+				changeAiSearch,
+				hints.field,
+				signal,
+				(options, text, editable) => {
+					searchOptions = options;
+					fullText = text;
+					searchEditable = editable;
+					renderRoles();
+				},
+			)
 		: undefined;
 	const properties = createProperties(
 		dom,
@@ -212,76 +269,237 @@ export function createAiPanel(
 		signal,
 		ai,
 		finishSession,
-		(locked) => {
-			const close =
-				header.querySelector<HTMLButtonElement>(".gg-panel-close");
-			if (close) {
-				close.disabled = locked;
+		(active) => {
+			if (active === inSession) {
+				return;
 			}
+			inSession = active;
+			propertyList.wrap.hidden = active;
+			propertyBadge.hidden = !active;
+			intro.hidden = active;
+			renderPropertyControls();
 		},
+		tasks.properties,
 	);
+	labels.set(dom.html("p", "gg-ai-model-intro", tabs.models), "aiModelIntro");
 	const privacy = dom.html("div", "gg-ai-privacy", tabs.models);
 	privacy.append(glyph(lockIcon));
 	labels.set(dom.html("p", "", privacy), "aiPrivacy");
-	const features = dom.html("div", "gg-ai-features", tabs.models);
-	labels.set(dom.html("strong", "", features), "aiFeatures");
-	function feature(
-		title: keyof Messages,
-		description: keyof Messages,
-		icon: string,
-	) {
-		const row = dom.html("div", "gg-ai-feature", features);
-		dom.html("div", "gg-ai-icon", row).append(glyph(icon));
-		const copy = dom.html("div", "gg-ai-copy", row);
-		const line = dom.html("div", "gg-ai-feature-title", copy);
-		labels.set(dom.html("strong", "", line), title);
-		modelBadge(line, title === "aiSearch" ? "search" : "properties");
-		labels.set(dom.html("p", "", copy), description);
+	/** Protect the current binding, including a fallback that would be replaced on enable. */
+	function protectedModel(key: ModelKey, enable = false) {
+		return (
+			inSession &&
+			(key ===
+				(ai?.models ?? defaultModels).properties.encoding.adapter ||
+				(enable && key === ai?.preferredPropertiesModel))
+		);
 	}
-	feature("aiSearch", "aiSearchDescription", searchIcon);
-	feature("aiNoteProperties", "aiPropertiesDescription", propertiesIcon);
-
+	function renderPropertyControls() {
+		const bound = ai?.models?.properties ?? defaultModels.properties;
+		const models = state.catalog ?? { [bound.encoding.adapter]: state };
+		propertyList.update(models, bound, rolesLocked || inSession);
+		for (const { key, toggle, remove, pick, choice } of cards) {
+			const enabling = stateOf(key).phase === "disabled";
+			toggle.setAttribute(
+				"aria-disabled",
+				String(rolesLocked || protectedModel(key, enabling)),
+			);
+			remove.disabled = rolesLocked || protectedModel(key);
+			pick.disabled = !ai || rolesLocked || protectedModel(key, true);
+			choice.classList.toggle(
+				"is-selectable",
+				!pick.hidden && !pick.disabled,
+			);
+		}
+		confirm.disabled = !!confirming && !canConfirm();
+		const selected = selectedCards();
+		install.disabled =
+			!ai ||
+			rolesLocked ||
+			!selected.length ||
+			selected.some(({ pick }) => pick.disabled);
+	}
 	const footer = dom.html("div", "gg-ai-footer", tabs.models);
 	const caption = dom.html("div", "gg-ai-caption", footer);
-	const listTitle = dom.html("strong", "", caption);
+	labels.set(dom.html("strong", "", caption), "aiModels");
 	const count = dom.html("span", "gg-ai-count", caption);
 	count.setAttribute("aria-live", "polite");
-	const entry = dom.html("div", "gg-ai-entry", footer);
-	const summary = dom.html("div", "gg-ai-summary", entry);
-	const group = dom.html("div", "gg-ai-model", summary);
-	const choice = dom.html("label", "gg-ai-choice", group);
-	const pick = dom.html("input", "gg-ai-pick", choice);
-	pick.type = "checkbox";
-	pick.checked = true;
-	pick.disabled = !ai;
-	choice.append(MODEL);
-	const { button: help, name: helpName } = hints.question(
-		group,
-		"gg-ai-help",
-		element.id + "-info",
-	);
-	const tip = dom.html("div", "gg-ai-tip", group);
-	tip.id = element.id + "-info";
-	help.setAttribute("aria-controls", tip.id);
-	dom.html("strong", "", tip).textContent = MODEL;
-	labels.set(dom.html("p", "", tip), "aiAbout");
-	const link = dom.html("a", "", tip);
-	link.href = MODEL_URL;
-	link.target = "_blank";
-	link.rel = "noopener noreferrer";
-	labels.set(dom.html("span", "", link), "aiLink");
-	link.append(glyph("M14 4h6v6M20 4 10 14M10 5H5v15h14v-6"));
-	const hideHelp = hints.bind(help, tip);
-	const size = dom.html("span", "gg-ai-size", summary);
-	const meta = dom.html("div", "gg-ai-meta", entry);
-	const status = dom.html("strong", "gg-ai-status", meta);
-	status.setAttribute("role", "status");
-	const progress = dom.html("progress", "gg-ai-progress", entry);
-	progress.max = 100;
-	const warning = dom.html("div", "gg-ai-warning", entry);
-	labels.set(dom.html("strong", "", warning), "aiRemove");
-	labels.set(dom.html("p", "", warning), "aiRemoveDescription");
-	const controls = dom.html("div", "gg-ai-actions gg-ai-manage", meta);
+	let confirming: { key: ModelKey; id: string } | undefined;
+	let busy = false;
+	const stateOf = (key: ModelKey, current = state) =>
+		current.catalog?.[key] ?? current;
+	function canConfirm() {
+		return (
+			!!confirming &&
+			!busy &&
+			!protectedModel(confirming.key) &&
+			stateOf(confirming.key).id === confirming.id
+		);
+	}
+	// Keep card elements stable while progress or bindings change in another window.
+	const cards = modelKeys.map((key) => {
+		const { name, size: bytes, url } = MODEL_BUNDLES[key];
+		const entry = dom.html("div", "gg-ai-entry", footer);
+		entry.dataset.model = key;
+		const prefix = element.id + "-" + key;
+		const summary = dom.html("div", "gg-ai-summary", entry);
+		const group = dom.html("div", "gg-ai-model", summary);
+		const choice = dom.html("label", "gg-ai-choice", group);
+		const pick = dom.html("input", "gg-ai-pick", choice);
+		pick.type = "checkbox";
+		pick.checked = key === "blink";
+
+		const title = dom.html("span", "", choice);
+		title.textContent = name;
+		title.id = prefix + "-name";
+		entry.setAttribute("role", "group");
+		entry.setAttribute("aria-labelledby", title.id);
+		const { button: help, name: helpName } = hints.question(
+			group,
+			"gg-ai-help",
+			prefix + "-info",
+		);
+		const tip = dom.html("div", "gg-ai-tip", group);
+		tip.id = prefix + "-info";
+		help.setAttribute("aria-controls", tip.id);
+		dom.html("strong", "", tip).textContent = name;
+		labels.set(
+			dom.html("p", "", tip),
+			key === "bge" ? "aiBgeAbout" : "aiAbout",
+		);
+		const link = dom.html("a", "", tip);
+		link.href = url;
+		link.target = "_blank";
+		link.rel = "noopener noreferrer";
+		labels.set(dom.html("span", "", link), "aiLink");
+		link.append(glyph("M14 4h6v6M20 4 10 14M10 5H5v15h14v-6"));
+		const hideHelp = hints.bind(help, tip);
+		const description = dom.html("p", "gg-ai-model-description", summary);
+		description.id = prefix + "-model-description";
+		labels.set(
+			description,
+			key === "bge" ? "aiBgeDescription" : "aiBlinkDescription",
+		);
+		const details = [description.id];
+		if (key === "bge") {
+			const caution = dom.html("p", "gg-ai-model-warning", summary);
+			caution.id = prefix + "-model-warning";
+			caution.append(
+				glyph(
+					"M10.3 4a2 2 0 0 1 3.4 0l8 14a2 2 0 0 1-1.7 3H4a2 2 0 0 1-1.7-3zM12 9v4m0 4h.01",
+				),
+			);
+			labels.set(dom.html("span", "", caution), "aiBgeWarning");
+			details.push(caution.id);
+		}
+		pick.setAttribute("aria-describedby", details.join(" "));
+		const size = dom.html("span", "gg-ai-size", summary);
+		const meta = dom.html("div", "gg-ai-meta", entry);
+		const status = dom.html("strong", "gg-ai-status", meta);
+		status.setAttribute("role", "status");
+		const warning = dom.html("div", "gg-ai-warning", entry);
+		labels.set(dom.html("strong", "", warning), "aiRemove");
+		labels.set(dom.html("p", "", warning), "aiRemoveDescription");
+		const controls = dom.html("div", "gg-ai-actions gg-ai-manage", meta);
+		const toggle = button(
+			controls,
+			"gg-ai-model-toggle",
+			"M12 2v10M6 5a9 9 0 1 0 12 0",
+		);
+		const toggleLabel = dom.html("span", "", toggle);
+		const remove = button(
+			controls,
+			"gg-ai-remove",
+			"M3 6h18M9 6V3h6v3m-10 0 1 15h12l1-15M10 10v7m4-7v7",
+		);
+		labels.set(dom.html("span", "", remove), "deleteGraphItem");
+
+		pick.addEventListener("change", () => render(), { signal });
+		toggle.addEventListener(
+			"click",
+			() => {
+				if (
+					toggle.getAttribute("aria-disabled") !== "true" &&
+					!toggle.hidden
+				) {
+					ai?.setEnabled(stateOf(key).phase === "disabled", key);
+				}
+			},
+			{ signal },
+		);
+		remove.addEventListener(
+			"click",
+			() => {
+				const { id } = stateOf(key);
+				if (!id || remove.hidden || remove.disabled) {
+					return;
+				}
+				confirming = { key, id };
+				render();
+				cancel.focus();
+			},
+			{ signal },
+		);
+		function renderCard(available: boolean) {
+			const { phase, id, switching } = stateOf(key);
+			entry.hidden = !available;
+			entry.dataset.state = phase;
+			const canPick = phase === "initial" || phase === "damaged";
+			const enabled = phase === "enabled";
+			const disabled = phase === "disabled";
+			const warningOpen = confirming?.key === key;
+			pick.hidden = !available || !canPick;
+			entry.classList.toggle("is-picked", !pick.hidden && pick.checked);
+			help.hidden = !available || !!confirming || phase === "removing";
+			if (help.hidden) {
+				hideHelp();
+			}
+			warning.hidden = !warningOpen;
+			status.hidden =
+				(!enabled && !disabled && phase !== "damaged") || warningOpen;
+			entry.setAttribute("aria-busy", String(!!switching));
+			setModelText(
+				status,
+				status.hidden
+					? ""
+					: t(
+							enabled
+								? "aiEnabled"
+								: disabled
+									? "aiDisabled"
+									: "aiDamaged",
+						),
+			);
+			setModelText(helpName, t("aiHelp", { model: name }));
+			pick.setAttribute("aria-label", t("aiModel", { model: name }));
+			setModelText(size, formatModelSize(bytes, t));
+			remove.hidden =
+				!available ||
+				!id ||
+				(!canPick && !enabled && !disabled) ||
+				warningOpen;
+			toggle.hidden =
+				!available || (!enabled && !disabled) || warningOpen;
+			toggle.classList.toggle("gg-ai-disable", enabled);
+			toggle.classList.toggle("gg-ai-primary", disabled);
+			setModelText(toggleLabel, t(disabled ? "aiEnable" : "aiDisable"));
+			controls.hidden = remove.hidden && toggle.hidden;
+			meta.hidden = status.hidden && controls.hidden;
+		}
+		return {
+			key,
+			entry,
+			choice,
+			pick,
+			toggle,
+			remove,
+			tip,
+			help,
+			warning,
+			bytes,
+			renderCard,
+		};
+	});
 	const actions = dom.html("div", "gg-ai-actions", footer);
 	const action = (key: keyof Messages, cls: string) => {
 		const el = button(actions, cls);
@@ -290,186 +508,107 @@ export function createAiPanel(
 	};
 	const install = button(
 		actions,
-		"gg-ai-primary",
+		"gg-ai-primary gg-ai-install",
 		"M12 3v12m-5-5 5 5 5-5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4",
 	);
 	const installLabel = dom.html("span", "", install);
-	const toggle = button(
-		controls,
-		"gg-ai-disable",
-		"M12 2v10M6 5a9 9 0 1 0 12 0",
-	);
-	const toggleLabel = dom.html("span", "", toggle);
-	const remove = button(
-		controls,
-		"gg-ai-remove",
-		"M3 6h18M9 6V3h6v3m-10 0 1 15h12l1-15M10 10v7m4-7v7",
-	);
-	labels.set(dom.html("span", "", remove), "deleteGraphItem");
-
 	const cancel = action("cancelFolderAction", "gg-ai-cancel");
 	const confirm = action("deleteGraphItem", "gg-ai-danger");
 	const notice = dom.html("p", "gg-ai-notice", footer);
 	notice.setAttribute("role", "status");
-	const problem = dom.html("p", "gg-ai-notice gg-ai-error", footer);
-	problem.setAttribute("role", "alert");
-	const retry = action("aiRetry", "gg-ai-secondary");
-	retry.addEventListener("click", () => ai?.retrySearch?.(), { signal });
-
-	let state: AiState = { phase: "initial" };
-	let confirming: string | undefined;
-	const formatSize = (bytes: number) => {
-		const value = (bytes / 1e6).toFixed(2).replace(".", t("aiDecimal"));
-		return t("aiSize", { value });
-	};
-	const choices = [{ pick, bytes: MODEL_SIZE }];
-	const updateSelection = () => {
-		const available = choices.filter((item) => !item.pick.hidden);
-		const selected = available.filter((item) => item.pick.checked);
-		const bytes = selected.reduce((sum, item) => sum + item.bytes, 0);
-		count.hidden = available.length === 0;
-		count.textContent = t("aiSelected", {
-			count: selected.length,
-			total: available.length,
-		});
-		const repair = state.phase === "damaged";
-		install.disabled = !ai || (!repair && !selected.length);
-		const label = t(
-			repair ? "aiReinstall" : state.error ? "aiRetry" : "aiInstall",
+	const selectedCards = () =>
+		cards.filter(({ pick }) => !pick.hidden && pick.checked);
+	function render() {
+		const { phase, catalog } = state;
+		const bindings = ai?.models ?? defaultModels;
+		const shown = cards.filter(
+			({ key }) => catalog || !ai || key === "blink",
 		);
-		installLabel.textContent = bytes
-			? label + " · " + formatSize(bytes)
-			: label;
-	};
-	const render = () => {
-		const {
-			phase,
-			id,
-			received = 0,
-			error,
-			remote,
-			switching = false,
-		} = state;
-		const initial = phase === "initial";
-		const damaged = phase === "damaged";
-		const enabled = phase === "enabled";
-		const disabled = phase === "disabled";
-		const downloading = phase === "installing";
-		const busy = !initial && !damaged && !enabled && !disabled;
-		const warningOpen = !!confirming;
+		const states = shown.map(({ key }) => stateOf(key));
+		const installed = states.some(
+			({ phase }) => phase === "enabled" || phase === "disabled",
+		);
+		busy = states.some(
+			({ phase, switching }) =>
+				switching ||
+				!["initial", "enabled", "disabled", "damaged"].includes(phase),
+		);
+		const warning = cards.find(
+			({ key }) => key === confirming?.key,
+		)?.warning;
 		trigger.dataset.state = element.dataset.state = phase;
 		trigger.classList.toggle(
 			"is-uninstalled",
-			!!ai && initial && error !== "aiStorage",
+			!!ai &&
+				states.every(
+					({ phase, error }) =>
+						phase === "initial" && error !== "aiStorage",
+				),
 		);
-		if (!enabled && !disabled) {
-			hints.close();
-		}
-		tabs.installed(enabled || disabled);
-		search?.setModelEnabled(enabled);
-		for (const [badge, feature] of badges) {
-			const name = (ai?.models ?? defaultModels)[feature].name;
-			if (badge.textContent !== name) {
-				badge.textContent = name;
-			}
-		}
-		properties.setModelEnabled(enabled, id);
-		pick.hidden = !initial;
-		help.hidden = busy || warningOpen;
-		if (help.hidden) {
-			hideHelp();
-		}
-		listTitle.textContent = t(
-			initial
-				? "aiAvailable"
-				: enabled || disabled
-					? "aiInstalled"
-					: "aiModels",
+		tabs.installed(installed);
+		rolesLocked =
+			busy ||
+			!!warning ||
+			!!state.switching ||
+			!!state.assigningProperties;
+		renderRoles();
+		search?.setModels(currentModels());
+		const propertyState = stateOf(bindings.properties.encoding.adapter);
+		const enabled = enabledModel(propertyState);
+		properties.setModelEnabled(
+			enabled,
+			propertyState.id,
+			state.assigningProperties,
 		);
-		if (initial || damaged) {
-			updateSelection();
-		} else {
-			count.hidden = true;
+		propertyModel.hidden = !enabled;
+		setModelText(propertyName, bindings.properties.name);
+		for (const card of cards) {
+			card.renderCard(shown.includes(card));
 		}
-		warning.hidden = !warningOpen;
-		status.hidden = initial || warningOpen;
-		const names = {
-			initial: "aiInstall",
-			installing: "aiInstalling",
-			saving: "aiSaving",
-			verifying: "aiVerifying",
-			enabled: "aiEnabled",
-			disabled: "aiDisabled",
-			damaged: "aiDamaged",
-			reading: "aiReading",
-			removing: "aiRemoving",
-		} as const;
-		const index = state.index;
-		retry.hidden = !enabled || index !== "failed" || warningOpen;
-		notice.textContent = ai?.preview
-			? t("aiPreview")
-			: !ai
-				? t("aiUnavailable")
-				: enabled && index === "off"
-					? t("aiNeedText")
-					: enabled && index === "partial"
-						? t("searchIncomplete")
-						: enabled && index === "failed"
-							? t("aiIndexError")
-							: enabled && typeof index === "object"
-								? t("aiIndexing", index)
-								: "";
-		notice.hidden = warningOpen || !notice.textContent;
-		status.textContent = initial
-			? ""
-			: switching
-				? t("aiSaving")
-				: enabled && index === "ready"
-					? t("aiReady")
-					: t(names[phase]);
-		pick.setAttribute("aria-label", t("aiModel", { model: MODEL }));
-		const total = formatSize(MODEL_SIZE);
-		size.textContent =
-			downloading && received > 0
-				? formatSize(received) +
-					" / " +
-					total +
-					" · " +
-					Math.floor((received * 100) / MODEL_SIZE) +
-					"%"
-				: total;
-		progress.hidden = !downloading;
-		if (received) {
-			progress.value = (received * 100) / MODEL_SIZE;
-		} else {
-			progress.removeAttribute("value");
+		renderPropertyControls();
+		if (warning && actions.parentElement !== warning) {
+			warning.append(actions);
+		} else if (!warning && actions.parentElement !== footer) {
+			footer.insertBefore(actions, notice);
 		}
-		install.hidden = (!initial && !damaged) || warningOpen;
-		remove.hidden = !id || busy || warningOpen;
-		remove.disabled = switching;
-		toggle.hidden = (!enabled && !disabled) || warningOpen;
-		toggle.setAttribute("aria-disabled", String(switching));
-		toggle.classList.toggle("gg-ai-disable", enabled);
-		toggle.classList.toggle("gg-ai-primary", disabled);
-		toggleLabel.textContent = t(disabled ? "aiEnable" : "aiDisable");
-		cancel.hidden =
-			!warningOpen && (remote || (!downloading && phase !== "verifying"));
-		confirm.hidden = !warningOpen;
-		controls.hidden = remove.hidden && toggle.hidden;
-		meta.hidden = status.hidden && controls.hidden;
-		actions.hidden =
-			install.hidden && cancel.hidden && confirm.hidden && retry.hidden;
-		problem.hidden = !error || warningOpen;
-		problem.textContent = error ? t(error) : "";
-	};
+		const available = cards.filter(({ pick }) => !pick.hidden);
+		const selected = selectedCards();
+		const bytes = selected.reduce((sum, item) => sum + item.bytes, 0);
+		count.hidden = available.length === 0 || !!warning;
+		setModelText(
+			count,
+			t("aiSelected", {
+				count: selected.length,
+				total: available.length,
+			}),
+		);
+		install.hidden = !available.length || busy || !!warning;
+		const repair = selected.some(
+			({ key }) => stateOf(key).phase === "damaged",
+		);
+		const failed = selected.some(({ key }) => stateOf(key).error);
+		const label = t(
+			repair ? "aiReinstall" : failed ? "aiRetry" : "aiInstall",
+		);
+		setModelText(
+			installLabel,
+			bytes ? label + " · " + formatModelSize(bytes, t) : label,
+		);
+		cancel.hidden = !warning && !states.some(canCancelInstallation);
+		confirm.hidden = !warning;
+		setModelText(
+			notice,
+			ai?.preview ? t("aiPreview") : !ai ? t("aiUnavailable") : "",
+		);
+		notice.hidden = !!warning || !notice.textContent;
+		actions.hidden = install.hidden && cancel.hidden && confirm.hidden;
+	}
 	const localize = () => {
 		for (const [el, key] of labels) {
 			el.textContent = t(key);
 		}
 		tabs.localize();
 		properties.localize();
-		helpName.textContent = t("aiHelp", { model: MODEL });
-		progress.setAttribute("aria-label", t("aiInstalling"));
 		render();
 	};
 	const reset = () => {
@@ -480,8 +619,9 @@ export function createAiPanel(
 		}
 	};
 	const closeWarning = () => {
+		const card = cards.find(({ key }) => key === confirming?.key);
 		reset();
-		remove.focus({ preventScroll: true });
+		card?.remove.focus({ preventScroll: true });
 	};
 	element.addEventListener(
 		"keydown",
@@ -489,9 +629,9 @@ export function createAiPanel(
 			if (event.key !== "Escape" || event.isComposing || event.repeat) {
 				return;
 			}
-			if (!tip.hidden) {
-				help.focus({ preventScroll: true });
-			}
+			cards
+				.find(({ tip }) => !tip.hidden)
+				?.help.focus({ preventScroll: true });
 			if (!hints.close()) {
 				if (!confirming) {
 					return;
@@ -503,38 +643,39 @@ export function createAiPanel(
 		},
 		{ signal },
 	);
-
-	for (const item of choices) {
-		item.pick.addEventListener("change", updateSelection, { signal });
-	}
-	const brain = ai?.subscribeActivity
-		? bindBrain(trigger, ai, signal)
-		: undefined;
 	if (ai) {
 		const unsubscribe = ai.subscribe((next) => {
 			if (
-				next.phase !== "enabled" ||
-				next.index === "failed" ||
-				(state.id && next.id !== state.id)
+				!next.catalog &&
+				(next.phase !== "enabled" ||
+					next.index === "failed" ||
+					(state.id && next.id !== state.id))
 			) {
-				brain?.stop();
+				tasks.clearActivity();
 			}
 			const focused = element.ownerDocument.activeElement;
-			if (
-				next.id !== confirming ||
-				next.switching ||
-				next.phase === "removing"
-			) {
-				confirming = undefined;
+			if (confirming) {
+				const current = stateOf(confirming.key, next);
+				if (
+					current.id !== confirming.id ||
+					current.switching ||
+					current.phase === "removing"
+				) {
+					confirming = undefined;
+				}
 			}
-			if (
-				next.phase === "initial" &&
-				(state.phase === "removing" ||
-					state.phase === "enabled" ||
-					state.phase === "disabled") &&
-				!next.error
-			) {
-				pick.checked = false;
+			for (const { key, pick } of cards) {
+				const previous = stateOf(key);
+				const current = stateOf(key, next);
+				if (
+					current.phase === "initial" &&
+					["removing", "enabled", "disabled", "damaged"].includes(
+						previous.phase,
+					) &&
+					!current.error
+				) {
+					pick.checked = false;
+				}
 			}
 			state = next;
 			render();
@@ -544,13 +685,18 @@ export function createAiPanel(
 				footer.contains(focused) &&
 				focused.closest("[hidden]")
 			) {
+				const source = cards.find(({ entry }) =>
+					entry.contains(focused),
+				);
 				const target = [
 					cancel,
-					toggle,
-					pick,
+					...(source ? [source.toggle, source.pick] : []),
 					install,
-					remove,
-					retry,
+					...cards.flatMap(({ toggle, pick, remove }) => [
+						toggle,
+						pick,
+						remove,
+					]),
 				].find((item) => !item.disabled && !item.closest("[hidden]"));
 				(target ?? tabs.currentTab()).focus({ preventScroll: true });
 			}
@@ -560,26 +706,8 @@ export function createAiPanel(
 			"click",
 			() => {
 				if (!install.disabled && !install.hidden) {
-					ai.install();
+					ai.install(selectedCards().map(({ key }) => key));
 				}
-			},
-			{ signal },
-		);
-		toggle.addEventListener(
-			"click",
-			() => {
-				if (!state.switching) {
-					ai.setEnabled(state.phase === "disabled");
-				}
-			},
-			{ signal },
-		);
-		remove.addEventListener(
-			"click",
-			() => {
-				confirming = state.id;
-				render();
-				cancel.focus();
 			},
 			{ signal },
 		);
@@ -597,10 +725,13 @@ export function createAiPanel(
 		confirm.addEventListener(
 			"click",
 			() => {
-				if (confirming) {
-					const id = confirming;
+				if (confirming && canConfirm()) {
+					const { id, key } = confirming;
 					confirming = undefined;
 					render();
+					cards
+						.find((card) => card.key === key)
+						?.remove.focus({ preventScroll: true });
 					ai.remove(id);
 				}
 			},
@@ -608,23 +739,27 @@ export function createAiPanel(
 		);
 	}
 	let release: (() => void) | void;
-	const close = () => {
+	// Dismiss transient UI only. The board owns the property session.
+	const hide = () => {
 		release?.();
 		release = undefined;
-		properties.reset();
 		reset();
 	};
-	signal.addEventListener("abort", close, { once: true });
+	signal.addEventListener("abort", hide, { once: true });
 	return {
 		search,
 		currentTab: tabs.currentTab,
-		syncDocument: brain?.syncDocument,
+		syncDocument: brain.syncDocument,
+		tasks,
 		localize,
-		reset: close,
-		locked: properties.locked,
+		hide,
 		refresh: () => {
 			release ??= ai?.refresh();
-			tabs.open();
+			const resume =
+				inSession ||
+				properties.hasFeedback() ||
+				state.assigningProperties;
+			tabs.open(resume ? "properties" : busy ? "models" : "search");
 		},
 	};
 }

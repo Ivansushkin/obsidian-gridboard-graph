@@ -1,7 +1,8 @@
+import type { ModelKey } from "../ai/manifest";
 import {
-	weightLimits,
+	cardModes,
+	type CardMode,
 	searchMode,
-	levels,
 	defaultAiSearch,
 	type AiSearchPreferences,
 } from "./ai-search";
@@ -38,6 +39,8 @@ export const DEFAULT_GRID_PREFERENCES: GridPreferences = {
 
 export interface GraphPreferences extends AiSearchPreferences {
 	aiEnabledInstallId: string | null;
+	aiBgeInstallId: string | null;
+	aiPropertiesModel: ModelKey;
 	grid: GridPreferences;
 	language: LanguagePreference;
 	layoutBalance: number;
@@ -291,6 +294,18 @@ export function isBlockSpacing(value: unknown): value is number {
 	);
 }
 
+const installation = {
+	defaultValue: null,
+	isValid: (value: unknown): value is string | null =>
+		value === null ||
+		(typeof value === "string" && value.length > 0 && value.length <= 64),
+};
+const assignment = {
+	defaultValue: "blink" as const,
+	isValid: (value: unknown): value is ModelKey =>
+		value === "blink" || value === "bge",
+};
+
 const preferenceDefinitions: {
 	[Key in keyof GraphPreferences]: {
 		defaultValue: GraphPreferences[Key];
@@ -302,37 +317,19 @@ const preferenceDefinitions: {
 		defaultValue: defaultAiSearch.aiSearchMode,
 		isValid: (v): v is AiSearchPreferences["aiSearchMode"] =>
 			searchMode(v) !== undefined,
-		// Neither retired mode added semantic results to a nonempty text list.
-		normalize: (value) =>
-			value === "fallback" || value === "rerank"
-				? "textOnly"
-				: (searchMode(value) ?? defaultAiSearch.aiSearchMode),
 	},
-	aiSearchWeight: {
-		defaultValue: defaultAiSearch.aiSearchWeight,
-		isValid: (v): v is number =>
-			typeof v === "number" &&
-			v >= weightLimits.min &&
-			v <= weightLimits.max &&
-			v % weightLimits.step === 0,
-	},
-	aiSearchStrictness: {
-		defaultValue: defaultAiSearch.aiSearchStrictness,
-		isValid: (v): v is AiSearchPreferences["aiSearchStrictness"] =>
-			levels.some((m) => m === v),
+	aiCardMode: {
+		defaultValue: defaultAiSearch.aiCardMode,
+		isValid: (value): value is CardMode =>
+			cardModes.some((mode) => mode === value),
 	},
 	aiSearchPreferExact: {
 		defaultValue: defaultAiSearch.aiSearchPreferExact,
 		isValid: (v): v is boolean => typeof v === "boolean",
 	},
-	aiEnabledInstallId: {
-		defaultValue: null,
-		isValid: (value): value is string | null =>
-			value === null ||
-			(typeof value === "string" &&
-				value.length > 0 &&
-				value.length <= 64),
-	},
+	aiEnabledInstallId: installation,
+	aiBgeInstallId: installation,
+	aiPropertiesModel: assignment,
 	language: { defaultValue: "system", isValid: isLanguagePreference },
 	gridColumns: { defaultValue: DEFAULT_GRID_COLUMNS, isValid: isGridColumns },
 	blockSpacing: {
@@ -435,18 +432,22 @@ export function normalizePreferences(value: unknown): GraphPreferences {
 	return normalized;
 }
 
-/** Reject invalid supplied fields before opening a settings transaction. */
+/** Keep only declared preferences and reject invalid values before opening a transaction. */
 export function validatePreferencesPatch(
 	patch: Partial<GraphPreferences>,
-): void {
-	for (const key of preferenceKeys) {
-		if (
-			Object.hasOwn(patch, key) &&
-			!preferenceDefinitions[key].isValid(patch[key])
-		) {
+): Partial<GraphPreferences> {
+	const changes: Partial<GraphPreferences> = {};
+	preferenceKeys.forEach(<Key extends keyof GraphPreferences>(key: Key) => {
+		if (!Object.hasOwn(patch, key)) {
+			return;
+		}
+		const value = patch[key];
+		if (!preferenceDefinitions[key].isValid(value)) {
 			throw new Error(`Invalid ${key} preference`);
 		}
-	}
+		changes[key] = value;
+	});
+	return changes;
 }
 
 /** Describe the desired shape without implying a number of block columns. */

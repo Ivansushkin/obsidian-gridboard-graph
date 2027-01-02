@@ -4,9 +4,8 @@ import {
 	type Concept,
 	type PropertyLanguage,
 	purposes,
-	topics,
 } from "./property-dictionary";
-import { russianTopic, supportedTopics } from "./property-russian";
+
 import type { PropertyNote } from "./property-types";
 
 export interface Term {
@@ -38,13 +37,13 @@ const common: Record<PropertyLanguage, string> = {
 	hu: "a az egy és is hogy vagy meg van nem hogyan ez kell mint már ha után több csak de lehet amikor előtt amely minden majd során ahol milyen mi között első második új",
 };
 
-// Function words, dictionary terms and distinctive spellings are independent
+// Function words, purpose labels and distinctive spellings are independent
 // language signals. Unknown words alone should not imply English.
 const evidence = new Map<string, Set<PropertyLanguage>>();
 const stopWords = new Set<string>();
 for (const lang of dictionaryLanguages) {
 	const stop = common[lang].split(" ");
-	const labels = [...topics, ...purposes].flatMap((concept) =>
+	const labels = purposes.flatMap((concept) =>
 		concept.labels[lang].toLocaleLowerCase(lang).split(/[- ]/),
 	);
 	for (const word of stop) {
@@ -64,9 +63,7 @@ for (const concept of purposes) {
 	}
 }
 const englishTerms = new Set(
-	[...topics, ...purposes]
-		.flatMap((c) => c.hint.split(" "))
-		.filter((w) => w.length >= 4),
+	purposes.flatMap((c) => c.hint.split(" ")).filter((w) => w.length >= 4),
 );
 const spelling: Partial<Record<PropertyLanguage, RegExp>> = {
 	pl: /[ąćęłńśźż]/iu,
@@ -127,18 +124,33 @@ function detect(text: string): PropertyLanguage | undefined {
 }
 
 interface Fragment {
+	offset?: number;
 	text: string;
 	title: boolean;
 }
 
-function plainText(line: string) {
-	return line
-		.normalize("NFC")
-		.replace(
-			/`[^`]*`|\[\[[^\]]+\]\]|!?\[[^\]]*\]\([^)]+\)|<[^>]+>|(?:https?:\/\/|www\.|#)\S+|(?:^|\s)\S+@\S+/gu,
-			" ",
-		)
-		.trim();
+const markup =
+	/`[^`]*`|\[\[[^\]]+\]\]|!?\[[^\]]*\]\([^)]+\)|<[^>]+>|(?:https?:\/\/|www\.|#)\S+|(?:^|\s)\S+@\S+/gu;
+/** Preserve original UTF-16 offsets when selecting matches for the preview. */
+export function alignedText(line: string) {
+	return line.replace(markup, (match) => " ".repeat(match.length));
+}
+export function plainText(line: string) {
+	return line.replace(markup, " ").normalize("NFC").trim();
+}
+
+/** Mask table separators and standalone numbers without shifting UTF-16
+ * evidence offsets or removing punctuation between sentences. */
+export function tagLine(line: string) {
+	return alignedText(line).replace(
+		/\||(?<![\p{L}\p{M}\p{N}])\p{N}+(?![\p{L}\p{M}\p{N}])/gu,
+		(match) => " ".repeat(match.length),
+	);
+}
+
+/** Use identical text for template identity and short tag embeddings. */
+export function tagProse(line: string) {
+	return tagLine(line).normalize("NFC").replace(/\s+/gu, " ").trim();
 }
 
 function* prose(note: PropertyNote) {
@@ -175,6 +187,7 @@ export function propertyDocument(note: PropertyNote) {
 	const fields = [];
 	const seen = new Set<string>();
 	let checkboxes = 0;
+	const checkboxSections = new Set<number>();
 	let numbered = 0;
 	let section = 0;
 	let body = false;
@@ -195,6 +208,7 @@ export function propertyDocument(note: PropertyNote) {
 		}
 		if (/^[-*+]\s+\[[ xX]\]\s+/u.test(text)) {
 			checkboxes++;
+			checkboxSections.add(section);
 		}
 		if (/^\d+[.)]\s+/u.test(text)) {
 			numbered++;
@@ -207,6 +221,7 @@ export function propertyDocument(note: PropertyNote) {
 		fields,
 		sections: section + Number(body),
 		checkboxes,
+		checkboxSections: checkboxSections.size,
 		numbered,
 	};
 }
@@ -218,9 +233,10 @@ function* fragments(
 	yield { text: doc.label, title: true };
 	for (const field of doc.fields) {
 		const title = field.kind === "heading";
-		for (const [part] of plainText(field.original).matchAll(
+		for (const match of alignedText(field.original).matchAll(
 			/[^\n:;.!?。؟！；。：、,，]+/gu,
 		)) {
+			const part = match[0];
 			for (let start = 0; start < part.length;) {
 				let end = Math.min(start + 1024, part.length);
 				if (end < part.length) {
@@ -229,7 +245,14 @@ function* fragments(
 						end = space;
 					}
 				}
-				yield { text: part.slice(start, end), title };
+				yield {
+					text: part.slice(start, end),
+					title,
+					offset:
+						field.offset === undefined
+							? undefined
+							: field.offset + match.index + start,
+				};
 				start = end;
 			}
 		}
@@ -266,8 +289,8 @@ function script(lang: PropertyLanguage) {
 }
 
 export interface Phrase {
+	offset?: number;
 	value: string;
-	form: string;
 	inTitle: boolean;
 }
 
@@ -280,20 +303,27 @@ function extract(parts: Iterable<Fragment>, lang: PropertyLanguage): Phrase[] {
 		segmenters.get(lang) ??
 		new Intl.Segmenter(lang, { granularity: "word" });
 	segmenters.set(lang, segmenter);
-	const candidates = new Map<
-		string,
-		{ inTitle: boolean; count: number; forms: Map<string, number> }
-	>();
+	interface Occurrences {
+		inTitle: boolean;
+		count: number;
+		offset?: number;
+		last?: number;
+		leading: boolean;
+	}
+	const candidates = new Map<string, Occurrences>();
 	const eastAsian = lang === "ja" || lang === "zh" || lang === "ko";
 	const allowed = script(lang);
-	for (const { text, title } of parts) {
+	let number = 0;
+	for (const { text, title, offset } of parts) {
+		number++;
 		const detected = detect(text);
-		if (detected !== lang && (!title || detected)) {
+		if (detected && detected !== lang) {
 			continue;
 		}
 		let previous = "";
-		function add(form: string) {
-			const value = lang === "ru" ? russianTopic(form) : form;
+		let previousStart = 0;
+		const first = text.search(/\S/u);
+		function add(value: string, start: number) {
 			if (!value || stopWords.has(value)) {
 				return;
 			}
@@ -317,21 +347,25 @@ function extract(parts: Iterable<Fragment>, lang: PropertyLanguage): Phrase[] {
 					}
 				}
 			}
-			const item = candidates.get(value) ?? {
+			const item: Occurrences = candidates.get(value) ?? {
 				inTitle: false,
 				count: 0,
-				forms: new Map<string, number>(),
+				leading: false,
 			};
 			item.inTitle ||= title;
-			if (!title) {
+			// Literal forms at the beginning of a phrase are less likely to be
+			// inflected complements. Do not invent a dictionary form for a new tag.
+			item.leading ||= start === first;
+			if (!title && item.last !== number) {
 				item.count++;
+				item.offset ??=
+					offset === undefined ? undefined : offset + start;
+				item.last = number;
 			}
-			item.forms.set(form, (item.forms.get(form) ?? 0) + 1);
 			candidates.set(value, item);
 		}
-		for (const { segment: word, isWordLike } of segmenter.segment(
-			text.toLocaleLowerCase(lang),
-		)) {
+		for (const { segment, index, isWordLike } of segmenter.segment(text)) {
+			const word = segment.normalize("NFC").toLocaleLowerCase(lang);
 			if (!isWordLike && word.trim() === "") {
 				continue;
 			}
@@ -348,39 +382,30 @@ function extract(parts: Iterable<Fragment>, lang: PropertyLanguage): Phrase[] {
 				previous = "";
 				continue;
 			}
-			add(word);
+			add(word, index);
 			if (
 				lang !== "ru" &&
 				previous &&
 				previous.length + word.length <= 40 &&
 				!(known && evidence.has(previous))
 			) {
-				add(previous + (eastAsian ? "" : "-") + word);
+				add(previous + (eastAsian ? "" : "-") + word, previousStart);
 			}
 			previous = word;
+			previousStart = index;
 		}
 	}
-	const related =
-		lang === "ru"
-			? supportedTopics(
-					new Set(
-						[...candidates]
-							.filter(([, item]) => item.count)
-							.map(([value]) => value),
-					),
-				)
-			: undefined;
 	return [...candidates]
 		.filter(
-			([value, item]) =>
-				item.count >= 2 ||
-				(item.inTitle && (item.count > 0 || related?.has(value))),
+			([, item]) =>
+				item.leading &&
+				((item.inTitle && item.count >= 2) || item.count >= 3),
 		)
 		.sort(([, a], [, b]) => b.count - a.count)
 		.slice(0, 12)
 		.map(([value, item]) => ({
 			value,
-			form: [...item.forms].sort((a, b) => b[1] - a[1])[0]![0],
+			offset: item.offset,
 			inTitle: item.inTitle,
 		}));
 }
@@ -399,11 +424,9 @@ function localize(
 
 /** Resolve output language before extracting new tags. Literal inputs are handled by the ranker. */
 export function analyzeLanguage(
-	note: PropertyNote,
+	document: ReturnType<typeof propertyDocument>,
 	language: string,
 	supported: readonly string[] = dictionaryLanguages,
-	includePhrases = true,
-	document = propertyDocument(note),
 ) {
 	const source = detect(
 		[document.label, ...document.fields.map((f) => f.text)].join("\n"),
@@ -416,11 +439,13 @@ export function analyzeLanguage(
 		requested && supported.includes(requested) ? requested : undefined;
 	return {
 		language: target,
-		phrases:
-			includePhrases && target && target === source
+		get phrases() {
+			return target && target === source
 				? extract(fragments(document), target)
-				: [],
-		tags: target ? localize(topics, target, source) : [],
-		types: target ? localize(purposes, target, source) : [],
+				: [];
+		},
+		get types() {
+			return target ? localize(purposes, target, source) : [];
+		},
 	};
 }

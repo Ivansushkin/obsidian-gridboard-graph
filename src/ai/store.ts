@@ -1,11 +1,19 @@
 import { DatabaseConnection } from "../database";
-import { BLINK, ModelFailure, type ModelFile } from "./manifest";
+import {
+	MODEL_BUNDLES,
+	ModelFailure,
+	type ModelKey,
+	type ModelFile,
+	type ModelBundle,
+} from "./manifest";
 import { verify } from "./verify";
 
 export const MODEL_STORE = "model";
 export const META = "metadata";
-export function modelDatabase() {
-	return new DatabaseConnection("gridboard-ai", (db) =>
+/** Keep the original Blink database intact, including its installation IDs and cached vaults. */
+export function modelDatabase(key: ModelKey = "blink") {
+	const name = key === "blink" ? "gridboard-ai" : "gridboard-ai-" + key;
+	return new DatabaseConnection(name, (db) =>
 		db.createObjectStore(MODEL_STORE),
 	);
 }
@@ -19,8 +27,14 @@ export type Bundle = Map<ModelFile["name"], Blob>;
 
 /** Publish only whole bundles. No transaction is held across hashing or network I/O. */
 export class ModelStore {
-	private readonly database = modelDatabase();
+	private readonly database: DatabaseConnection;
+	private readonly model: ModelBundle;
 	private writing?: IDBTransaction;
+
+	constructor(key: ModelKey = "blink") {
+		this.model = MODEL_BUNDLES[key];
+		this.database = modelDatabase(key);
+	}
 
 	private async read(files: boolean) {
 		const db = await this.database.open();
@@ -35,7 +49,9 @@ export class ModelStore {
 			});
 		const [meta, ...parts] = await Promise.all([
 			get<Metadata>(META),
-			...(files ? BLINK.files.map((file) => get<Blob>(file.name)) : []),
+			...(files
+				? this.model.files.map((file) => get<Blob>(file.name))
+				: []),
 		]);
 		return { meta, parts };
 	}
@@ -48,8 +64,11 @@ export class ModelStore {
 		return {
 			id: meta.id,
 			compatible:
-				meta.revision === BLINK.revision &&
-				BLINK.files.every((file, i) => meta.sizes?.[i] === file.size),
+				meta.revision === this.model.revision &&
+				meta.sizes?.length === this.model.files.length &&
+				this.model.files.every(
+					(file, i) => meta.sizes?.[i] === file.size,
+				),
 		};
 	}
 
@@ -69,10 +88,10 @@ export class ModelStore {
 	private async verifyBundle(id: string, signal: AbortSignal) {
 		const bundle: Bundle = new Map();
 		const { meta, parts } = await this.read(true);
-		if (meta?.id !== id || meta.revision !== BLINK.revision) {
+		if (meta?.id !== id || meta.revision !== this.model.revision) {
 			throw new ModelFailure("aiInvalid");
 		}
-		for (const [i, file] of BLINK.files.entries()) {
+		for (const [i, file] of this.model.files.entries()) {
 			signal.throwIfAborted();
 			const blob = parts[i];
 			if (!(blob instanceof Blob) || blob.size !== file.size) {
@@ -91,11 +110,11 @@ export class ModelStore {
 	async commit(bundle: Bundle, expectedId: string | undefined) {
 		const meta: Metadata = {
 			id: crypto.randomUUID(),
-			revision: BLINK.revision,
-			sizes: BLINK.files.map((file) => file.size),
+			revision: this.model.revision,
+			sizes: this.model.files.map((file) => file.size),
 		};
 		await this.change(expectedId, (store) => {
-			for (const file of BLINK.files) {
+			for (const file of this.model.files) {
 				const blob = bundle.get(file.name);
 				if (blob?.size !== file.size) {
 					throw new ModelFailure("aiInvalid");
@@ -109,7 +128,7 @@ export class ModelStore {
 
 	async remove(expectedId: string) {
 		await this.change(expectedId, (store) => {
-			for (const file of BLINK.files) {
+			for (const file of this.model.files) {
 				store.delete(file.name);
 			}
 			store.delete(META);

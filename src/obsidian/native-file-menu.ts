@@ -1,26 +1,35 @@
 import {
+	Notice,
 	TFile,
+	TFolder,
+	parseLinktext,
 	type App,
 	type Menu,
 	type MenuItem,
-	type TFolder,
+	type TAbstractFile,
+	type WorkspaceLeaf,
 } from "obsidian";
+import type { Translate } from "../i18n";
 
 type Click = (event: MouseEvent | KeyboardEvent) => unknown;
 
-/** Observe Obsidian's Canvas and Bases actions through the public menu and vault APIs. */
-export class NativeCreationMenu {
+/** Keep Obsidian's commands and observe edits that affect the graph camera. */
+export class NativeFileMenu {
 	private readonly subscriptions = new Set<() => void>();
 
-	constructor(private readonly app: App) {}
+	constructor(
+		private readonly app: App,
+		private readonly t: Translate,
+	) {}
 
 	addItems(
 		menu: Menu,
-		folder: TFolder,
-		populate: () => void,
+		target: TAbstractFile,
+		leaf: WorkspaceLeaf,
 		beginCreation: () => (file: TFile) => void,
-		failed: () => void,
+		onDelete: (run: () => unknown) => Promise<void>,
 	): void {
+		let hasDelete = false;
 		const original = Object.getOwnPropertyDescriptor(menu, "addItem");
 		const addItem = menu.addItem.bind(menu);
 		menu.addItem = (build: (item: MenuItem) => unknown) =>
@@ -70,30 +79,83 @@ export class NativeCreationMenu {
 								? "base"
 								: undefined
 						: undefined;
-				if (click) {
-					const run = click;
-					item.onClick(
-						extension
-							? (event) =>
-									this.observe(
-										folder,
-										extension,
-										() => run(event),
-										beginCreation(),
-										failed,
-									)
-							: run,
+				const run = click;
+				if (!run) {
+					return;
+				}
+				if (section === "danger" && icon === "lucide-trash-2") {
+					hasDelete = true;
+					item.onClick((event) => onDelete(() => run(event)));
+				} else if (extension && target instanceof TFolder) {
+					item.onClick((event) =>
+						this.observe(
+							target,
+							extension,
+							() => run(event),
+							beginCreation(),
+						),
 					);
+				} else {
+					item.onClick(run);
 				}
 			});
 		try {
-			populate();
+			this.populate(menu, target, leaf);
 		} finally {
 			if (original) {
 				Object.defineProperty(menu, "addItem", original);
 			} else {
 				Reflect.deleteProperty(menu, "addItem");
 			}
+		}
+		// Link menus and older hosts can omit Delete. Always use Obsidian's prompt.
+		if (target.parent && !hasDelete) {
+			menu.addItem((item) =>
+				item
+					.setTitle(this.t("deleteGraphItem"))
+					.setSection("danger")
+					.setIcon("lucide-trash-2")
+					.setWarning(true)
+					.onClick(() =>
+						onDelete(() =>
+							this.app.fileManager.promptForDeletion(target),
+						),
+					),
+			);
+		}
+	}
+
+	private populate(
+		menu: Menu,
+		target: TAbstractFile,
+		leaf: WorkspaceLeaf,
+	): void {
+		const { workspace, metadataCache } = this.app;
+		if (target instanceof TFolder) {
+			// Search, Canvas and Bases require the Explorer source.
+			workspace.trigger(
+				"file-menu",
+				menu,
+				target,
+				"file-explorer-context-menu",
+			);
+			return;
+		}
+		const { path } = target;
+		const link = parseLinktext(path);
+		const usesLinkMenu =
+			target instanceof TFile &&
+			!link.subpath &&
+			metadataCache.getFirstLinkpathDest(link.path, "") === target &&
+			workspace.handleLinkContextMenu(menu, path, "", leaf);
+		if (!usesLinkMenu) {
+			workspace.trigger(
+				"file-menu",
+				menu,
+				target,
+				"gridboard-context-menu",
+				leaf,
+			);
 		}
 	}
 
@@ -103,7 +165,6 @@ export class NativeCreationMenu {
 		extension: string,
 		run: () => unknown,
 		created: (file: TFile) => void,
-		failed: () => void,
 	): Promise<void> {
 		const { vault, workspace } = this.app;
 		const candidates = new Set<TFile>();
@@ -145,7 +206,7 @@ export class NativeCreationMenu {
 			}
 		} catch {
 			if (this.subscriptions.has(stop)) {
-				failed();
+				new Notice(this.t("folderItemActionFailed"));
 			}
 		} finally {
 			stop();

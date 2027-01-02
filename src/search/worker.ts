@@ -30,8 +30,10 @@ async function run(command: SearchRequest): Promise<SearchReply["result"]> {
 		case "load":
 			engine = SearchEngine.load(await decompressIndex(command.bytes));
 			return;
+		case "numberedPaths":
+			return engine.numberedPaths(command.tokens);
 		case "search":
-			return engine.search(terms);
+			return engine.search(terms, query);
 		case "verify":
 			return verifyDocument(terms, command.doc);
 		case "details":

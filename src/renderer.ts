@@ -81,6 +81,9 @@ interface GraphActions extends FileDropActions {
 	resetPalette?: (theme: PaletteTheme) => Promise<void> | void;
 	searchSource?: SearchSource;
 	ai?: AiActions;
+	subscribeTransfers?: (
+		listener: (importing: boolean, moving: boolean) => void,
+	) => () => void;
 	setFileSortOrder?: (value: FileSortOrder) => Promise<void> | void;
 	setShowNoteProperties?: (
 		value: boolean,
@@ -245,6 +248,14 @@ export class GraphRenderer {
 			t,
 			this.abort.signal,
 		);
+		const unsubscribeTransfers = actions.subscribeTransfers?.(
+			this.controls.panels.tasks.transfer,
+		);
+		if (unsubscribeTransfers) {
+			this.abort.signal.addEventListener("abort", unsubscribeTransfers, {
+				once: true,
+			});
+		}
 		this.viewport = new GraphViewport(
 			this.scene,
 			this.controls,

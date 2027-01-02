@@ -32,6 +32,27 @@ interface Destination {
 export class FileTransfer {
 	private readonly notices: TransferNotices;
 	private disposed = false;
+	private importing = 0;
+	private moving = 0;
+	private readonly listeners = new Set<
+		(importing: boolean, moving: boolean) => void
+	>();
+
+	readonly subscribeActivity = (
+		listener: (importing: boolean, moving: boolean) => void,
+	) => {
+		this.listeners.add(listener);
+		listener(this.importing > 0, this.moving > 0);
+		return () => this.listeners.delete(listener);
+	};
+
+	/** Count overlapping drops until the whole batch has left the vault queue. */
+	private change(kind: "importing" | "moving", delta: 1 | -1) {
+		this[kind] += delta;
+		for (const listener of this.listeners) {
+			listener(this.importing > 0, this.moving > 0);
+		}
+	}
 
 	constructor(
 		private readonly app: App,
@@ -42,6 +63,7 @@ export class FileTransfer {
 
 	dispose(): void {
 		this.disposed = true;
+		this.listeners.clear();
 		this.notices.dispose();
 	}
 
@@ -153,6 +175,7 @@ export class FileTransfer {
 			const failed = [...unavailable];
 			const renamed = new Map<string, string>();
 			// Reserve all original names and serialize the entire batch with other vault edits.
+			this.change("moving", 1);
 			await queueOperation(vault, async () => {
 				const names = new ChildNames(vault, target.folder, sources);
 				for (const { kind, path, item, name, current } of sources) {
@@ -193,7 +216,7 @@ export class FileTransfer {
 						failed.push(path);
 					}
 				}
-			});
+			}).finally(() => this.change("moving", -1));
 			if (this.disposed) {
 				return [];
 			}
@@ -224,27 +247,32 @@ export class FileTransfer {
 		if (!sources.length) {
 			return [];
 		}
-		const report = new ImportReport(this.t);
-		const nodes = await collectTree(
-			sources,
-			target.current,
-			(path, reason) => report.issue(path, reason),
-			(path) => this.protectedPath(childPath(destination, path)),
-		);
-		const imported: GraphEntityTarget[] = [];
-		if (!target.current()) {
-			report.issue(destination, "transferDestinationLost");
-		} else if (nodes.length) {
-			await queueOperation(this.app.vault, () =>
-				this.writeChildren(target, nodes, report, imported),
+		this.change("importing", 1);
+		try {
+			const report = new ImportReport(this.t);
+			const nodes = await collectTree(
+				sources,
+				target.current,
+				(path, reason) => report.issue(path, reason),
+				(path) => this.protectedPath(childPath(destination, path)),
 			);
+			const imported: GraphEntityTarget[] = [];
+			if (!target.current()) {
+				report.issue(destination, "transferDestinationLost");
+			} else if (nodes.length) {
+				await queueOperation(this.app.vault, () =>
+					this.writeChildren(target, nodes, report, imported),
+				);
+			}
+			if (this.disposed) {
+				return [];
+			}
+			const result = sources.length === 1 ? imported[0]?.path : undefined;
+			this.notices.showImport(report, result ?? destination);
+			return imported;
+		} finally {
+			this.change("importing", -1);
 		}
-		if (this.disposed) {
-			return [];
-		}
-		const result = sources.length === 1 ? imported[0]?.path : undefined;
-		this.notices.showImport(report, result ?? destination);
-		return imported;
 	}
 
 	/** Skip failed children independently, keeping valid siblings and empty folders. */

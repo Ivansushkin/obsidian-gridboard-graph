@@ -1,37 +1,30 @@
+import type { ModelKey } from "../ai/manifest";
+
 export const modes = ["hybrid", "textOnly", "semantic"] as const;
-export const levels = ["low", "medium", "high"] as const;
-export const thresholds = { low: 0.2, medium: 0.25, high: 0.3 };
+export const cardModes = ["auto", "manual", "off"] as const;
+export type CardMode = (typeof cardModes)[number];
 export interface AiSearchPreferences {
 	aiSearchMode: (typeof modes)[number];
-	aiSearchWeight: number;
-	aiSearchStrictness: (typeof levels)[number];
+	aiCardMode: CardMode;
 	aiSearchPreferExact: boolean;
 }
 export const defaultAiSearch: AiSearchPreferences = {
 	aiSearchMode: "hybrid",
-	aiSearchWeight: 50,
-	aiSearchStrictness: "medium",
+	aiCardMode: "auto",
 	aiSearchPreferExact: true,
 };
-export const weightLimits = { min: 0, max: 100, step: 5 } as const;
 
 export function searchMode(value: unknown) {
 	return modes.find((mode) => mode === value);
 }
-export function sameAiOptions(a: AiSearchPreferences, b: AiSearchPreferences) {
-	return (
-		a.aiSearchMode === b.aiSearchMode &&
-		a.aiSearchWeight === b.aiSearchWeight &&
-		a.aiSearchStrictness === b.aiSearchStrictness &&
-		a.aiSearchPreferExact === b.aiSearchPreferExact
-	);
+
+/** A text-only list can still have an independent quote card. */
+export function usesModel(options: AiSearchPreferences, model: ModelKey) {
+	return model === "blink"
+		? options.aiSearchMode !== "textOnly"
+		: options.aiCardMode !== "off";
 }
-export function blendsResults(options: AiSearchPreferences) {
-	return options.aiSearchMode === "hybrid" && options.aiSearchWeight > 0;
-}
-export function usesModel(options: AiSearchPreferences) {
-	return options.aiSearchMode === "semantic" || blendsResults(options);
-}
+
 export type ChangeAiSearch = (
 	patch: Partial<AiSearchPreferences>,
 	scope: number,

@@ -1,6 +1,6 @@
 import { comparePaths } from "../layout/model";
 import type { SemanticHit } from "../search/types";
-import { thresholds } from "../settings/ai-search";
+import { searchProfiles, type ModelKey } from "./manifest";
 import type { VectorEntry } from "./client";
 import { similarity } from "./encoder";
 
@@ -29,18 +29,20 @@ export function passageScore(target: Float32Array, entry: VectorEntry) {
 	};
 }
 
-/** Leave the result limit to the merge, after filtering by visible paths and mode. */
+/** Rank files before the list or quote card filters visible paths and applies its limit. */
 export function rankSemantic(
 	target: Float32Array | undefined,
 	entries: Iterable<VectorEntry>,
+	model: ModelKey = "blink",
 ) {
 	const hits: SemanticHit[] = [];
 	if (!target) {
 		return hits;
 	}
+	const { candidate } = searchProfiles[model];
 	for (const entry of entries) {
 		const score = passageScore(target, entry);
-		if (score.similarity >= thresholds.low) {
+		if (score.similarity >= candidate) {
 			hits.push({ path: entry.path, stamp: entry.stamp, ...score });
 		}
 	}

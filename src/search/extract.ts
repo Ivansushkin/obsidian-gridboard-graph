@@ -154,10 +154,17 @@ function propertyFields(content: string, meta: MarkdownInfo): SearchField[] {
 			text += ": " + String(value);
 		}
 		const index = yaml.indexOf(text);
+		const values =
+			kind === "property"
+				? undefined
+				: (Array.isArray(value) ? value : [value]).filter(
+						(item): item is string => typeof item === "string",
+					);
 		fields.push({
 			kind,
 			text,
 			propertyKey: key,
+			...(values && { values }),
 			offset:
 				index >= 0 && yaml.lastIndexOf(text) === index
 					? index

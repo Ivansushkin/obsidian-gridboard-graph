@@ -1,5 +1,5 @@
 /** Keep an index alive across requests without sharing tab or DOM state. */
-export class WorkerClient<Command> {
+export class WorkerClient<Command, Event = never> {
 	private readonly worker: Worker;
 	private readonly url: string;
 	private readonly pending = new Map<
@@ -11,6 +11,7 @@ export class WorkerClient<Command> {
 	>();
 	private nextId = 0;
 	private closed = false;
+	protected onEvent?: (event: Event) => void;
 	constructor(workerSource: string, onFatal?: () => void) {
 		this.url = URL.createObjectURL(
 			new Blob([workerSource], { type: "text/javascript" }),
@@ -23,11 +24,21 @@ export class WorkerClient<Command> {
 		}
 		this.worker.onmessage = ({
 			data,
-		}: MessageEvent<{
-			id: number;
-			result?: unknown;
-			failed?: boolean;
-		}>) => {
+		}: MessageEvent<
+			| { event: Event }
+			| {
+					id: number;
+					result?: unknown;
+					failed?: boolean;
+			  }
+		>) => {
+			if (this.closed) {
+				return;
+			}
+			if ("event" in data) {
+				this.onEvent?.(data.event);
+				return;
+			}
 			const request = this.pending.get(data.id);
 			if (!request) {
 				return;
@@ -76,6 +87,7 @@ export class WorkerClient<Command> {
 			return;
 		}
 		this.closed = true;
+		this.onEvent = undefined;
 		this.worker.terminate();
 		URL.revokeObjectURL(this.url);
 		for (const request of this.pending.values()) {

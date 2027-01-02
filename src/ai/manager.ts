@@ -1,17 +1,16 @@
+import type { IndexCoverage } from "../search/types";
 import { AnalysisScheduler } from "./scheduler";
-import { defaultModels } from "./features";
+import {
+	defaultModels,
+	modelCatalog,
+	modelKeys,
+	resolveModel,
+} from "./features";
 import type { GenerateProperties, PropertySession } from "./property-types";
 import { generateProperties } from "./property-batch";
 import type { SettingsController } from "../settings/controller";
-import {
-	BLINK,
-	MODEL_SIZE,
-	ModelFailure,
-	type ModelError,
-	type ModelFile,
-} from "./manifest";
-import { ModelStore, type Bundle } from "./store";
-import { verify } from "./verify";
+import { ModelInstallation, type Download } from "./installation";
+import { alternateModel, type ModelKey, type ModelError } from "./manifest";
 
 type Phase =
 	| "initial"
@@ -27,12 +26,16 @@ export type IndexStatus =
 	| { done: number; total: number }
 	| "failed"
 	| "partial"
+	| "preparing"
 	| "ready"
 	| "off"
 	| "idle";
 export interface AiState {
 	index?: IndexStatus;
+	coverage?: IndexCoverage;
+	catalog?: Readonly<Record<ModelKey, AiState>>;
 	switching?: boolean;
+	assigningProperties?: boolean;
 	phase: Phase;
 	id?: string;
 	received?: number;
@@ -40,34 +43,36 @@ export interface AiState {
 	error?: ModelError;
 }
 
-export type AiActivity = "idle" | "query" | "index";
+export type AiActivity = "idle" | "query" | "index" | "warm";
 type ActivityListener = (activity: AiActivity) => void;
 
 export interface AiActions {
 	readonly models?: typeof defaultModels;
+	readonly preferredPropertiesModel?: ModelKey;
 	generateProperties?: GenerateProperties;
 	subscribeActivity?(listener: ActivityListener): () => void;
 	preview?: boolean;
-	retrySearch?(): void;
+	retrySearch?(key?: ModelKey): void;
 	subscribe(listener: (state: AiState) => void): () => void;
 	refresh(): void | (() => void);
-	install(): void;
+	install(keys?: readonly ModelKey[]): void;
+	assignModel?(feature: "properties", key: ModelKey): void;
 	cancel(): void;
-	setEnabled(enabled: boolean): void;
+	setEnabled(enabled: boolean, key?: ModelKey): void;
 	remove(id: string): void;
 }
+
 type Settings = Pick<
 	SettingsController,
-	"aiEnabledInstallId" | "settingsScopeRevision" | "setAiEnabledInstallId"
+	| "aiEnabledInstallId"
+	| "aiBgeInstallId"
+	| "aiPropertiesModel"
+	| "settingsScopeRevision"
+	| "setAiEnabledInstallId"
+	| "assignAiModel"
 >;
-type Download = (
-	file: ModelFile,
-	signal: AbortSignal,
-	onBytes: (received: number) => void,
-) => Promise<ArrayBuffer>;
-const LOCK = "gridboard:ai";
 
-/** Own one installation per profile, independently of board and panel lifetimes. */
+/** Route each feature independently, publishing bindings and installation state together. */
 export class AiManager implements AiActions {
 	readonly scheduler = new AnalysisScheduler();
 	readonly generateProperties: GenerateProperties = (
@@ -75,8 +80,14 @@ export class AiManager implements AiActions {
 		signal,
 		progress,
 	) => {
-		const { id, phase } = this.state;
-		if (!this.createSession || !id || phase !== "enabled") {
+		const { id, phase } =
+			this.installations[this.models.properties.encoding.adapter].state;
+		if (
+			this.assignment ||
+			!this.createSession ||
+			!id ||
+			phase !== "enabled"
+		) {
 			throw new Error("Properties unavailable");
 		}
 		return generateProperties(
@@ -90,8 +101,9 @@ export class AiManager implements AiActions {
 	};
 	private readonly activityListeners = new Set<ActivityListener>();
 	private readonly operations = {
-		index: new Set<symbol>(),
-		query: new Set<symbol>(),
+		index: new Map<symbol, string>(),
+		warm: new Map<symbol, string>(),
+		query: new Map<symbol, string>(),
 	};
 	private activity: AiActivity = "idle";
 
@@ -102,17 +114,19 @@ export class AiManager implements AiActions {
 	}
 
 	/** Track overlapping worker calls locally, independently of installation and index progress. */
-	beginActivity(kind: "index" | "query", installation: string) {
+	beginActivity(kind: Exclude<AiActivity, "idle">, installation: string) {
 		if (
-			!this.isEnabled() ||
-			this.state.id !== installation ||
+			!modelKeys.some((key) => {
+				const state = this.installations[key].state;
+				return state.phase === "enabled" && state.id === installation;
+			}) ||
 			this.lifetime.signal.aborted
 		) {
 			return undefined;
 		}
 		const key = Symbol();
 		const active = this.operations[kind];
-		active.add(key);
+		active.set(key, installation);
 		this.updateActivity();
 		return () => {
 			if (active.delete(key)) {
@@ -122,17 +136,20 @@ export class AiManager implements AiActions {
 	}
 
 	private resetActivity() {
+		this.operations.warm.clear();
 		this.operations.index.clear();
 		this.operations.query.clear();
 		this.updateActivity();
 	}
 
 	private updateActivity() {
-		const next = this.operations.index.size
-			? "index"
-			: this.operations.query.size
-				? "query"
-				: "idle";
+		const next = this.operations.warm.size
+			? "warm"
+			: this.operations.index.size
+				? "index"
+				: this.operations.query.size
+					? "query"
+					: "idle";
 		if (next !== this.activity) {
 			this.activity = next;
 			for (const listener of this.activityListeners) {
@@ -141,402 +158,266 @@ export class AiManager implements AiActions {
 		}
 	}
 
-	private readonly store = new ModelStore();
-	private index: IndexStatus = "idle";
-	private retry?: () => void;
-	retrySearch() {
-		this.retry?.();
+	private readonly indexes: Record<ModelKey, IndexStatus> = {
+		blink: "idle",
+		bge: "idle",
+	};
+	private readonly coverage: Partial<Record<ModelKey, IndexCoverage>> = {};
+	private readonly retries: Partial<Record<ModelKey, () => void>> = {};
+	retrySearch(key: ModelKey = "blink") {
+		this.retries[key]?.();
 	}
-	isEnabled() {
-		return this.state.phase === "enabled";
+	isEnabled(key?: ModelKey) {
+		return key
+			? this.installations[key].state.phase === "enabled"
+			: this.state.phase === "enabled";
 	}
-	progress(index: IndexStatus, retry?: () => void) {
-		this.retry = retry;
-		this.index = index;
-		if (this.state.phase === "enabled") {
-			this.publish(this.state);
+	progress(
+		index: IndexStatus,
+		retry?: () => void,
+		key: ModelKey = "blink",
+		coverage?: IndexCoverage,
+	) {
+		if (
+			this.indexes[key] === index &&
+			this.retries[key] === retry &&
+			this.coverage[key] === coverage
+		) {
+			return;
+		}
+		this.coverage[key] = coverage;
+		this.retries[key] = retry;
+		this.indexes[key] = index;
+		if (this.isEnabled(key)) {
+			this.publish();
 		}
 	}
-	async loadVerified(id: string) {
-		try {
-			const bundle = await this.store.loadVerified(
-				id,
-				this.lifetime.signal,
-			);
-			if (this.state.id !== id || this.state.phase !== "enabled") {
-				throw new Error("Installation changed");
-			}
-			this.checked = id;
-			return bundle;
-		} catch (error) {
-			if (
-				error instanceof ModelFailure &&
-				this.state.id === id &&
-				!this.lifetime.signal.aborted
-			) {
-				this.damaged = id;
-				this.publish({ id, phase: "damaged" });
-			}
-			throw error;
-		}
-	}
-	private readonly channel = new BroadcastChannel(LOCK);
-	private readonly listeners = new Set<(state: AiState) => void>();
-	private readonly lifetime = new AbortController();
-	private job?: AbortController;
-	private state: AiState = { phase: "reading" };
-	private waiting = false;
-	private checked?: string;
-	private damaged?: string;
-	private revision = 0;
-	private inspections = 0;
 
+	private readonly lifetime = new AbortController();
+	private readonly installations: Record<ModelKey, ModelInstallation>;
+	private readonly listeners = new Set<(state: AiState) => void>();
+	private state: AiState = { phase: "reading" };
+	private queue?: AbortController;
+	private assignment?: symbol;
+	models = defaultModels;
+	get preferredPropertiesModel() {
+		return this.settings.aiPropertiesModel;
+	}
 	constructor(
 		private readonly settings: Settings,
-		private readonly download: Download,
+		download: Download,
 		private readonly createSession?: () => PropertySession,
-		readonly models = defaultModels,
 	) {
-		this.channel.onmessage = ({
-			data,
-		}: MessageEvent<AiState | "changed">) => {
-			if (this.job || this.lifetime.signal.aborted) {
-				return;
-			}
-			if (data === "changed") {
-				void this.sync();
-				return;
-			}
-			if (
-				data?.phase === "installing" ||
-				data?.phase === "saving" ||
-				data?.phase === "verifying" ||
-				data?.phase === "removing"
-			) {
-				this.observe(data);
-			}
+		const installation = (key: ModelKey) =>
+			new ModelInstallation(
+				key,
+				settings,
+				download,
+				() => this.publish(),
+				() => this.installations[alternateModel[key]],
+			);
+		this.installations = {
+			blink: installation("blink"),
+			bge: installation("bge"),
 		};
-		window.addEventListener(
-			"focus",
-			() => {
-				if (this.listeners.size) {
-					void this.sync();
-				}
-			},
-			{ signal: this.lifetime.signal },
+		this.publish();
+	}
+
+	private enabled() {
+		return modelKeys.filter(
+			(k) => this.installations[k].state.phase === "enabled",
 		);
 	}
 
-	subscribe(listener: (state: AiState) => void) {
-		this.listeners.add(listener);
-		listener(this.state);
-		if (this.listeners.size === 1) {
-			void this.sync();
+	private publish() {
+		if (this.lifetime.signal.aborted) {
+			return;
 		}
-		return () => {
-			this.listeners.delete(listener);
+		const enabled = this.enabled();
+		const preferred = this.settings.aiPropertiesModel ?? "blink";
+		const properties =
+			this.installations[preferred].state.phase === "reading"
+				? preferred
+				: resolveModel(preferred, enabled);
+		// Only properties can move between adapters. A search role never borrows the other encoder.
+		this.models = {
+			search: modelCatalog.blink,
+			properties: modelCatalog[properties],
 		};
-	}
-
-	private publish(state: AiState, share = false) {
-		if (
-			this.activity !== "idle" &&
-			(state.phase !== "enabled" ||
-				state.id !== this.state.id ||
-				this.index === "failed")
-		) {
-			this.resetActivity();
+		const describe = (key: ModelKey): AiState => {
+			const item = this.installations[key].state;
+			if (
+				item.phase !== "enabled" ||
+				item.id !== this.state.catalog?.[key].id
+			) {
+				this.indexes[key] = "idle";
+				delete this.retries[key];
+				delete this.coverage[key];
+			}
+			return {
+				...item,
+				index: item.phase === "enabled" ? this.indexes[key] : undefined,
+				coverage: this.coverage[key],
+			};
+		};
+		const catalog = { blink: describe("blink"), bge: describe("bge") };
+		if (this.activity !== "idle") {
+			for (const operations of Object.values(this.operations)) {
+				for (const [token, id] of operations) {
+					if (!enabled.some((key) => catalog[key].id === id)) {
+						operations.delete(token);
+					}
+				}
+			}
+			this.updateActivity();
 		}
-		if (state.phase === "enabled") {
-			state = { ...state, index: this.index };
-		}
-		this.state = state;
+		// The aggregate drives the toolbar only. Consumers must read each role's own catalog entry.
+		const current = catalog[enabled[0] ?? "blink"];
+		const state = (this.state = {
+			...current,
+			catalog,
+			assigningProperties: !!this.assignment,
+		});
 		for (const listener of this.listeners) {
 			if (this.state !== state) {
 				return;
 			}
 			listener(state);
 		}
-		if (share && !this.lifetime.signal.aborted) {
-			this.channel.postMessage(state);
-		}
 	}
 
-	/** Waiting for the owner's lock also recovers when its window crashes without broadcasting. */
-	private observe(state: AiState) {
-		this.publish({ ...state, remote: true });
-		if (this.waiting) {
-			return;
-		}
-		this.waiting = true;
-		this.revision++;
-		void navigator.locks
-			.request(
-				LOCK,
-				{ mode: "shared", signal: this.lifetime.signal },
-				() => {},
-			)
-			.catch(() => {})
-			.finally(() => {
-				this.waiting = false;
-				if (!this.lifetime.signal.aborted) {
-					void this.sync();
-				}
-			});
-	}
-
-	settingsChanged() {
-		if (this.job) {
-			return;
-		}
-		const { id, phase } = this.state;
-		if (id && (phase === "enabled" || phase === "disabled")) {
-			const next =
-				this.settings.aiEnabledInstallId === id
-					? "enabled"
-					: "disabled";
-			if (next !== phase) {
-				this.publish({ id, phase: next });
+	subscribe(listener: (state: AiState) => void) {
+		this.listeners.add(listener);
+		listener(this.state);
+		if (this.listeners.size === 1) {
+			for (const key of modelKeys) {
+				void this.installations[key].sync();
 			}
 		}
-	}
-
-	refresh() {
-		this.inspections++;
-		void this.sync();
 		return () => {
-			this.inspections--;
+			this.listeners.delete(listener);
+		};
+	}
+	settingsChanged() {
+		for (const key of modelKeys) {
+			this.installations[key].settingsChanged();
+		}
+		this.publish();
+	}
+	refresh() {
+		const releases = modelKeys.map((key) =>
+			this.installations[key].refresh(),
+		);
+		return () => {
+			for (const release of releases) {
+				release();
+			}
 		};
 	}
 
-	/** Only panel inspection or an eligible search needs verified blobs. */
-	private async sync(operation?: { error?: ModelError }) {
-		if (this.job || this.waiting || this.lifetime.signal.aborted) {
-			return;
-		}
-		const revision = ++this.revision;
-		try {
-			const meta = await this.store.readStatus();
-			if (this.revision !== revision) {
-				return;
-			}
-			const error = operation
-				? operation.error
-				: meta?.id === this.state.id
-					? this.state.error
-					: undefined;
-			if (!meta) {
-				this.publish({ phase: "initial", error });
-				return;
-			}
-			const { id, compatible } = meta;
-			if (
-				this.inspections > 0 &&
-				compatible &&
-				id !== this.checked &&
-				id !== this.damaged
-			) {
-				if (this.state.id !== id) {
-					this.publish({ phase: "reading" });
-				}
-				try {
-					await this.store.loadVerified(id, this.lifetime.signal);
-					if (this.revision !== revision) {
-						return;
-					}
-					this.checked = id;
-				} catch (e) {
-					if (this.revision !== revision) {
-						return;
-					}
-					if (!(e instanceof ModelFailure)) {
-						throw e;
-					}
-					this.damaged = id;
-				}
-			}
-			if (!compatible || id === this.damaged) {
-				this.publish({ phase: "damaged", id, error });
-				return;
-			}
-			this.publish({
-				phase:
-					this.settings.aiEnabledInstallId === id
-						? "enabled"
-						: "disabled",
-				id,
-				error,
-			});
-		} catch {
-			if (this.revision === revision) {
-				this.publish({ phase: "initial", error: "aiStorage" });
-			}
-		}
-	}
-
-	private async run(
-		action: (signal: AbortSignal) => Promise<void>,
-		switching = false,
+	loadVerified(
+		id: string,
+		key: ModelKey = this.models.search.encoding.adapter,
 	) {
-		if (this.job || this.waiting || this.lifetime.signal.aborted) {
+		return this.installations[key].loadVerified(id);
+	}
+
+	assignModel(feature: "properties", key: ModelKey) {
+		if (feature !== "properties") {
 			return;
 		}
-		const job = (this.job = new AbortController());
-		this.revision++;
-		let error: ModelError | undefined;
-		try {
-			// A choice belongs to this scope. Another window's choice cannot satisfy it.
-			if (switching) {
-				this.publish({ ...this.state, switching, error: undefined });
-			}
-			await navigator.locks.request(
-				LOCK,
-				switching ? { signal: job.signal } : { ifAvailable: true },
-				async (lock) => {
-					if (job.signal.aborted) {
-						return;
-					}
-					if (!lock) {
-						this.observe({ phase: "reading" });
-						return;
-					}
-					await action(job.signal);
-				},
-			);
-		} catch (e) {
-			if (!job.signal.aborted) {
-				error =
-					e instanceof ModelFailure
-						? e.key
-						: e instanceof DOMException &&
-							  e.name === "QuotaExceededError"
-							? "aiQuota"
-							: "aiStorage";
-			}
-		} finally {
-			this.job = undefined;
-			await this.sync({ error });
-		}
-	}
-
-	private async saveChoice(id: string | null, revision: number) {
-		if (!(await this.settings.setAiEnabledInstallId(id, revision))) {
-			throw new ModelFailure("aiPreference");
-		}
-	}
-
-	install() {
-		const { phase, id } = this.state;
-		if (phase !== "initial" && phase !== "damaged") {
-			return;
-		}
-		const revision = this.settings.settingsScopeRevision;
-		void this.run(async (signal) => {
-			const current = await this.store.readStatus();
-			signal.throwIfAborted();
-			if (current?.id !== id) {
-				return;
-			}
-			const bundle: Bundle = new Map();
-			let received = 0;
-			for (const file of BLINK.files) {
-				this.publish({ phase: "installing", received }, true);
-				const bytes = await this.download(file, signal, (n) => {
-					if (!signal.aborted) {
-						this.publish(
-							{ phase: "installing", received: received + n },
-							true,
-						);
-					}
-				});
-				signal.throwIfAborted();
-				if (received + file.size === MODEL_SIZE) {
-					this.publish({ phase: "verifying" }, true);
-				}
-				await verify(file, bytes);
-				signal.throwIfAborted();
-				bundle.set(file.name, new Blob([bytes]));
-				received += file.size;
-			}
-			this.publish({ phase: "saving" }, true);
-			const installed = await this.store.commit(bundle, id);
-			if (!this.lifetime.signal.aborted) {
-				this.channel.postMessage("changed");
-			}
-			bundle.clear();
-			await this.check(installed, signal);
-			await this.saveChoice(installed, revision);
-		});
-	}
-
-	private async check(id: string, signal: AbortSignal) {
-		try {
-			await this.store.loadVerified(id, signal);
-			signal.throwIfAborted();
-			this.checked = id;
-		} catch (error) {
-			if (error instanceof ModelFailure) {
-				this.damaged = id;
-			}
-			throw error;
-		}
-	}
-
-	cancel() {
+		const installation = this.installations[key];
+		const state = installation?.state;
 		if (
-			this.state.phase === "installing" ||
-			this.state.phase === "verifying"
+			state?.phase !== "enabled" ||
+			!state.id ||
+			state.switching ||
+			this.lifetime.signal.aborted
 		) {
-			this.job?.abort();
-		}
-	}
-
-	setEnabled(enabled: boolean) {
-		const { id } = this.state;
-		if (!id || this.state.switching) {
 			return;
 		}
-		const revision = this.settings.settingsScopeRevision;
-		void this.run(async (signal) => {
-			const current = (installation?: string) =>
-				!signal.aborted &&
-				installation === id &&
-				this.settings.settingsScopeRevision === revision;
-			if (!current((await this.store.readStatus())?.id)) {
-				return;
-			}
-			if (enabled && this.checked !== id) {
-				await this.check(id, signal);
-				if (!current((await this.store.readStatus())?.id)) {
+		const id = state.id;
+		const scope = this.settings.settingsScopeRevision;
+		const request = (this.assignment = Symbol());
+		this.publish();
+		void installation
+			.available(id)
+			.then(async (valid) => {
+				if (
+					!valid ||
+					request !== this.assignment ||
+					this.lifetime.signal.aborted ||
+					installation.state.phase !== "enabled" ||
+					installation.state.id !== id ||
+					installation.state.switching
+				) {
 					return;
 				}
-			}
-			await this.saveChoice(enabled ? id : null, revision);
-		}, true);
+				await this.settings.assignAiModel(feature, key, id, scope);
+			})
+			.catch(() => installation.sync({ error: "aiStorage" }))
+			.finally(() => {
+				if (this.assignment === request) {
+					this.assignment = undefined;
+					this.publish();
+				}
+			});
 	}
 
-	remove(id: string) {
-		if (this.state.id !== id) {
+	install(keys: readonly ModelKey[] = ["blink"]) {
+		void this.installSelected(keys);
+	}
+
+	private async installSelected(keys: readonly ModelKey[]) {
+		if (this.queue || this.lifetime.signal.aborted) {
 			return;
 		}
-		void this.run(async () => {
-			this.publish({ phase: "removing" }, true);
-			await this.store.remove(id);
-			if (!this.lifetime.signal.aborted) {
-				this.channel.postMessage("changed");
+		const queue = (this.queue = new AbortController());
+		const scope = this.settings.settingsScopeRevision;
+		try {
+			for (const key of modelKeys) {
+				if (
+					queue.signal.aborted ||
+					scope !== this.settings.settingsScopeRevision
+				) {
+					break;
+				}
+				if (keys.includes(key)) {
+					await this.installations[key].install();
+					if (this.installations[key].state.error) {
+						break;
+					}
+				}
 			}
-			this.checked = this.damaged = undefined;
-		});
+		} finally {
+			this.queue = undefined;
+		}
 	}
-
+	cancel() {
+		this.queue?.abort();
+		for (const key of modelKeys) {
+			this.installations[key].cancel();
+		}
+	}
+	setEnabled(enabled: boolean, key: ModelKey = "blink") {
+		this.installations[key].setEnabled(enabled);
+	}
+	remove(id: string) {
+		for (const key of modelKeys) {
+			if (this.installations[key].state.id === id) {
+				this.installations[key].remove(id);
+				return;
+			}
+		}
+	}
 	dispose() {
-		this.revision++;
 		this.lifetime.abort();
+		this.cancel();
+		for (const key of modelKeys) {
+			this.installations[key].dispose();
+		}
 		this.resetActivity();
 		this.activityListeners.clear();
-		this.job?.abort();
 		this.listeners.clear();
-		this.channel.close();
-		this.store.dispose();
 	}
 }

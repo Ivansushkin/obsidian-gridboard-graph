@@ -1,6 +1,8 @@
 import { displayTitle, getFileExtension, getFileType } from "../file-types";
 import type { Messages, Translate } from "../i18n";
 import type { SearchHit, SearchMatch, SearchResults } from "../search/types";
+import { samePassage, type DeepQuote } from "../search/deep";
+import { DeepCard } from "./deep-card";
 import type { GraphDom } from "./dom";
 
 export interface SearchActions {
@@ -24,6 +26,10 @@ interface Row {
 	hit: SearchHit;
 	fragment?: SearchMatch;
 	height?: number;
+}
+
+function rowKey(hit: SearchHit): string {
+	return hit.kind + ":" + hit.path;
 }
 
 /** null means the chosen fragment vanished. Do not silently use the first one. */
@@ -57,17 +63,26 @@ const PROGRESS_DELAY = 250;
 
 /** Keep input focus while navigating a bounded window of results and fragments. */
 export class SearchDropdown {
+	readonly deep: DeepCard;
 	private readonly status: HTMLElement;
 	private readonly count: HTMLElement;
 	private readonly popup: HTMLElement;
 	private readonly grid: HTMLElement;
 	private readonly message: HTMLElement;
+	private readonly retry: HTMLButtonElement;
 	private readonly body: HTMLElement;
 	private readonly rendered = new Map<number, HTMLElement>();
 	private results?: SearchResults;
 	private rows: Row[] = [];
 	private offsets = [0];
+	private measureFrame?: number;
 	private measurePending = false;
+	private measured = new WeakSet<HTMLElement>();
+	private remeasure = false;
+	private pendingQuery?: string;
+	private composing = false;
+	private quote?: DeepQuote;
+	private readonly links = new WeakMap<HTMLElement, DeepQuote>();
 	// Only undefined (a fresh query) lets Enter default to the first hit.
 	private choice?: Choice | null;
 	private selected = -1;
@@ -82,6 +97,7 @@ export class SearchDropdown {
 	private expanded?: SearchHit;
 	private listening?: Document;
 	private readonly details = new WeakMap<HTMLElement, SearchMatch[]>();
+	private readonly shortened = new WeakMap<HTMLElement, SearchMatch>();
 
 	constructor(
 		private readonly dom: GraphDom,
@@ -98,12 +114,50 @@ export class SearchDropdown {
 		this.count.setAttribute("aria-hidden", "true");
 		this.popup = dom.html("div", "gg-search-popup", panel);
 		this.message = dom.html("div", "gg-search-message", this.popup);
+		this.retry = dom.html(
+			"button",
+			"gg-button gg-search-retry",
+			this.message,
+		);
+		this.retry.remove();
+		this.retry.type = "button";
+		this.retry.addEventListener("mousedown", (e) => e.preventDefault(), {
+			signal,
+		});
+		this.retry.addEventListener(
+			"click",
+			() => {
+				this.input.focus({ preventScroll: true });
+				this.results?.retry?.();
+			},
+			{ signal },
+		);
 		this.grid = dom.html("div", "gg-search-results", this.popup);
 		this.grid.setAttribute("role", "grid");
 		this.grid.tabIndex = -1;
 		this.grid.id = id + "-search-results";
 		this.body = dom.html("div", "gg-search-rows", this.grid);
 		this.body.setAttribute("role", "rowgroup");
+		this.deep = new DeepCard(
+			dom,
+			this.popup,
+			t,
+			(hit) =>
+				this.results
+					? this.loadDetails(this.results, hit)
+					: Promise.resolve([]),
+			(quote, newLeaf) => {
+				if (this.composing) {
+					return;
+				}
+				this.close();
+				this.actions.openSearchHit(quote.hit, newLeaf, quote.match);
+			},
+			() => this.updateStatus(),
+			(hit) => this.results?.current?.(hit) !== false,
+			(quote) => this.shareQuote(quote),
+			input,
+		);
 		input.setAttribute("role", "combobox");
 		input.setAttribute("aria-autocomplete", "list");
 		input.setAttribute("aria-haspopup", "grid");
@@ -118,13 +172,30 @@ export class SearchDropdown {
 		input.addEventListener(
 			"input",
 			(event) => {
-				if (!("isComposing" in event && event.isComposing)) {
+				if (
+					!this.composing &&
+					!("isComposing" in event && event.isComposing)
+				) {
 					query();
 				}
 			},
 			{ signal },
 		);
-		input.addEventListener("compositionend", query, { signal });
+		input.addEventListener(
+			"compositionstart",
+			() => {
+				this.composing = true;
+			},
+			{ signal },
+		);
+		input.addEventListener(
+			"compositionend",
+			() => {
+				this.composing = false;
+				query();
+			},
+			{ signal },
+		);
 		input.addEventListener(
 			"focus",
 			() => {
@@ -222,11 +293,18 @@ export class SearchDropdown {
 			(event) => {
 				const target = event.target as Element;
 				const row = target.closest<HTMLElement>("[data-index]");
-				if (!row) {
+				if (!row || this.pendingQuery || this.composing) {
 					return;
 				}
 				const index = Number(row.dataset.index);
-				if (target.closest(".gg-search-more")) {
+				if (target.closest(".gg-search-quote-link")) {
+					if (
+						this.deep.actionable &&
+						this.links.get(row)?.current()
+					) {
+						this.deep.focus();
+					}
+				} else if (target.closest(".gg-search-more")) {
 					this.toggle(index);
 				} else {
 					this.open(index, event.ctrlKey || event.metaKey);
@@ -234,16 +312,44 @@ export class SearchDropdown {
 			},
 			{ signal },
 		);
+		// Fitting a pair can change the grid height. Defer those writes beyond
+		// the observer turn and retry shortened rows only when the width changes.
+		let resizeFrame: number | undefined,
+			width = 0;
 		const resize = new ResizeObserver(() => {
-			this.render();
-			this.scheduleMeasure();
+			if (resizeFrame !== undefined) {
+				return;
+			}
+			resizeFrame = window.requestAnimationFrame(() => {
+				resizeFrame = undefined;
+				if (this.grid.hidden) {
+					return;
+				}
+				const next = this.grid.clientWidth;
+				if (next !== width) {
+					width = next;
+					this.restorePairs();
+				}
+				this.render();
+				if (this.quote) {
+					this.shareQuote(this.quote);
+				}
+				this.scheduleMeasure();
+			});
 		});
 		resize.observe(this.grid);
+		resize.observe(this.deep.root);
 		signal.addEventListener(
 			"abort",
 			() => {
 				resize.disconnect();
+				if (resizeFrame !== undefined) {
+					window.cancelAnimationFrame(resizeFrame);
+				}
 				window.clearTimeout(this.progressTimer);
+				if (this.measureFrame !== undefined) {
+					window.cancelAnimationFrame(this.measureFrame);
+				}
 				this.close();
 			},
 			{ once: true },
@@ -296,10 +402,12 @@ export class SearchDropdown {
 		this.popup.hidden = false;
 		this.grid.hidden = false;
 		this.input.setAttribute("aria-expanded", "true");
+		this.deep.show();
 		this.render();
 	}
 
 	private close(keepSelection = false): void {
+		this.deep.close();
 		// Once a result vanishes, closing the popup must not enable an implicit open.
 		if (this.selected < 0 && this.choice) {
 			this.choice = null;
@@ -347,9 +455,46 @@ export class SearchDropdown {
 		this.body.replaceChildren();
 	}
 
+	get holdingRows(): boolean {
+		return !!this.pendingQuery && this.rows.length > 0;
+	}
+
+	/** Freeze visible rows while revoking all actions from the preceding input. */
+	beginPending(query: string): void {
+		this.pendingQuery = query;
+		this.deep.set(undefined);
+		this.requests.clear();
+		this.pointerY = undefined;
+		this.actions.focusSearchHit();
+		this.input.removeAttribute("aria-activedescendant");
+		this.grid.setAttribute("aria-disabled", "true");
+		this.progress(true, true);
+		this.updateStatus();
+	}
+
+	/** Pending rows cannot be opened, but an invalidated snippet must still disappear. */
+	prunePending(stale: (hit: SearchHit) => boolean): void {
+		if (!this.pendingQuery || !this.results) {
+			return;
+		}
+		const hits = this.results.hits.filter((hit) => !stale(hit));
+		if (hits.length !== this.results.hits.length) {
+			this.choice = undefined;
+			this.results = { ...this.results, hits };
+			this.reconcile(this.results, undefined, true);
+		}
+	}
+
 	/** Preserve the active path and scroll anchor when another source adds hits. */
 	update(results: SearchResults): void {
-		const same = this.results?.query === results.query;
+		const same =
+			!this.pendingQuery && this.results?.query === results.query;
+		const pending = this.pendingQuery === results.query;
+		this.pendingQuery = undefined;
+		this.grid.removeAttribute("aria-disabled");
+		if (!same && !pending) {
+			this.deep.set(undefined);
+		}
 		if (!same) {
 			this.choice = undefined;
 			this.restoreMore = false;
@@ -369,13 +514,19 @@ export class SearchDropdown {
 		}
 		const expanded = same ? this.expanded : undefined;
 		this.results = results;
-		if (!same || !results.pending) {
+		this.progress(results.pending, !same && !pending);
+		this.reconcile(results, expanded, same);
+	}
+
+	private progress(pending: boolean, reset: boolean): void {
+		if (reset || !pending) {
 			window.clearTimeout(this.progressTimer);
 			this.progressTimer = undefined;
 		}
-		if (!results.pending) {
+		if (!pending) {
 			this.showProgress = false;
-		} else if (!this.showProgress && this.progressTimer === undefined) {
+		}
+		if (pending && !this.showProgress && this.progressTimer === undefined) {
 			// A quick worker reply must never insert a transient row above the hits.
 			this.progressTimer = window.setTimeout(() => {
 				this.progressTimer = undefined;
@@ -383,8 +534,7 @@ export class SearchDropdown {
 				this.updateStatus();
 			}, PROGRESS_DELAY);
 		}
-		this.grid.setAttribute("aria-busy", String(results.pending));
-		this.reconcile(results, expanded, same);
+		this.grid.setAttribute("aria-busy", String(pending));
 	}
 
 	/** Revisit exactly the requested hit after a failed layout without opening it again. */
@@ -405,7 +555,16 @@ export class SearchDropdown {
 		preserveScroll = false,
 	): void {
 		const previous = this.rows;
-		this.rows = results.hits.map((hit) => ({ hit }));
+		const heights = new Map<string, number>();
+		for (const { hit, fragment, height } of previous) {
+			if (!fragment && height) {
+				heights.set(rowKey(hit), height);
+			}
+		}
+		this.rows = results.hits.map((hit) => ({
+			hit,
+			height: heights.get(rowKey(hit)),
+		}));
 		this.expanded = undefined;
 		const choice = this.choice;
 		const owner = choice ? this.find(choice.hit) : -1;
@@ -451,7 +610,10 @@ export class SearchDropdown {
 				: -1;
 		const hit = this.rows[index]?.hit;
 		this.expanded = hit;
-		this.localize();
+		this.updateStatus();
+		this.revealSelection();
+		this.replaceRows(previous);
+		this.restoredScroll = this.grid.scrollTop;
 		if (hit && !this.grid.hidden) {
 			const request = this.loadDetails(results, hit);
 			void request.then((matches) => {
@@ -488,6 +650,7 @@ export class SearchDropdown {
 	}
 
 	localize(): void {
+		this.deep.localize();
 		this.grid.setAttribute("aria-label", this.t("searchLabel"));
 		this.updateStatus();
 		this.clearRows();
@@ -497,17 +660,56 @@ export class SearchDropdown {
 		this.restoredScroll = this.grid.scrollTop;
 	}
 
-	/** Progress lives in the counter so late responses never move a clickable row. */
+	/** Explain a slow first match without inserting a progress row above clickable hits. */
+	refreshStatus(result: SearchResults) {
+		if (result === this.results && !this.pendingQuery) {
+			this.updateStatus();
+		}
+	}
 	private updateStatus(): void {
-		const result = this.results;
-		const count = result?.hits.length ?? 0;
-		const progress = result?.error
-			? this.t("searchIncomplete")
-			: result?.query && !result.pending && !count
-				? this.t("searchNoMatches")
-				: "";
+		const result: Partial<SearchResults> | undefined = this.pendingQuery
+			? {
+					query: this.pendingQuery,
+					hits: this.results?.hits ?? [],
+					pending: true,
+				}
+			: this.results;
+		const count = result?.hits?.length ?? 0;
+		const pass = result?.semanticProgress;
+		const activity = this.showProgress
+			? pass && pass !== "waiting"
+				? this.t("aiIndexing", { done: pass.done, total: pass.total })
+				: this.t("searchIndexing")
+			: "";
+		const issue = result?.issue;
+		const coverage = issue?.coverage;
+		const progress = issue
+			? (issue.model === "bge" ? "BGE" : "Blink") +
+				" · " +
+				(coverage
+					? this.t("aiCoverage", {
+							done: coverage.done,
+							total: coverage.total,
+						})
+					: this.t("searchIncomplete"))
+			: result?.error
+				? this.t("searchIncomplete")
+				: result?.detailError
+					? this.t("searchReadFailure")
+					: result?.query &&
+						  !result.pending &&
+						  !count &&
+						  !this.deep.suppressesEmpty
+						? this.t("searchNoMatches")
+						: pass && !count
+							? activity
+							: "";
 		const message = [
 			progress,
+			result?.detailError && (result.error || issue)
+				? this.t("searchReadFailure")
+				: "",
+			result?.refreshing ? this.t("searchRefreshing") : "",
 			result?.storageError ? this.t("searchStorageError") : "",
 		]
 			.filter(Boolean)
@@ -516,7 +718,7 @@ export class SearchDropdown {
 			? [
 					count ? this.t("searchMatchCount", { count }) : "",
 					message,
-					this.showProgress ? this.t("searchIndexing") : "",
+					progress === activity ? "" : activity,
 				]
 					.filter(Boolean)
 					.join(" · ")
@@ -524,13 +726,37 @@ export class SearchDropdown {
 		if (this.status.textContent !== label) {
 			this.status.textContent = label;
 		}
-		this.message.textContent = message;
 		this.message.title = message;
+		if (result?.retry) {
+			this.retry.textContent = this.t("aiRetry");
+			if (!this.retry.parentElement) {
+				this.message.textContent = message;
+				this.message.append(this.retry);
+			} else {
+				this.message.firstChild!.textContent = message;
+			}
+		} else {
+			if (
+				!this.grid.hidden &&
+				this.retry.ownerDocument.activeElement === this.retry
+			) {
+				this.input.focus({ preventScroll: true });
+			}
+			this.message.textContent = message;
+		}
 		const value =
-			result?.query && (count || !result.pending) ? String(count) : "";
-		this.count.textContent = this.showProgress ? value + "…" : value;
+			result?.query &&
+			(count || (!result.pending && !this.deep.suppressesEmpty))
+				? String(count)
+				: "";
+		const counter = this.showProgress ? value + "…" : value;
+		this.count.textContent = counter;
+		this.panel.classList.toggle("has-count", counter !== "");
 		this.count.title = label;
-		this.popup.classList.toggle("is-empty", !message && !count);
+		this.popup.classList.toggle(
+			"is-empty",
+			!message && !count && !this.deep.suppressesEmpty,
+		);
 	}
 
 	private updateSize(): void {
@@ -544,12 +770,80 @@ export class SearchDropdown {
 		this.grid.setAttribute("aria-rowcount", String(this.rows.length));
 	}
 
+	private restorePairs() {
+		for (const [index, element] of this.rendered) {
+			if (this.links.has(element) || !this.shortened.delete(element)) {
+				continue;
+			}
+			const button =
+				element.querySelector<HTMLElement>(".gg-search-open");
+			if (button) {
+				this.describe(
+					button,
+					this.rows[index]!,
+					this.details.get(element)?.[0],
+				);
+			}
+		}
+	}
+
+	/** Keep the focus sentence visible when a preceding sentence would push it below the line clamp. */
+	private fitPair(element: HTMLElement, row: Row) {
+		const match = this.details.get(element)?.[0];
+		if (
+			!match ||
+			match.focusOffset === undefined ||
+			match.offset === undefined ||
+			match.offset === match.focusOffset ||
+			this.shortened.has(element) ||
+			this.links.has(element)
+		) {
+			return;
+		}
+		const snippet =
+			element.querySelector<HTMLElement>(".gg-search-snippet");
+		const button = element.querySelector<HTMLElement>(".gg-search-open");
+		if (!snippet || !button) {
+			return;
+		}
+		if (
+			snippet.clientHeight
+				? snippet.scrollHeight <= snippet.clientHeight
+				: match.text.length <= 100
+		) {
+			return;
+		}
+		const delta = match.focusOffset - match.offset;
+		const short: SearchMatch = {
+			...match,
+			offset: match.focusOffset,
+			text: match.text.slice(delta),
+			ranges: match.ranges
+				.filter(([from]) => from >= delta)
+				.map(([from, to]) => [from - delta, to - delta]),
+		};
+		this.shortened.set(element, short);
+		this.describe(button, row, short);
+	}
+
 	/** Batch reads after detail replies, preserving the scroll anchor as snippets wrap. */
 	private scheduleMeasure(): void {
-		if (this.measurePending || this.grid.hidden) {
+		if (this.measurePending || this.grid.hidden || this.signal.aborted) {
 			return;
 		}
 		this.measurePending = true;
+		// Commit newly mounted rows before the next paint, even if a keyboard event
+		// arrives in that frame. Existing rows get at most one measurement per frame.
+		if (this.measureFrame === undefined) {
+			this.measureFrame = window.requestAnimationFrame(() => {
+				this.measureFrame = undefined;
+				this.measured = new WeakSet();
+				if (this.remeasure) {
+					this.remeasure = false;
+					this.scheduleMeasure();
+				}
+			});
+		}
 		queueMicrotask(() => {
 			this.measurePending = false;
 			if (this.grid.hidden || this.signal.aborted) {
@@ -562,6 +856,12 @@ export class SearchDropdown {
 				if (!row.fragment && !this.details.has(element)) {
 					continue;
 				}
+				if (this.measured.has(element)) {
+					this.remeasure = true;
+					continue;
+				}
+				this.measured.add(element);
+				this.fitPair(element, row);
 				const height = element.offsetHeight;
 				if (height && height !== (row.height ?? COMPACT_HEIGHT)) {
 					row.height = height;
@@ -615,7 +915,31 @@ export class SearchDropdown {
 		return low;
 	}
 
-	private render(): void {
+	/** Keep the mounted row for each surviving file or folder across result generations. */
+	private replaceRows(previous: readonly Row[]): void {
+		const reuse = new Map<string, HTMLElement>();
+		for (const [index, element] of this.rendered) {
+			const row = previous[index];
+			if (row && !row.fragment) {
+				reuse.set(rowKey(row.hit), element);
+			} else {
+				element.remove();
+			}
+		}
+		const focused = this.grid.ownerDocument.activeElement;
+		if (this.grid.contains(focused)) {
+			this.restoreMore =
+				!!this.choice && !!focused?.matches(".gg-search-more");
+			this.input.focus({ preventScroll: true });
+		}
+		this.rendered.clear();
+		this.render(reuse);
+		for (const element of reuse.values()) {
+			element.remove();
+		}
+	}
+
+	private render(reuse?: Map<string, HTMLElement>): void {
 		if (this.grid.hidden) {
 			return;
 		}
@@ -642,7 +966,9 @@ export class SearchDropdown {
 			const row = this.rows[index]!;
 			let element = this.rendered.get(index);
 			if (!element) {
-				element = this.makeRow(index, row);
+				const key = rowKey(row.hit);
+				element = this.makeRow(index, row, reuse?.get(key));
+				reuse?.delete(key);
 				this.rendered.set(index, element);
 			}
 			element.setAttribute(
@@ -652,10 +978,15 @@ export class SearchDropdown {
 			const more =
 				element.querySelector<HTMLButtonElement>(".gg-search-more");
 			if (more) {
-				more.tabIndex = index === Math.max(this.selected, 0) ? 0 : -1;
+				more.tabIndex =
+					!this.pendingQuery && index === Math.max(this.selected, 0)
+						? 0
+						: -1;
 			}
 		}
-		const current = this.rendered.get(this.selected);
+		const current = this.pendingQuery
+			? undefined
+			: this.rendered.get(this.selected);
 		this.actions.focusSearchHit(current?.dataset.path);
 		if (current) {
 			this.input.setAttribute("aria-activedescendant", current.id);
@@ -665,12 +996,26 @@ export class SearchDropdown {
 	}
 
 	/** Read only mounted rows and discard fragments from a superseded request. */
-	private makeRow(index: number, row: Row): HTMLElement {
-		const element = this.dom.html(
-			"div",
-			row.fragment ? "gg-search-fragment" : "gg-search-result",
-			this.body,
-		);
+	private makeRow(
+		index: number,
+		row: Row,
+		reused?: HTMLElement,
+	): HTMLElement {
+		const element =
+			reused ??
+			this.dom.html(
+				"div",
+				row.fragment ? "gg-search-fragment" : "gg-search-result",
+				this.body,
+			);
+		if (reused) {
+			this.details.delete(element);
+			this.shortened.delete(element);
+			this.links.delete(element);
+			element.replaceChildren();
+			this.body.append(element);
+		}
+		element.style.minHeight = row.height ? row.height + "px" : "";
 		element.id = this.grid.id + "-" + index;
 		element.dataset.index = String(index);
 		element.dataset.path = row.hit.path;
@@ -682,22 +1027,25 @@ export class SearchDropdown {
 		const button = this.dom.html("button", "gg-search-open", cell);
 		button.type = "button";
 		button.tabIndex = -1;
-		button.title = row.hit.path;
 		this.describe(button, row);
 		const results = this.results;
-		if (row.fragment || !results) {
+		if (row.fragment || !results || this.pendingQuery) {
+			this.syncQuote(element, row);
 			this.scheduleMeasure();
 			return element;
 		}
 		void this.loadDetails(results, row.hit).then((matches) => {
 			if (
 				this.rendered.get(index) !== element ||
-				this.results !== results
+				this.results !== results ||
+				this.pendingQuery
 			) {
 				return;
 			}
 			this.details.set(element, matches);
+			element.style.removeProperty("min-height");
 			this.describe(button, row, matches[0]);
+			this.syncQuote(element, row);
 			this.scheduleMeasure();
 			if (matches.length > 1) {
 				const more = this.dom.html("button", "gg-search-more", cell);
@@ -723,7 +1071,10 @@ export class SearchDropdown {
 				});
 				chevron.append(this.dom.vector("path", { d: "m5 9 7 7 7-7" }));
 				more.append(chevron);
-				more.tabIndex = index === Math.max(this.selected, 0) ? 0 : -1;
+				more.tabIndex =
+					!this.pendingQuery && index === Math.max(this.selected, 0)
+						? 0
+						: -1;
 				if (
 					this.restoreMore &&
 					this.selected === index &&
@@ -743,6 +1094,70 @@ export class SearchDropdown {
 		return element;
 	}
 
+	/** Change excerpt ownership in the same paint as the card, preserving selection and scroll. */
+	private shareQuote(quote?: DeepQuote): void {
+		if (!quote && !this.quote) {
+			return;
+		}
+		this.quote = quote;
+		for (const [index, element] of this.rendered) {
+			const row = this.rows[index];
+			if (row) {
+				this.syncQuote(element, row);
+			}
+		}
+	}
+
+	private syncQuote(element: HTMLElement, row: Row): void {
+		const match = row.fragment ?? this.details.get(element)?.[0];
+		const quote = this.quote;
+		const shared =
+			quote &&
+			match?.semantic &&
+			row.hit.kind === "file" &&
+			row.hit.path === quote.hit.path &&
+			(this.expanded === row.hit ||
+				this.results?.hits.slice(0, 3).includes(row.hit)) &&
+			this.deep.showsExcerpt &&
+			quote.current() &&
+			this.results?.current?.(row.hit) !== false &&
+			samePassage(match, quote.match)
+				? quote
+				: undefined;
+		const previous = this.links.get(element);
+		if (previous === shared) {
+			return;
+		}
+		const open = element.querySelector<HTMLElement>(".gg-search-open")!;
+		if (previous) {
+			this.links.delete(element);
+			element.querySelector(".gg-search-quote-link")?.remove();
+			this.shortened.delete(element);
+			this.describe(open, row, match);
+			this.scheduleMeasure();
+		}
+		if (!shared) {
+			return;
+		}
+		this.fitPair(element, row);
+		const snippet = open.querySelector<HTMLElement>(".gg-search-snippet");
+		if (!snippet || !snippet.clientHeight) {
+			return;
+		}
+		this.links.set(element, shared);
+		snippet.style.height = snippet.clientHeight + "px";
+		snippet.replaceChildren();
+		open.title = row.hit.path;
+		const link = this.dom.html(
+			"button",
+			"gg-search-quote-link",
+			open.parentElement!,
+		);
+		link.type = "button";
+		link.tabIndex = -1;
+		link.textContent = this.t("searchQuoteLink");
+	}
+
 	private describe(
 		button: HTMLElement,
 		row: Row,
@@ -759,6 +1174,7 @@ export class SearchDropdown {
 				: extension === "canvas"
 					? "Canvas"
 					: extension.toUpperCase() || this.t("searchFile");
+		button.title = path;
 		button.replaceChildren();
 		const heading = this.dom.html("span", "gg-search-heading", button);
 		const badge = this.dom.html("span", "gg-search-kind", heading);
@@ -826,7 +1242,11 @@ export class SearchDropdown {
 		let from = 0;
 		for (const [start, end] of match.ranges) {
 			if (start >= from && end > start) {
-				if (from === 0 && start > 8) {
+				if (
+					from === 0 &&
+					start > 8 &&
+					match.focusOffset === undefined
+				) {
 					const context = this.dom.html(
 						"span",
 						"gg-search-context",
@@ -906,22 +1326,37 @@ export class SearchDropdown {
 
 	private open(index: number, newLeaf: boolean): void {
 		const row = this.rows[index];
-		if (!row) {
+		if (
+			!row ||
+			this.pendingQuery ||
+			this.composing ||
+			this.results?.current?.(row.hit) === false
+		) {
 			return;
 		}
 		const element = this.rendered.get(index);
+		const shared = element && this.links.get(element);
+		if (shared && !shared.current()) {
+			return;
+		}
 		const fragment =
 			index === this.selected ? this.choice?.fragment : row.fragment;
 		const match =
 			fragment === null
 				? undefined
-				: (fragment ?? (element && this.details.get(element)?.[0]));
+				: (shared?.match ??
+					(element && this.shortened.get(element)) ??
+					fragment ??
+					(element && this.details.get(element)?.[0]));
 		this.close();
 		this.actions.openSearchHit(row.hit, newLeaf, match);
 	}
 
 	/** Preview a pointer or tab target without scrolling or taking focus from the input. */
 	private focusRow(target: EventTarget | null, pointerY?: number): void {
+		if (this.pendingQuery) {
+			return;
+		}
 		const row = (target as Element | null)?.closest<HTMLElement>(
 			"[data-index]",
 		);
@@ -988,14 +1423,54 @@ export class SearchDropdown {
 	}
 
 	private keyDown(event: KeyboardEvent): void {
-		if (event.isComposing || event.defaultPrevented) {
+		if (this.composing || event.isComposing || event.defaultPrevented) {
 			return;
 		}
 		const input = event.target === this.input;
 		const open = !this.grid.hidden;
+		if (
+			this.pendingQuery &&
+			((event.key === "Enter" &&
+				!this.deep.root.contains(event.target as Node)) ||
+				event.key === "ArrowDown" ||
+				event.key === "ArrowUp")
+		) {
+			event.preventDefault();
+			event.stopPropagation();
+			return;
+		}
+		if (
+			open &&
+			event.key === "Tab" &&
+			!event.altKey &&
+			!event.ctrlKey &&
+			!event.metaKey
+		) {
+			const retry = event.target === this.retry;
+			const quote = this.deep.root.contains(event.target as Node);
+			if (
+				!this.pendingQuery &&
+				this.results?.retry &&
+				((input && !event.shiftKey) || (quote && event.shiftKey))
+			) {
+				event.preventDefault();
+				this.retry.focus({ preventScroll: true });
+				return;
+			}
+			if ((input || retry) && !event.shiftKey && this.deep.actionable) {
+				event.preventDefault();
+				this.deep.focus();
+				return;
+			}
+			if (event.shiftKey && (retry || quote)) {
+				event.preventDefault();
+				this.input.focus({ preventScroll: true });
+				return;
+			}
+		}
 		if (event.key === "Escape" && this.input.value) {
 			if (!event.repeat) {
-				if (open && this.expanded) {
+				if (open && this.expanded && !this.pendingQuery) {
 					const hit = this.expanded;
 					this.expanded = undefined;
 					this.rows = this.rows.filter((row) => !row.fragment);

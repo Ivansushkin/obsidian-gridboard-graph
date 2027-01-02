@@ -5,15 +5,18 @@ import MiniSearch, {
 } from "minisearch";
 import type {
 	SearchDocument,
+	SearchField,
 	SearchFieldKind,
 	SearchHit,
 	SearchTarget,
 } from "./types";
+import { displayTitle } from "../file-types";
 import { rankTargets } from "./engine-names";
 import {
 	EXACT,
 	fieldWeight,
 	inflectionKey,
+	isSearchQuestion,
 	literalTokens,
 	quality,
 	tokenize,
@@ -53,11 +56,66 @@ const options: Options<Indexed> = {
 
 interface IndexedTarget extends SearchTarget {
 	order: string;
+	metadata?: string[];
 }
 
 interface Snapshot {
 	targets: IndexedTarget[];
 	index: AsPlainObject;
+}
+
+// Keep ё distinct from е for navigation. Regular full-text matching still uses fold().
+function canonical(value: string) {
+	return value.normalize("NFC").trim().toLowerCase().replace(/\s+/gu, " ");
+}
+
+const singleTag = /^#[\p{L}\p{M}\p{N}_-]+$/u;
+function metadataKeys(fields: SearchField[]) {
+	const keys = new Set<string>();
+	for (const field of fields) {
+		if (field.kind !== "alias" && field.kind !== "tag") {
+			continue;
+		}
+		// A rendered YAML list cannot distinguish a comma in an alias from a separator.
+		const values = field.values ?? (field.propertyKey ? [] : [field.text]);
+		for (const value of values) {
+			const key = canonical(value);
+			if (field.kind === "tag") {
+				const tag = key.startsWith("#") ? key : "#" + key;
+				if (singleTag.test(tag)) {
+					keys.add(tag);
+				}
+			} else if (key && !key.includes("#")) {
+				keys.add(key);
+			}
+		}
+	}
+	return keys.size ? [...keys] : undefined;
+}
+
+function navigationKey(terms: readonly SearchTerm[], query: string) {
+	if (
+		!terms.length ||
+		terms.some(
+			(t) => t.literal || t.numbered || /^\p{L}+[-_]0\d*$/u.test(t.text),
+		) ||
+		query.includes('"')
+	) {
+		return;
+	}
+	const key = canonical(query);
+	if (singleTag.test(key)) {
+		return key;
+	}
+	if (
+		/^.{4}/u.test(key) &&
+		key !== "todo" &&
+		!key.includes("#") &&
+		!isSearchQuestion(key)
+	) {
+		return key;
+	}
+	return undefined;
 }
 
 /**
@@ -157,7 +215,27 @@ function bestFieldScore(term: SearchTerm, hit: SearchResult): number {
 /** Inverted content index with a separate direct lookup for filename substrings. */
 export class SearchEngine {
 	private readonly targets = new Map<string, IndexedTarget>();
+	private readonly metadata = new Map<string, Set<string>>();
 	private index = new MiniSearch<Indexed>(options);
+
+	private unindexMetadata(path: string) {
+		for (const key of this.targets.get(path)?.metadata ?? []) {
+			const paths = this.metadata.get(key);
+			if (paths?.delete(path) && !paths.size) {
+				this.metadata.delete(key);
+			}
+		}
+	}
+
+	private setTarget(target: IndexedTarget) {
+		this.unindexMetadata(target.path);
+		this.targets.set(target.path, target);
+		for (const key of target.metadata ?? []) {
+			const paths = this.metadata.get(key) ?? new Set<string>();
+			paths.add(target.path);
+			this.metadata.set(key, paths);
+		}
+	}
 
 	upsert({ path, kind, label, fields }: SearchDocument): void {
 		const doc: Indexed = { path };
@@ -186,21 +264,59 @@ export class SearchEngine {
 		} else {
 			this.index.add(doc);
 		}
-		this.targets.set(path, {
+		this.setTarget({
 			kind,
 			path,
 			label,
 			order: positions.join("\0\0"),
+			metadata: kind === "file" ? metadataKeys(fields) : undefined,
 		});
 	}
 
 	remove(path: string): void {
+		this.unindexMetadata(path);
 		if (this.targets.delete(path)) {
 			this.index.discard(path);
 		}
 	}
 
-	search(terms: readonly SearchTerm[]): SearchHit[] {
+	/** Exact postings cover content. Names and paths live outside MiniSearch. */
+	numberedPaths(tokens: readonly string[]): string[] {
+		if (!tokens.length) {
+			return [];
+		}
+		const postings = tokens.map(
+			(token) =>
+				new Set(
+					this.index
+						.search(lookupKey(token), {
+							prefix: false,
+							fuzzy: false,
+						})
+						.map((hit) => String(hit.id)),
+				),
+		);
+		const paths: string[] = [];
+		for (const target of this.targets.values()) {
+			let names: Set<string> | undefined;
+			if (
+				tokens.every((token, i) => {
+					if (postings[i]!.has(target.path)) {
+						return true;
+					}
+					names ??= new Set([
+						...tokenize(target.path),
+						...tokenize(displayTitle(target)),
+					]);
+					return names.has(token);
+				})
+			) {
+				paths.push(target.path);
+			}
+		}
+		return paths;
+	}
+	search(terms: readonly SearchTerm[], query = ""): SearchHit[] {
 		const content = new Map<string, number[]>();
 		for (const [i, term] of terms.entries()) {
 			for (const hits of this.lookups(term)) {
@@ -222,13 +338,27 @@ export class SearchEngine {
 				}
 			}
 		}
+		const key = navigationKey(terms, query);
+		const paths = key && this.metadata.get(key);
+		const field = key?.startsWith("#") ? "tag" : "alias";
+		if (paths) {
+			// A decomposed character may miss MiniSearch's token posting. Exact
+			// metadata supplies the original file without rewriting snippet offsets.
+			for (const path of paths) {
+				const scores = content.get(path) ?? [];
+				for (let i = 0; i < terms.length; i++) {
+					scores[i] ??= EXACT * 100 + fieldWeight[field];
+				}
+				content.set(path, scores);
+			}
+		}
 		const wanted = new Map<number, number>();
 		if (terms.length > 1 && !terms.some((t) => t.literal)) {
 			for (const [i, term] of terms.entries()) {
 				wanted.set(fingerprint(term.stem), i);
 			}
 		}
-		return rankTargets(
+		const hits = rankTargets(
 			terms,
 			this.targets.values(),
 			content,
@@ -236,6 +366,15 @@ export class SearchEngine {
 				? (path) => proximity(this.targets.get(path)!.order, wanted)
 				: undefined,
 		);
+		// Count alias owners in the whole active index before any ranking window.
+		if (paths && (field === "tag" || paths.size === 1)) {
+			for (const hit of hits) {
+				if (paths.has(hit.path)) {
+					hit.exactField = field;
+				}
+			}
+		}
+		return hits;
 	}
 
 	/** Literal terms are verified by the caller against fresh source snippets. */
@@ -282,11 +421,16 @@ export class SearchEngine {
 			if (
 				!engine.index.has(target.path) ||
 				typeof target.order !== "string" ||
-				target.order.length % 2
+				target.order.length % 2 ||
+				(target.metadata !== undefined &&
+					(!Array.isArray(target.metadata) ||
+						target.metadata.some(
+							(value) => typeof value !== "string",
+						)))
 			) {
 				throw new Error("Missing indexed target");
 			}
-			engine.targets.set(target.path, target);
+			engine.setTarget(target);
 		}
 		if (engine.targets.size !== engine.index.documentCount) {
 			throw new Error("Inconsistent search index");

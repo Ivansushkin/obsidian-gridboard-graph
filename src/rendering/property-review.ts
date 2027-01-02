@@ -1,10 +1,12 @@
-import type {
-	PropertyChange,
-	PropertyPreview,
-	PropertyIssue,
-	PropertyRow,
+import {
+	tagKey,
+	type PropertyChange,
+	type PropertyPreview,
+	type PropertyIssue,
+	type PropertyRow,
 } from "../ai/property-types";
 import type { Translate, Messages } from "../i18n";
+import { recommendedTags } from "../ai/property-recommendations";
 import type { GraphDom } from "./dom";
 
 type Report = PropertyIssue | PropertyPreview["skipped"][number];
@@ -17,10 +19,50 @@ const reasons: Record<Report["reason"], keyof Messages> = {
 	language: "aiPropUnknown",
 	none: "aiPropNone",
 	filled: "aiPropFilled",
+	limit: "aiPropLimitReached",
 };
 
+/** Refresh mounted labels in place without retaining discarded virtual rows. */
+export class PropertyLabels {
+	private readonly updates = new WeakMap<
+		HTMLElement,
+		(t: Translate) => void
+	>();
+
+	constructor(private readonly t: Translate) {}
+
+	bind(node: HTMLElement, update: (t: Translate) => void) {
+		node.classList.add("gg-prop-localized");
+		this.updates.set(node, update);
+		update(this.t);
+	}
+
+	set(
+		node: HTMLElement,
+		key: keyof Messages,
+		params?: Parameters<Translate>[1],
+	) {
+		this.bind(node, (t) => {
+			node.textContent = t(key, params);
+		});
+	}
+
+	clear(node: HTMLElement) {
+		this.updates.delete(node);
+		node.classList.remove("gg-prop-localized");
+	}
+
+	refresh(root: HTMLElement) {
+		for (const node of root.querySelectorAll<HTMLElement>(
+			".gg-prop-localized",
+		)) {
+			this.updates.get(node)?.(this.t);
+		}
+	}
+}
+
 /** Render nearby groups, preserving measured heights and the focused controls during scroll. */
-function windowRows(
+export function windowRows(
 	dom: GraphDom,
 	list: HTMLElement,
 	count: number,
@@ -96,7 +138,7 @@ function windowRows(
 
 export function report(
 	dom: GraphDom,
-	t: Translate,
+	labels: PropertyLabels,
 	parent: HTMLElement,
 	items: Report[],
 	errors: boolean,
@@ -105,7 +147,8 @@ export function report(
 		return;
 	}
 	const details = dom.html("details", "gg-prop-report", parent);
-	dom.html("summary", errors ? "gg-ai-error" : "", details).textContent = t(
+	labels.set(
+		dom.html("summary", errors ? "gg-ai-error" : "", details),
 		errors ? "aiPropErrors" : "aiPropSkipped",
 		{ count: items.length },
 	);
@@ -118,7 +161,8 @@ export function report(
 			const item = items[index]!;
 			const line = dom.html("div", "gg-prop-reason", parent);
 			line.textContent = item.path;
-			dom.html("span", "gg-ai-hint", line).textContent = t(
+			labels.set(
+				dom.html("span", "gg-ai-hint", line),
 				reasons[item.reason],
 			);
 		});
@@ -128,7 +172,7 @@ export function report(
 /** Selection lives outside the DOM so scrolling and incremental rendering cannot lose changes. */
 export function createReview(
 	dom: GraphDom,
-	t: Translate,
+	labels: PropertyLabels,
 	review: HTMLElement,
 	plan: PropertyPreview,
 	apply: HTMLButtonElement,
@@ -137,32 +181,76 @@ export function createReview(
 ) {
 	const html = dom.html.bind(dom);
 	const { rows } = plan;
-	const choices = rows.map(({ tags, type }) => ({
-		tags: new Set(tags),
-		type,
-	}));
-	let selected = rows.length;
-	let complete = rows.length;
+	const choices = rows.map((row) => {
+		const automatic = recommendedTags(row);
+		return { automatic, tags: new Set(automatic), type: row.type };
+	});
+	const hasManual = rows.some(
+		(row, i) => row.tags.length !== choices[i]!.automatic.length,
+	);
+	const recommended = choices.filter(
+		(c) => c.automatic.length || c.type,
+	).length;
+	let selected = recommended;
+	let complete = recommended;
+
+	function state(index: number) {
+		const choice = choices[index]!,
+			row = rows[index]!;
+		const any = !!(choice.tags.size || choice.type);
+		const eligible = !!(choice.automatic.length || row.type);
+		const full =
+			eligible &&
+			choice.automatic.every((tag) => choice.tags.has(tag)) &&
+			choice.type === row.type;
+		return { any, eligible, full };
+	}
+	function toggle(index: number, change: () => void) {
+		const before = state(index);
+		change();
+		const after = state(index);
+		selected += Number(after.any) - Number(before.any);
+		complete += Number(after.full) - Number(before.full);
+		rendered.get(index)?.();
+	}
+	function choose(index: number, on: boolean) {
+		const choice = choices[index]!;
+		toggle(index, () => {
+			if (on) {
+				for (const value of choice.automatic) {
+					choice.tags.add(value);
+				}
+			} else {
+				choice.tags.clear();
+			}
+			choice.type = on ? rows[index]!.type : undefined;
+		});
+	}
 	const allLabel = html("label", "gg-prop-all", review);
 	const all = html("input", "gg-prop-check", allLabel);
 	all.type = "checkbox";
-	allLabel.append(t("aiPropAll"));
-	allLabel.hidden = !rows.length;
+	labels.set(
+		html("span", "", allLabel),
+		hasManual ? "aiPropRecommended" : "aiPropAll",
+	);
+	allLabel.hidden = !recommended;
 	const list = html("div", "gg-prop-notes", review);
 	const total = rows.length + plan.issues.length + plan.skipped.length;
-	html("div", "gg-prop-total gg-ai-hint", list).textContent = t(
-		"aiPropTotal",
-		{ total, count: rows.length },
-	);
-	report(dom, t, list, plan.skipped, false);
-	report(dom, t, list, plan.issues, true);
-	if (!rows.length) {
-		html("p", "gg-ai-hint", list).textContent = t("aiPropNone");
+	labels.set(html("div", "gg-prop-total gg-ai-hint", list), "aiPropTotal", {
+		total,
+		count: rows.length,
+	});
+	report(dom, labels, list, plan.skipped, false);
+	report(dom, labels, list, plan.issues, true);
+	if (plan.noExistingTags) {
+		labels.set(html("p", "gg-ai-hint", list), "aiPropNoTags");
+	} else if (!rows.length) {
+		labels.set(html("p", "gg-ai-hint", list), "aiPropNone");
 	}
 	function sync() {
-		all.checked = !!rows.length && complete === rows.length;
+		all.checked = !!recommended && complete === recommended;
 		all.indeterminate = selected > 0 && !all.checked;
-		count.textContent = t("aiSelected", {
+		labels.set(count, "aiSelected", {
 			count: selected,
 			total: rows.length,
 		});
@@ -182,32 +270,27 @@ export function createReview(
 		const expand = html("button", "gg-button gg-prop-expand", row);
 		expand.type = "button";
 		expand.append(glyph("M6 9l6 6 6-6"));
-		expand.hidden = !excerpt;
+		expand.hidden = !excerpt && !note.tagEvidence?.length;
 		expand.setAttribute("aria-expanded", String(expanded.has(index)));
-		expand.title = t("aiPropExcerpt");
-		expand.setAttribute("aria-label", expand.title + " " + path);
+		labels.bind(expand, (t) => {
+			expand.title = t(
+				note.tagEvidence?.length ? "aiPropWhy" : "aiPropExcerpt",
+			);
+			expand.setAttribute("aria-label", expand.title + " " + path);
+		});
 		html("div", "gg-prop-path", row).textContent = path;
 		const chips: (() => void)[] = [];
-		let wasFull =
-			choice.tags.size === note.tags.length && choice.type === note.type;
-		let hadAny = !!(choice.tags.size || choice.type);
 		function update() {
-			const n = choice.tags.size + Number(!!choice.type);
-			pick.checked = n === note.tags.length + Number(!!note.type);
-			pick.indeterminate = !!n && !pick.checked;
-			selected += Number(!!n) - Number(hadAny);
-			complete += Number(pick.checked) - Number(wasFull);
-			wasFull = pick.checked;
-			hadAny = !!n;
+			const { eligible, any, full } = state(index);
+			pick.disabled = !eligible && !any;
+			pick.checked = eligible ? full : any;
+			pick.indeterminate = any && !pick.checked;
 			for (const fn of chips) {
 				fn();
 			}
 		}
 		pick.addEventListener("change", () => {
-			const on = pick.checked;
-			choice.tags = new Set(on ? note.tags : []);
-			choice.type = on ? note.type : undefined;
-			update();
+			choose(index, pick.checked);
 			sync();
 		});
 		function property(key: "tags" | "type", items: string[]) {
@@ -232,12 +315,15 @@ export function createReview(
 				chip.textContent = (isTags ? "#" : "") + item;
 				if (
 					!(isTags
-						? plan.knownTags.has(
-								item.normalize("NFC").toLowerCase(),
-							)
+						? plan.knownTags.has(tagKey(item))
 						: plan.knownTypes.has(item))
 				) {
-					html("small", "", chip).textContent = t("aiPropNew");
+					labels.set(html("small", "", chip), "aiPropNew");
+				}
+				const manual = isTags && !choice.automatic.includes(item);
+				if (manual) {
+					chip.classList.add("gg-prop-manual");
+					labels.set(html("small", "", chip), "aiPropManual");
 				}
 				chip.append(dom.closeIcon());
 				chips.push(() =>
@@ -247,12 +333,13 @@ export function createReview(
 					),
 				);
 				chip.addEventListener("click", () => {
-					if (!isTags) {
-						choice.type = choice.type ? undefined : item;
-					} else if (!choice.tags.delete(item)) {
-						choice.tags.add(item);
-					}
-					update();
+					toggle(index, () => {
+						if (!isTags) {
+							choice.type = choice.type ? undefined : item;
+						} else if (!choice.tags.delete(item)) {
+							choice.tags.add(item);
+						}
+					});
 					sync();
 				});
 			}
@@ -263,8 +350,30 @@ export function createReview(
 		if (note.type) {
 			property("type", [note.type]);
 		}
-		const text = html("p", "gg-prop-excerpt", row);
-		text.textContent = excerpt;
+		const text = html("div", "gg-prop-excerpt", row);
+		const reasons = {
+			examples: "aiPropExamples",
+			fragment: "aiPropFragment",
+			list: "aiPropFromList",
+			phrase: "aiPropFromText",
+		} as const;
+		for (const evidence of note.tagEvidence ?? []) {
+			const item = html("div", "gg-prop-explanation", text);
+			html("strong", "", item).textContent = "#" + evidence.value;
+			labels.set(html("span", "", item), reasons[evidence.source]);
+			for (const path of evidence.examplePaths) {
+				html("div", "gg-prop-reference", item).textContent = path;
+			}
+			if (evidence.excerpt) {
+				html("div", "", item).textContent = evidence.excerpt;
+			}
+		}
+		if (excerpt) {
+			if (note.tagEvidence?.length) {
+				labels.set(html("div", "gg-ai-hint", text), "aiPropExcerpt");
+			}
+			html("div", "", text).textContent = excerpt;
+		}
 		text.hidden = !expanded.has(index);
 		expand.addEventListener("click", () => {
 			text.hidden = !text.hidden;
@@ -279,15 +388,9 @@ export function createReview(
 		update();
 	}
 	all.addEventListener("change", () => {
-		for (const [i, choice] of choices.entries()) {
-			const row = rows[i]!;
-			choice.tags = new Set(all.checked ? row.tags : []);
-			choice.type = all.checked ? row.type : undefined;
+		for (let i = 0; i < rows.length; i++) {
+			choose(i, all.checked);
 		}
-		for (const fn of rendered.values()) {
-			fn();
-		}
-		selected = complete = all.checked ? rows.length : 0;
 		sync();
 	});
 	windowRows(dom, list, rows.length, 130, render, (index) =>

@@ -10,7 +10,7 @@ const load = (file) => JSON.parse(readFileSync(file, "utf8"));
 const p = load(properties),
 	s = load(search);
 if (
-	p.profile?.version !== 1 ||
+	![1, 2].includes(p.profile?.version) ||
 	s.version !== 1 ||
 	s.revision !== p.profile.revision
 ) {

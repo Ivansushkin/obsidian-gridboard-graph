@@ -1,5 +1,6 @@
 import { SemanticClient } from "../src/ai/client.ts";
 import { ModelStore } from "../src/ai/store.ts";
+import { hybridMatches } from "../src/search/hybrid.ts";
 import { SearchClient } from "../src/search/client.ts";
 import { GraphRenderer } from "../src/renderer.ts";
 import { getTranslator } from "../src/i18n.ts";
@@ -199,6 +200,40 @@ async function benchmark(data) {
 	}
 }
 
+/** Keep the denominator for missing citations and the individual event order. */
+function summarizeTimings(timings) {
+	const summary = { timings };
+	for (const name of [
+		"text",
+		"blinkStart",
+		"blinkResponse",
+		"published",
+		"first",
+		"complete",
+		"excerpt",
+		"refinedFiles",
+	]) {
+		if (!(name in timings[0])) {
+			continue;
+		}
+		const values = timings.map((row) => row[name]).filter(Number.isFinite);
+		summary[name] = {
+			median: values.length ? median(values) : null,
+			p95: values[Math.ceil(values.length * 0.95) - 1] ?? null,
+			count: values.length,
+		};
+	}
+	if (summary.blinkStart) {
+		summary.textFallbackCount = timings.filter(
+			(row) => row.textFallback,
+		).length;
+		summary.withoutExcerptCount = timings.filter(
+			(row) => row.excerpt === null,
+		).length;
+	}
+	return summary;
+}
+
 /** Compare the same synthetic queries on one graph, without disk or vault I/O. */
 async function measureIndex() {
 	const data = performanceFixture(10000);
@@ -212,6 +247,7 @@ async function measureIndex() {
 		fields: [
 			{
 				kind: "text",
+				offset: 0,
 				text: Array.from(
 					{ length: 60 },
 					(_, j) => "термин" + ((i * 37 + j) % 5000),
@@ -220,16 +256,18 @@ async function measureIndex() {
 		],
 	}));
 	const result = {
+		timingVersion: 2,
 		samples,
 		files: docs.length,
 		folded: !params.has("expanded"),
 	};
 	let graph;
+	let publication;
 	let peak = 0;
-	const sample = () => {
+	const sampleHeap = () => {
 		peak = Math.max(peak, performance.memory?.usedJSHeapSize ?? 0);
 	};
-	const timer = setInterval(sample, 40);
+	const timer = setInterval(sampleHeap, 40);
 	try {
 		const start = performance.now();
 		for (let i = 0; i < docs.length; i += 100) {
@@ -242,7 +280,10 @@ async function measureIndex() {
 		await client.load(saved);
 		result.warmMs = performance.now() - load;
 		const edit = performance.now();
-		docs[0] = { ...docs[0], fields: [{ kind: "text", text: "Обновлено" }] };
+		docs[0] = {
+			...docs[0],
+			fields: [{ kind: "text", offset: 0, text: "Обновлено" }],
+		};
 		await client.upsert([docs[0]]);
 		result.updateMs = performance.now() - edit;
 		result.checkpointBytes = (await client.save()).byteLength;
@@ -280,12 +321,26 @@ async function measureIndex() {
 		}
 		const documents = new Map(docs.map((doc) => [doc.path, doc]));
 		let sample,
+			scenario,
 			failure,
 			pendingDetails = 0;
+		const blink = () => scenario === "hybrid" || scenario === "slow";
+		const disabledBge = async () => {
+			failure = new Error("Disabled BGE was called");
+			throw failure;
+		};
 		const source = {
 			subscribe: () => () => {},
 			pending: false,
 			error: false,
+			// VaultSearchSource exposes both methods even when a model is off.
+			modelState: (key) => (key === "blink" && blink() ? "ready" : "off"),
+			deep: disabledBge,
+			deepDetails: disabledBge,
+			isCurrent: (hit) => documents.has(hit.path),
+			isNameCurrent: (hit) => documents.has(hit.path),
+			verify: (query, hit) =>
+				client.verify(query, documents.get(hit.path)),
 			async search(query) {
 				const current = sample;
 				try {
@@ -303,16 +358,74 @@ async function measureIndex() {
 					throw error;
 				}
 			},
+			numberedPaths: (tokens) => client.numberedPaths(tokens),
+			async semantic(query, signal) {
+				const current = sample;
+				try {
+					if (
+						!blink() ||
+						current.query !== query ||
+						current.blinkStartAt !== undefined
+					) {
+						throw new Error("Unexpected Blink request");
+					}
+					current.blinkStartAt = performance.now();
+					// Observe even a late worker reply. It must not extend UI latency.
+					const hits =
+						scenario === "slow"
+							? await new Promise((resolve) =>
+									setTimeout(() => resolve([]), 190),
+								)
+							: await ai.search(query);
+					current.blinkResponseAt = performance.now();
+					current.textFallback = signal.aborted;
+					signal.throwIfAborted();
+					return hits;
+				} catch (error) {
+					if (!signal.aborted) {
+						failure = error;
+					}
+					throw error;
+				}
+			},
+			async hybridDetails(query, hit, item, hasTextHit, signal) {
+				pendingDetails++;
+				try {
+					const doc = documents.get(hit.path);
+					const current = sample;
+					const matches = await hybridMatches({
+						query,
+						hit,
+						item,
+						hasTextHit,
+						doc,
+						client,
+						ai,
+						sourceText: doc.fields[0].text,
+						current: () => !signal.aborted,
+					});
+					if (matches?.[0]?.focusOffset !== undefined) {
+						current.citations.set(hit.path, matches[0].text);
+					}
+					return matches;
+				} catch (error) {
+					failure = error;
+					throw error;
+				} finally {
+					pendingDetails--;
+				}
+			},
 			async semanticDetails(query, hit) {
 				pendingDetails++;
 				try {
 					const text = await ai.excerpt(
 						query,
 						documents.get(hit.path),
+						hit.passage,
 					);
 					return {
 						kind: "text",
-						reason: "By meaning",
+						semantic: true,
 						text: text ?? "",
 						ranges: [],
 					};
@@ -357,124 +470,135 @@ async function measureIndex() {
 		const input = host.querySelector(".gg-search");
 		const grid = host.querySelector(".gg-search-results");
 		input.focus();
-		for (const scenario of ai
-			? ["names", "fullText", "hybrid"]
-			: ["names", "fullText"]) {
-			const enabled = scenario !== "names";
-			source.semantic =
-				scenario === "hybrid"
-					? async (query) => {
-							// GraphSearch starts Blink immediately after publishing the text list.
-							const current = sample;
-							current.publishedAt = performance.now();
-							try {
-								const hits = await ai.search(query);
-								if (
-									current !== sample ||
-									current.query !== query
-								) {
-									throw new Error(
-										"Unexpected semantic response",
-									);
-								}
-								current.semanticMs =
-									performance.now() - current.publishedAt;
-								return hits;
-							} catch (e) {
-								failure = e;
-								throw e;
-							}
-						}
-					: undefined;
-			graph.setSearchOptions(enabled, []);
-			const measurements = { frame: [], first: [], complete: [] };
-			if (enabled) {
-				measurements.text = [];
+		// SearchDropdown updates aria-busy synchronously with the new rows.
+		// A pending empty list and a mark in a filename are not publications.
+		publication = new MutationObserver(() => {
+			if (
+				sample &&
+				sample.publishedAt === undefined &&
+				grid.getAttribute("aria-busy") === "false" &&
+				grid.querySelector(".gg-search-result")
+			) {
+				sample.publishedAt = performance.now();
 			}
-			if (source.semantic) {
-				measurements.published = [];
-				measurements.semantic = [];
-				measurements.afterText = [];
-			}
-			for (let i = enabled ? -1 : 0; i < warmups + samples; i++) {
+		});
+		publication.observe(grid, { attributeFilter: ["aria-busy"] });
+		const scenarios = ["names", "fullText"];
+		if (ai) {
+			scenarios.push("hybrid");
+		}
+		if (params.has("slow")) {
+			scenarios.push("slow");
+		}
+		for (scenario of scenarios) {
+			input.value = "";
+			input.dispatchEvent(new Event("input", { bubbles: true }));
+			const indexed = scenario !== "names";
+			graph.setSearchOptions(indexed, []);
+			const timings = [];
+			for (let i = indexed ? -1 : 0; i < warmups + samples; i++) {
 				input.value =
 					i < 0
 						? "Обновлено"
 						: "Note-000" + (i % 10) + " термин" + (1200 + i);
-				// Each iteration owns its results, even if a query repeats.
-				sample = { query: input.value };
+				sample = { query: input.value, citations: new Map() };
 				const start = performance.now();
 				input.dispatchEvent(new Event("input", { bubbles: true }));
-				let frame, first;
-				let complete = false;
+				let first, excerpt, complete;
 				do {
 					await nextFrame();
 					const elapsed = performance.now() - start;
-					frame ??= elapsed;
 					if (failure) {
 						throw failure;
 					}
-					const mark = grid.querySelector("mark");
-					if (mark) {
-						first ??= elapsed;
-					}
 					if (elapsed > 10000) {
-						throw new Error("Search timed out");
-					}
-					complete =
-						!!mark &&
-						grid.getAttribute("aria-busy") !== "true" &&
-						(!enabled ||
-							(Number.isFinite(sample.textAt) &&
-								!pendingDetails));
-					if (
-						complete &&
-						scenario === "hybrid" &&
-						!Number.isFinite(sample.semanticMs)
-					) {
-						throw new Error(
-							"Missing semantic response for iteration " + i,
-						);
+						throw new Error("Search timed out in " + scenario);
 					}
 					if (
-						complete &&
-						i < 0 &&
-						(mark.textContent !== input.value ||
-							!mark.closest(".gg-search-excerpt"))
+						sample.publishedAt === undefined ||
+						!grid.querySelector(".gg-search-result")
 					) {
-						throw new Error("Missing updated content");
+						continue;
 					}
-				} while (!complete);
+					first ??= elapsed;
+					if (excerpt === undefined && sample.citations.size) {
+						for (const node of grid.querySelectorAll(
+							".gg-search-result",
+						)) {
+							const expected = sample.citations.get(
+								node.dataset.path,
+							);
+							if (
+								expected &&
+								node.querySelector(".gg-search-excerpt")
+									?.textContent === expected
+							) {
+								excerpt = elapsed;
+								break;
+							}
+						}
+					}
+					if (
+						!pendingDetails &&
+						grid.getAttribute("aria-busy") === "false"
+					) {
+						complete ??= elapsed;
+						if (indexed && sample.textAt === undefined) {
+							throw new Error("Missing text response");
+						}
+						if (blink() && sample.blinkStartAt === undefined) {
+							throw new Error("Missing Blink request");
+						}
+						if (
+							i < 0 &&
+							grid.querySelector(".gg-search-excerpt mark")
+								?.textContent !== input.value
+						) {
+							throw new Error("Missing updated content");
+						}
+					}
+				} while (
+					complete === undefined ||
+					(blink() && sample.blinkResponseAt === undefined)
+				);
+				if (
+					scenario === "slow" &&
+					(!sample.textFallback ||
+						sample.publishedAt <= sample.blinkStartAt ||
+						sample.publishedAt >= sample.blinkResponseAt ||
+						sample.citations.size)
+				) {
+					throw new Error(
+						"Expected text before the delayed Blink reply",
+					);
+				}
 				if (i >= warmups) {
-					if (enabled) {
-						measurements.text.push(sample.textAt - start);
+					const row = {
+						query: sample.query,
+						inputAt: start,
+						published: sample.publishedAt - start,
+						first,
+						complete,
+					};
+					if (indexed) {
+						row.text = sample.textAt - start;
 					}
-					if (source.semantic) {
-						measurements.published.push(sample.publishedAt - start);
-						measurements.semantic.push(sample.semanticMs);
-						measurements.afterText.push(
-							performance.now() - sample.publishedAt,
-						);
+					if (blink()) {
+						row.blinkStart = sample.blinkStartAt - start;
+						row.blinkResponse = sample.blinkResponseAt - start;
+						row.textFallback = sample.textFallback;
+						row.excerpt = excerpt ?? null;
+						row.refinedFiles = sample.citations.size;
 					}
-					measurements.frame.push(frame);
-					measurements.first.push(first);
-					measurements.complete.push(performance.now() - start);
+					timings.push(row);
 				}
 			}
-			result[scenario] = Object.fromEntries(
-				Object.entries(measurements).map(([name, values]) => [
-					name,
-					{
-						median: median(values),
-						p95: values[Math.ceil(values.length * 0.95) - 1],
-						count: values.length,
-					},
-				]),
-			);
+			result[scenario] = summarizeTimings(timings);
 		}
 		result.pageHeapSampleMaxBytes = peak || null;
 		return result;
 	} finally {
+		publication?.disconnect();
 		clearInterval(timer);
 		graph?.dispose();
 		client.dispose();

@@ -1,6 +1,6 @@
 import { notePropertyTags } from "../note-properties";
 import { isMap, isScalar, isSeq, parseDocument, type ParsedNode } from "yaml";
-import { validTag, type PropertyChange } from "../ai/property-types";
+import { tagKey, validTag, type PropertyChange } from "../ai/property-types";
 
 type Key = "tags" | "type";
 interface Field {
@@ -207,11 +207,11 @@ export function applyProperties(text: string, change: PropertyChange) {
 		if (key === "tags") {
 			const used = new Set(
 				notePropertyTags(field?.values).map((tag) =>
-					tag.replace(/^#/u, "").normalize("NFC").toLowerCase(),
+					tagKey(tag.replace(/^#/u, "")),
 				),
 			);
 			for (const tag of added) {
-				const name = tag.normalize("NFC").toLowerCase();
+				const name = tagKey(tag);
 				requireSafe(validTag(tag) && !used.has(name));
 				used.add(name);
 			}
